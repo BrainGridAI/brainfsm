@@ -89,8 +89,8 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 
 ## Verification gates
 
-- `pnpm verify` is the binding check (`sh .kit/kit.sh check run`); a VERIFIED verdict requires it
-  passed at the named tree.
+- `pnpm verify` (`pnpm validate && pnpm test:all`) is the binding check invoked by
+  `sh .kit/kit.sh check run`; a VERIFIED verdict requires it passed at the named tree.
 - A push runs no test (`.husky/pre-push` exits 0); `git push --no-verify` is banned. A merge goes
   through `sh .kit/kit.sh merge <n>`.
 

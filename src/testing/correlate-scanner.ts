@@ -1157,7 +1157,21 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
         if (closeBrace !== -1 && tokens[closeBrace + 1]?.text === "=") {
           const rhsStart = closeBrace + 2;
           const modCall = readDynamicModuleSpec(rhsStart);
-          if (modCall) {
+          const isMachineNsRhs =
+            (modCall !== null && isPotentialMachineModuleSpecifier(modCall.spec)) ||
+            (tokens[rhsStart]?.kind === "id" && namespaces.has(tokens[rhsStart]?.text ?? ""));
+          let hasRestOrComputed = false;
+          for (let m = i + 2; m < closeBrace; m++) {
+            if (tokens[m]?.text === "..." || tokens[m]?.text === "[") {
+              hasRestOrComputed = true;
+              break;
+            }
+          }
+          if (isMachineNsRhs && hasRestOrComputed) {
+            moduleCallOffences.push(
+              "rest or computed-key destructuring of machine module namespace is unsupported (destructure static named exports)",
+            );
+          } else if (modCall) {
             accountedModuleCalls.add(modCall.callOpenIdx);
           } else if (
             tokens[rhsStart]?.kind === "id" &&
@@ -1304,11 +1318,11 @@ export function scanCorrelatedMachinesInSource(
     compiledParityRegexes.push({
       fnName,
       callRe: new RegExp(
-        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)?\\(`,
+        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:!\\s*|\\?\\.\\s*|<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)*\\(`,
         "u",
       ),
       accessRe: new RegExp(
-        `(?:=\\s*|\\[\\s*|\\.\\s*|\\(\\s*)${escaped}(?![\\p{ID_Continue}$])|(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\[|\\.|\\]|as\\b|satisfies\\b)`,
+        `(?:=\\s*|\\[\\s*|\\.\\s*|\\(\\s*|,\\s*|:\\s*|\\?\\s*|\\|\\s*|&\\s*)${escaped}(?![\\p{ID_Continue}$])|(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\[|\\.|\\]|\\)|,|!|\\?\\.|as\\b|satisfies\\b)`,
         "u",
       ),
     });
@@ -1329,6 +1343,8 @@ export function scanCorrelatedMachinesInSource(
   }
   const hiddenAliasRe =
     /(?:=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?defineMachine\b|\[\s*defineMachine\s*\]|\.\s*defineMachine\b)/u;
+  const hiddenModuleImportRe =
+    /(?:\bimport\b[\s\S]*?\bdefineMachine\b[\s\S]*?\bfrom\b\s*["'`]|(?:import|require)\s*\(\s*["'`][^"'`\n]*brainfsm[\s\S]*?\bdefineMachine\b)/u;
 
   for (const span of lex.spans) {
     if (accountedSpanStarts.has(span.start)) continue;
@@ -1391,7 +1407,10 @@ export function scanCorrelatedMachinesInSource(
       }
       if (
         hiddenAliasRe.test(rawSlice) ||
-        (decodedSlice.length > 0 && hiddenAliasRe.test(decodedSlice))
+        (decodedSlice.length > 0 && hiddenAliasRe.test(decodedSlice)) ||
+        ((span.kind === "string" || span.kind === "template" || span.kind === "regex") &&
+          (hiddenModuleImportRe.test(rawSlice) ||
+            (decodedSlice.length > 0 && hiddenModuleImportRe.test(decodedSlice))))
       ) {
         return {
           checkedMachines: 0,
@@ -1399,7 +1418,7 @@ export function scanCorrelatedMachinesInSource(
             freeze({
               file,
               machineName: "<lexer-parity>",
-              reason: `fail-closed token parity mismatch: defineMachine reference detected inside ${span.kind} span`,
+              reason: `fail-closed token parity mismatch: defineMachine or brainfsm import detected inside ${span.kind} span`,
             }),
           ],
         };

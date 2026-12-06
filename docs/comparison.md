@@ -251,7 +251,7 @@ export function evaluateTypescriptFsmStep(status: string): string {
 
 ### 6. `ts-pattern` (`5.9.2`) + Hand-Rolled SQL `UPDATE`
 
-`ts-pattern` (`1,816` B gzipped, `346.06` ns/op) gives readable tuple matching, and `.exhaustive()` checks that every `[State, Event]` input case is handled (usually via `.otherwise(...)`). Because the graph lives inside opaque closures rather than a declarative edge table:
+`ts-pattern` (`1,816` B gzipped, `346.06` ns/op) matches `[State, Event]` tuples cleanly, and `.exhaustive()` checks that every input case is handled (usually via `.otherwise(...)`). Because the graph lives inside opaque closures rather than a declarative edge table:
 
 - You cannot compute `validEvents(state)` for React buttons without duplicating every rule.
 - You cannot generate a Mermaid diagram (`toMermaid`) or run static trap-state verification (`verifyMachine`) to catch dead-end states.

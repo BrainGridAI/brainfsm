@@ -1079,11 +1079,59 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
            export const re = /^[A-M]+$/;
            export const m = M.defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
+        [
+          "hashbangApostropheCli",
+          `#!/usr/bin/env node --title=it's
+           import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
       ] as const) {
         expect(scanCorrelatedMachinesInSource(`${label}.ts`, src)).toEqual({
           checkedMachines: 1,
           offences: [],
         });
+      }
+
+      // Hashbang backtick, Annex B HTML comments, and rest/computed namespace destructuring fail closed
+      for (const [label, src] of [
+        [
+          "hashbangBacktickEvasion",
+          `#!/usr/bin/env node \`
+           import { defineMachine as dm } from "brainfsm";
+           export const m = dm!({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           // \``,
+        ],
+        [
+          "htmlOpenCommentEvasion",
+          `<!-- \`
+           const m = require("brainfsm")["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           // \``,
+        ],
+        [
+          "htmlCloseCommentEvasion",
+          `--> \`
+           const m = require("brainfsm")["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           // \``,
+        ],
+        [
+          "restDestructureNamespaceEvasion",
+          `import * as ns from "brainfsm";
+           const { ...rest } = ns;
+           export const m = (rest as Record<string, (x: unknown) => unknown>)["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "computedDestructureNamespaceEvasion",
+          `import * as ns from "brainfsm";
+           const k = "define" + "Machine";
+           const { [k]: dm } = ns as Record<string, (x: unknown) => unknown>;
+           export const m = dm({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+      ] as const) {
+        expect(
+          scanCorrelatedMachinesInSource(`${label}.cjs`, src).offences.length,
+          `Expected offence for ${label}`,
+        ).toBeGreaterThan(0);
       }
 
       // R6: allowUnreachable exempts listed legacy states from TRAP_STATE even when reachable via a legacy edge

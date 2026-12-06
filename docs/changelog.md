@@ -1,6 +1,6 @@
 # BrainFSM Changelog
 
-Customer-facing release notes for `brainfsm`. See [CHANGELOG.md](../CHANGELOG.md) at the repository root for the package manifest copy shipped in npm tarballs.
+Customer-facing release notes for `brainfsm`. [CHANGELOG.md](../CHANGELOG.md) at the repository root ships in npm tarballs.
 
 ## 0.1.0 (2026-12-06)
 

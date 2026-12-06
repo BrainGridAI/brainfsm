@@ -20,7 +20,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 ## Why Entity State Machines Break in Production
 
-Most JavaScript state machine libraries model in-memory UI actors inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
+Most JavaScript state machine libraries model UI actors inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
 
 Across the `20` reference state machines in `tests/fixtures/production-machines.ts`, five failure modes show up whenever in-memory FSMs or `switch` statements drive database rows:
 
@@ -237,7 +237,7 @@ pnpm bench                 # Vitest v5 bench.compare statistical comparison
 
 ### Why Single-Thread V8 Beats Rust N-API FFI and `worker_threads`
 
-Engineers building high-throughput Node services often ask whether state evaluation belongs in a Rust N-API native addon or a Node `worker_threads` pool:
+Engineers building high-throughput Node services often ask whether state evaluation should move to a Rust N-API native addon or a Node `worker_threads` pool:
 
 1. **Pure V8 table lookup costs `~12.7` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns per call before Rust executes a single instruction, and native `.node` binaries cannot ship inside React `'use client'` or Edge bundles.
 2. **Cross-thread IPC costs `~147,153` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`11,578x` slower** than evaluating the transition inline on the calling V8 thread.

@@ -486,6 +486,20 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   } | null = null;
 
   let i = 0;
+  if (source[0] === "\uFEFF") {
+    out[0] = " ";
+    i = 1;
+  }
+  if (source[i] === "#" && source[i + 1] === "!") {
+    const hbStart = i;
+    i += 2;
+    while (i < n && !isEcmaLineTerminator(source[i] ?? "")) {
+      i++;
+    }
+    spans.push({ kind: "line-comment", start: hbStart, end: i });
+    blankRange(hbStart, i);
+    sawNewlineSinceToken = true;
+  }
   while (i < n) {
     const topFrame = scopeStack[scopeStack.length - 1];
     if (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth === 0) {
@@ -653,6 +667,20 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         spans,
         stringLiterals,
         error: "unicode escape in code identifier refused",
+      };
+    }
+
+    // Fail closed on Annex B HTML-style comments (`<!--` or line-start `-->`) in raw code
+    if (
+      (ch === "<" && next === "!" && source[i + 2] === "-" && source[i + 3] === "-") ||
+      (sawNewlineSinceToken && ch === "-" && next === "-" && source[i + 2] === ">")
+    ) {
+      return {
+        ok: false,
+        code: out.join(""),
+        spans,
+        stringLiterals,
+        error: "HTML-style comment in code refused",
       };
     }
 

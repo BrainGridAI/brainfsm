@@ -19,7 +19,7 @@ At `defineMachine` boot time, `brainfsm` compiles the state graph once into flat
 2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a frozen null-prototype dictionary (`Object.create(null)`).
 3. Two flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits and `cells` for guarded branch lists) store compiled branches for cell `(sIdx * E + eIdx)`, merging state-local `transitions[state][event]` rules ahead of expanded `shared` rules.
 4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, effects }` at boot.
-5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons at boot, empty cells cache frozen `NO_TRANSITION` singletons on first miss (`0` `O(S * E)` upfront object blowup on sparse graphs), and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
+5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons at boot, empty cells cache frozen `NO_TRANSITION` singletons on first miss (`0` `O(S * E)` upfront allocation on sparse graphs), and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
 
 At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call performs:
 
