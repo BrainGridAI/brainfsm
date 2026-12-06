@@ -1276,7 +1276,10 @@ export function scanCorrelatedMachinesInSource(
   file: string,
   source: string,
 ): { readonly checkedMachines: number; readonly offences: readonly CorrelationOffenceRecord[] } {
-  const lex = lexTypeScriptNonCode(source, { jsx: /\.[jt]sx$/i.test(file) });
+  const lex = lexTypeScriptNonCode(source, {
+    jsx: /\.[jt]sx$/i.test(file),
+    htmlComments: /\.(?:cjs|js|jsx)$/i.test(file),
+  });
   if (!lex.ok) {
     return {
       checkedMachines: 0,
@@ -1312,21 +1315,24 @@ export function scanCorrelatedMachinesInSource(
     readonly fnName: string;
     readonly callRe: RegExp;
     readonly accessRe: RegExp;
+    readonly identRe: RegExp;
   }> = [];
   for (const fnName of directNames) {
     const escaped = escapeRegExp(fnName);
     compiledParityRegexes.push({
       fnName,
       callRe: new RegExp(
-        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:!\\s*|\\?\\.\\s*|<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)*\\(`,
+        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:!\\s*|\\?\\.\\s*|<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)*\\((?!\\s*[a-z]{2,}\\s+(?!as\\b|in\\b|of\\b|is\\b|instanceof\\b|satisfies\\b)[a-z]{2,})`,
         "u",
       ),
       accessRe: new RegExp(
-        `(?:=\\s*|\\[\\s*|\\.\\s*|\\(\\s*|,\\s*|:\\s*|\\?\\s*|\\|\\s*|&\\s*)${escaped}(?![\\p{ID_Continue}$])|(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\[|\\.|\\]|\\)|,|!|\\?\\.|as\\b|satisfies\\b)`,
+        `(?:=\\s*|\\{[^{}]*:\\s*|\\[\\s*(?:[^\\]]*,\\s*)?|\\b(?:return|yield|await|void)\\s+)${escaped}(?![\\p{ID_Continue}$])|(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\[|\\.(?:\\s*(?:call|apply|bind)\\b|[\\p{ID_Start}$_])|!|\\?\\.|as\\b|satisfies\\b)`,
         "u",
       ),
+      identRe: new RegExp(`(?<![\\p{ID_Continue}$])${escaped}(?![\\p{ID_Continue}$])`, "u"),
     });
   }
+  const indirectInvocationRe = /(?:\)|\]\s*)\(\s*(?:\{|[A-Za-z_$]|["'`(/0-9\])}])/u;
   const compiledNamespaceRegexes: Array<{
     readonly nsName: string;
     readonly useRe: RegExp;
@@ -1344,7 +1350,7 @@ export function scanCorrelatedMachinesInSource(
   const hiddenAliasRe =
     /(?:=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?defineMachine\b|\[\s*defineMachine\s*\]|\.\s*defineMachine\b)/u;
   const hiddenModuleImportRe =
-    /(?:\bimport\b[\s\S]*?\bdefineMachine\b[\s\S]*?\bfrom\b\s*["'`]|(?:import|require)\s*\(\s*["'`][^"'`\n]*brainfsm[\s\S]*?\bdefineMachine\b)/u;
+    /(?:\bimport\b[\s\S]*?\bdefineMachine\b[\s\S]*?\bfrom\b\s*["'`][^"'`\n]+["'`][\s\S]*?(?:\(|\[\s*["'`])|(?:import|require)\s*\(\s*["'`][^"'`\n]*brainfsm["'`]\s*\)\s*(?:\.|\[|\)))/u;
 
   for (const span of lex.spans) {
     if (accountedSpanStarts.has(span.start)) continue;
@@ -1356,7 +1362,10 @@ export function scanCorrelatedMachinesInSource(
     ) {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = lex.stringLiterals.get(span.start) ?? "";
-      for (const { fnName, callRe, accessRe } of compiledParityRegexes) {
+      const hasIndirectCall =
+        indirectInvocationRe.test(rawSlice) ||
+        (decodedSlice.length > 0 && indirectInvocationRe.test(decodedSlice));
+      for (const { fnName, callRe, accessRe, identRe } of compiledParityRegexes) {
         if (callRe.test(rawSlice) || (decodedSlice.length > 0 && callRe.test(decodedSlice))) {
           return {
             checkedMachines: 0,
@@ -1372,7 +1381,10 @@ export function scanCorrelatedMachinesInSource(
         if (
           hasMachineImport &&
           (span.kind === "string" || span.kind === "template" || span.kind === "regex") &&
-          (accessRe.test(rawSlice) || (decodedSlice.length > 0 && accessRe.test(decodedSlice)))
+          (accessRe.test(rawSlice) ||
+            (decodedSlice.length > 0 && accessRe.test(decodedSlice)) ||
+            (hasIndirectCall &&
+              (identRe.test(rawSlice) || (decodedSlice.length > 0 && identRe.test(decodedSlice)))))
         ) {
           return {
             checkedMachines: 0,

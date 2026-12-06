@@ -146,6 +146,7 @@ function canStartRegex(prevToken: string): boolean {
 
 export interface LexOptions {
   readonly jsx?: boolean;
+  readonly htmlComments?: boolean;
 }
 
 const EXPRESSION_BRACE_KEYWORDS = new Set([
@@ -453,6 +454,7 @@ type ScopeFrame =
 
 export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexResult {
   const jsxEnabled = options?.jsx ?? true;
+  const htmlCommentsEnabled = options?.htmlComments ?? true;
   const n = source.length;
   const out = source.split("");
   const spans: LexedSpan[] = [];
@@ -670,10 +672,14 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       };
     }
 
-    // Fail closed on Annex B HTML-style comments (`<!--` or line-start `-->`) in raw code
+    // Fail closed on Annex B HTML-style comments (`<!--` or, in JS/CJS/JSX script files, line-start `-->`)
     if (
       (ch === "<" && next === "!" && source[i + 2] === "-" && source[i + 3] === "-") ||
-      (sawNewlineSinceToken && ch === "-" && next === "-" && source[i + 2] === ">")
+      (htmlCommentsEnabled &&
+        sawNewlineSinceToken &&
+        ch === "-" &&
+        next === "-" &&
+        source[i + 2] === ">")
     ) {
       return {
         ok: false,

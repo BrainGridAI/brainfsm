@@ -1086,6 +1086,21 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
+        [
+          "prosePunctuationAndImportExample",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const notes = [
+             "Call defineMachine, then createRunner.",
+             "Use defineMachine (see docs) or toMermaid.",
+             "Options: defineMachine | createRunner",
+             "Step 1: defineMachine. Step 2: dispatch.",
+             \`To start, import { defineMachine } from 'brainfsm';\`,
+           ];
+           let idx = 3;
+           while (idx\n--> 0) {}
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
       ] as const) {
         expect(scanCorrelatedMachinesInSource(`${label}.ts`, src)).toEqual({
           checkedMachines: 1,
