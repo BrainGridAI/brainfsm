@@ -709,5 +709,48 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     const miss1 = sparseMachine.transition("S_0", "E_5", {});
     const miss2 = sparseMachine.transition("S_0", "E_5", {});
     expect(miss1).toBe(miss2);
+
+    // Sparse branch arrays (holes) and non-string / Symbol shared[].from entries fail with InvalidMachineDefinitionError
+    expect(() =>
+      defineMachine({
+        name: "sparseBranchHole",
+        events: { GO: null },
+        initial: "A",
+        transitions: {
+          A: { GO: new Array(1) as unknown as readonly [{ readonly to: "B" }] },
+          B: {},
+        },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    expect(() =>
+      defineMachine({
+        name: "symbolSharedFrom",
+        events: { CANCEL: null },
+        initial: "1",
+        transitions: { "1": {}, DONE: {} },
+        shared: [
+          {
+            from: [Symbol("bad") as unknown as "1"],
+            on: { CANCEL: [{ to: "DONE" }] },
+          },
+        ],
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    expect(() =>
+      defineMachine({
+        name: "numberSharedFrom",
+        events: { CANCEL: null },
+        initial: "1",
+        transitions: { "1": {}, DONE: {} },
+        shared: [
+          {
+            from: [1 as unknown as "1"],
+            on: { CANCEL: [{ to: "DONE" }] },
+          },
+        ],
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
   });
 });

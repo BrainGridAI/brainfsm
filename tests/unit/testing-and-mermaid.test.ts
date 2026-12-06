@@ -956,6 +956,53 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       );
       expect(validDollar).toEqual({ checkedMachines: 1, offences: [] });
 
+      // Decorated classes, ASI-preceded functions, switch case/default blocks, and labeled blocks
+      // preserve regex-after-statement-brace grammar and never mask uncorrelated [defineMachine][0](...)
+      for (const [label, preamble] of [
+        ["decoratorClass", `const dec = (c: unknown) => c;\n@dec\nclass X {}`],
+        ["decoratorCallClass", `const dec = () => (c: unknown) => c;\n@dec()\nclass X {}`],
+        ["asiPrecededFunction", `const init = () => 1;\ninit()\nfunction bar() { return 1; }`],
+        [
+          "switchCaseBlock",
+          `function sw(s: string) { switch (s) { case "a": { break; } }\n/'/.test("x"); }`,
+        ],
+        [
+          "switchDefaultBlock",
+          `function swd(s: string) { switch (s) { default: { break; } }\n/'/.test("x"); }`,
+        ],
+        ["labeledBlock", `function lb() { outer: { break outer; }\n/'/.test("x"); }`],
+      ] as const) {
+        const evasion = scanCorrelatedMachinesInSource(
+          `${label}.ts`,
+          `import { defineMachine } from "brainfsm";
+           ${preamble}
+           const r = /'/; const u = 1;
+           export const m = [defineMachine][0]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           const close = "'";`,
+        );
+        expect(evasion.offences.length).toBeGreaterThan(0);
+
+        const validWithPreamble = scanCorrelatedMachinesInSource(
+          `${label}-ok.ts`,
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           ${preamble}
+           const r = /'/.test("a'b");
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        );
+        expect(validWithPreamble).toEqual({ checkedMachines: 1, offences: [] });
+      }
+
+      // .mjs and .js files inside rootDir are scanned alongside .ts/.tsx
+      const jsDir = makeFixtureDir({
+        "uncorrelated.mjs": `import { defineMachine } from "brainfsm";
+         export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      });
+      await expect(assertCorrelatedMachines({ rootDir: jsDir })).rejects.toThrowError(
+        MachineCorrelationError,
+      );
+      await expect(assertCorrelatedMachines({ rootDir: "   " })).rejects.toThrow();
+
       // Unknown allowUnreachable state is rejected
       const simple = defineMachine({
         name: "simple",

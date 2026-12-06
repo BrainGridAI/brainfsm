@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,116` B tree-shaken gzip (`2,963` B bundled ESM closure, `3,050` B raw `dist/` closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,111` B tree-shaken gzip (`2,959` B bundled ESM closure, `3,045` B raw `dist/` closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -210,7 +210,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,116`** | **`2,963`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,111`** | **`2,959`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `49.09` | `20,372,304` | `3.9x` | `1,232` | `1,207` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `346.06` | `2,889,690` | `27.2x` | `1,816` | `2,680` |
 | `robot3` (`interpret + send`) | `1.4.0` | `582.36` | `1,717,153` | `45.8x` | `1,024` | `1,259` |
@@ -831,7 +831,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`12.71`** | `2,546.65` to `7,711.34` | `582.36` | `708.49` | `695.34` | `49.09` | `346.06` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,116` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **3. Tree-shaken gzip** | **`2,111` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |

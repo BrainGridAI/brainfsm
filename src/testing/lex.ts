@@ -16,6 +16,8 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "return",
   "throw",
   "case",
+  "case-colon",
+  "label-colon",
   "default",
   "typeof",
   "void",
@@ -29,6 +31,45 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "for-of",
   "else",
   "do",
+]);
+
+const RESERVED_NON_LABEL_WORDS = new Set([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
 ]);
 
 const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "for-await", "with"]);
@@ -149,19 +190,6 @@ function isObjectLiteralOpener(prevToken: string): boolean {
   const lastChar = prevToken[prevToken.length - 1] ?? "";
   return "([,:;=?!~&|^+-*%".includes(lastChar);
 }
-
-const STMT_DECL_PRECEDING_TOKENS = new Set([
-  "",
-  ";",
-  "{",
-  "}",
-  "{}regex",
-  "()regex",
-  "export",
-  "default",
-  "declare",
-  "abstract",
-]);
 
 function decodeStringEscape(
   source: string,
@@ -447,7 +475,10 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   const parenRegexStack: boolean[] = [];
   const parenForHeaderStack: boolean[] = [];
   const braceRegexStack: boolean[] = [];
-  let asyncAtStmtStart = false;
+  const caseColonStack: Array<{ groupDepth: number; ternaryDepth: number }> = [];
+  let sawNewlineSinceToken = true;
+  let identAtStmtStart = false;
+  let asyncInExprPos = false;
   let exprDeclHeader: {
     kind: "fn" | "class";
     parenDepth: number;
@@ -603,6 +634,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // All ECMAScript whitespace and line terminators (including NBSP, BOM, \v, \f, U+2028/U+2029)
     if (isEcmaWhitespace(ch)) {
+      if (isEcmaLineTerminator(ch)) {
+        sawNewlineSinceToken = true;
+      }
       if (ch === "\u2028" || ch === "\u2029") {
         out[i] = "\n";
       } else if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") {
@@ -632,6 +666,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       spans.push({ kind: "line-comment", start, end: i });
       blankRange(start, i);
+      sawNewlineSinceToken = true;
       continue;
     }
 
@@ -647,6 +682,12 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           stringLiterals,
           error: "unterminated block comment",
         };
+      }
+      for (let k = i + 2; k < closeIdx; k++) {
+        if (isEcmaLineTerminator(source[k] ?? "")) {
+          sawNewlineSinceToken = true;
+          break;
+        }
       }
       spans.push({ kind: "block-comment", start, end: closeIdx + 2 });
       blankRange(start, closeIdx + 2);
@@ -705,6 +746,8 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       spans.push({ kind: "string", start, end: i });
       blankRange(start + 1, i - 1);
       prevSigToken = '""';
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       continue;
     }
 
@@ -767,6 +810,8 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           error: "unterminated template literal",
         };
       }
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       continue;
     }
 
@@ -775,9 +820,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (exprDeclHeader?.kind === "fn" && !exprDeclHeader.seenParams) {
         exprDeclHeader.parenDepth++;
       }
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase) topCase.groupDepth++;
       parenForHeaderStack.push(prevSigToken === "for" || prevSigToken === "for-await");
       parenRegexStack.push(PAREN_REGEX_KEYWORDS.has(prevSigToken));
       prevSigToken = "(";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i++;
       continue;
     }
@@ -793,9 +842,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           exprDeclHeader.seenParams = true;
         }
       }
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;
       parenForHeaderStack.pop();
       const regexAfter = parenRegexStack.pop() ?? false;
       prevSigToken = regexAfter ? "()regex" : ")";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i++;
       continue;
     }
@@ -809,6 +862,8 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       } else if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0) {
         topFrame.exprBraceDepth++;
       }
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase) topCase.groupDepth++;
       let allowRegexAfterBrace = !isObjectLiteralOpener(prevSigToken);
       if (exprDeclHeader !== null) {
         if (exprDeclHeader.kind === "class") {
@@ -830,14 +885,20 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       braceRegexStack.push(allowRegexAfterBrace);
       prevSigToken = "{";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i++;
       continue;
     }
 
     if (ch === "}") {
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;
       if (exprDeclHeader?.seenParams && exprDeclHeader.typeBraceDepth > 0) {
         exprDeclHeader.typeBraceDepth--;
       }
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       if (topFrame?.kind === "template") {
         if (topFrame.braceDepth === 0) {
           scopeStack.pop();
@@ -973,6 +1034,8 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       blankRange(start, i);
       out[start] = "0";
       prevSigToken = "0";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       continue;
     }
 
@@ -1004,22 +1067,44 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       // Property access (`o.of`, `o.return`, `stats.new`, `o?.in`) is never a keyword;
       // `of` is only a regex-preceding keyword at the top level of a `for (...)` header.
       if (prevSigToken === "." || prevSigToken === "?.") {
-        asyncAtStmtStart = false;
+        asyncInExprPos = false;
+        identAtStmtStart = false;
         prevSigToken = ".prop";
       } else if (word === "await" && prevSigToken === "for") {
-        asyncAtStmtStart = false;
+        asyncInExprPos = false;
+        identAtStmtStart = false;
         prevSigToken = "for-await";
       } else if (word === "of" && parenForHeaderStack[parenForHeaderStack.length - 1] === true) {
-        asyncAtStmtStart = false;
+        asyncInExprPos = false;
+        identAtStmtStart = false;
         prevSigToken = "for-of";
       } else {
+        const inStmtBlock =
+          parenRegexStack.length === 0 &&
+          (braceRegexStack.length === 0 || braceRegexStack[braceRegexStack.length - 1] === true);
+        const atStmtStart =
+          inStmtBlock &&
+          (prevSigToken === "" ||
+            prevSigToken === ";" ||
+            prevSigToken === "{" ||
+            prevSigToken === "}" ||
+            prevSigToken === "{}regex" ||
+            prevSigToken === "()regex" ||
+            prevSigToken === "case-colon" ||
+            prevSigToken === "label-colon" ||
+            prevSigToken === "else" ||
+            prevSigToken === "do" ||
+            (sawNewlineSinceToken && !isObjectLiteralOpener(prevSigToken)));
+
+        if (word === "case") {
+          caseColonStack.push({ groupDepth: 0, ternaryDepth: 0 });
+        }
         if (word === "async") {
-          asyncAtStmtStart = STMT_DECL_PRECEDING_TOKENS.has(prevSigToken);
+          asyncInExprPos = isObjectLiteralOpener(prevSigToken);
         } else if (word === "function" || word === "class") {
-          const isStmtDecl =
-            STMT_DECL_PRECEDING_TOKENS.has(prevSigToken) ||
-            (prevSigToken === "async" && asyncAtStmtStart);
-          if (!isStmtDecl) {
+          const isExprDecl =
+            isObjectLiteralOpener(prevSigToken) || (prevSigToken === "async" && asyncInExprPos);
+          if (isExprDecl) {
             exprDeclHeader = {
               kind: word === "class" ? "class" : "fn",
               parenDepth: 0,
@@ -1027,12 +1112,14 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
               typeBraceDepth: 0,
             };
           }
-          asyncAtStmtStart = false;
+          asyncInExprPos = false;
         } else {
-          asyncAtStmtStart = false;
+          asyncInExprPos = false;
         }
+        identAtStmtStart = atStmtStart && !RESERVED_NON_LABEL_WORDS.has(word);
         prevSigToken = word;
       }
+      sawNewlineSinceToken = false;
       continue;
     }
 
@@ -1044,12 +1131,16 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         i++;
       }
       prevSigToken = source.slice(start, i);
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       continue;
     }
 
     // Multi-char operators => ++ -- && || ?? ?. ... !== !=
     if (ch === "=" && next === ">") {
       prevSigToken = "=>";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i += 2;
       continue;
     }
@@ -1060,22 +1151,30 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       !(afterDot !== undefined && afterDot >= "0" && afterDot <= "9")
     ) {
       prevSigToken = "?.";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i += 2;
       continue;
     }
     if (ch === "!" && next === "=" && source[i + 2] === "=") {
       prevSigToken = "!==";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i += 3;
       continue;
     }
     if (ch === "!" && next === "=") {
       prevSigToken = "!=";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i += 2;
       continue;
     }
     if (ch === "!") {
       // Distinguish prefix logical NOT (`!/re/`) from postfix TS non-null assertion (`a! / b`)
       prevSigToken = canStartRegex(prevSigToken) ? "!" : "nonnull";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i++;
       continue;
     }
@@ -1087,16 +1186,65 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       (ch === "?" && next === "?")
     ) {
       prevSigToken = ch + next;
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i += 2;
       continue;
     }
     if (ch === "." && next === "." && source[i + 2] === ".") {
       prevSigToken = "...";
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
       i += 3;
       continue;
     }
 
+    if (ch === "[") {
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase) topCase.groupDepth++;
+    } else if (ch === "]") {
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;
+    } else if (ch === "?") {
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase && topCase.groupDepth === 0) topCase.ternaryDepth++;
+    } else if (ch === ":") {
+      const topCase = caseColonStack[caseColonStack.length - 1];
+      if (topCase && topCase.groupDepth === 0) {
+        if (topCase.ternaryDepth > 0) {
+          topCase.ternaryDepth--;
+          prevSigToken = ":";
+        } else {
+          caseColonStack.pop();
+          prevSigToken = "case-colon";
+        }
+        identAtStmtStart = false;
+        sawNewlineSinceToken = false;
+        i++;
+        continue;
+      }
+      const inStmtBlock =
+        parenRegexStack.length === 0 &&
+        (braceRegexStack.length === 0 || braceRegexStack[braceRegexStack.length - 1] === true);
+      if (prevSigToken === "default" && inStmtBlock) {
+        prevSigToken = "case-colon";
+        identAtStmtStart = false;
+        sawNewlineSinceToken = false;
+        i++;
+        continue;
+      }
+      if (identAtStmtStart) {
+        prevSigToken = "label-colon";
+        identAtStmtStart = false;
+        sawNewlineSinceToken = false;
+        i++;
+        continue;
+      }
+    }
+
     prevSigToken = ch;
+    identAtStmtStart = false;
+    sawNewlineSinceToken = false;
     i++;
   }
 

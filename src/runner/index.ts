@@ -598,7 +598,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               }
             });
           } catch (deferErr) {
-            // Disarm the thunk so a host flushing its queue after rollback cannot fire effects/logs
+            // deferEffects pairs with an outer DB transaction: rethrowing aborts that uncommitted outer tx
+            // while setting alreadyRan prevents any pre-throw queued callback from firing post-rollback.
             alreadyRan = true;
             logCorrelated(
               "error",

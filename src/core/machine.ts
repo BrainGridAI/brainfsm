@@ -139,7 +139,7 @@ export function defineMachine<
       throw fail(`duplicate "${fromState}"."${eventName}"`);
     }
 
-    const compiledBranches = rawBranches.map((rawBranch, branchIndex) => {
+    const compiledBranches = Array.from(rawBranches, (rawBranch, branchIndex) => {
       const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
       const b = rawBranch as TransitionBranch<State, Event, Ctx, unknown, Effect> | undefined;
       const toState = isObj(b) ? b.to : undefined;
@@ -216,12 +216,10 @@ export function defineMachine<
       }
       const sharedEvents = Object.keys(rawOn);
       for (const f of rawFrom) {
-        const fromState = String(f);
-        const sIdx = stateLookup[fromState];
-        if (sIdx === undefined) throw unknownState("shared", fromState);
+        if (typeof f !== "string" || stateLookup[f] === undefined) throw unknownState("shared", f);
         for (const evName of sharedEvents) {
           const entry = (rawOn as Record<string, unknown>)[evName];
-          if (entry !== undefined) install(fromState, sIdx, evName, entry, true);
+          if (entry !== undefined) install(f, stateLookup[f] as number, evName, entry, true);
         }
       }
     }

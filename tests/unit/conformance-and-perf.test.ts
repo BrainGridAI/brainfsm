@@ -91,20 +91,25 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
     const heapBefore = process.memoryUsage().heapUsed;
 
     const iterations = 1_000_000;
+    const nsSamples: number[] = [];
     let checksum = 0;
-    const startNs = process.hrtime.bigint();
-    for (let i = 0; i < iterations; i++) {
-      const res = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
-      if (res.ok) checksum += 1;
+    for (let sample = 0; sample < 3; sample++) {
+      const startNs = process.hrtime.bigint();
+      for (let i = 0; i < iterations; i++) {
+        const res = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
+        if (res.ok) checksum += 1;
+      }
+      const elapsedNs = Number(process.hrtime.bigint() - startNs);
+      nsSamples.push(elapsedNs / iterations);
     }
-    const elapsedNs = Number(process.hrtime.bigint() - startNs);
+    nsSamples.sort((a, b) => a - b);
 
     runGc();
     runGc();
     const heapAfter = process.memoryUsage().heapUsed;
 
-    expect(checksum).toBe(iterations);
-    const nsPerOp = elapsedNs / iterations;
+    expect(checksum).toBe(iterations * 3);
+    const nsPerOp = nsSamples[1] ?? nsSamples[0] ?? 0;
     const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);
 
     expect(nsPerOp).toBeLessThanOrEqual(250);

@@ -1283,21 +1283,35 @@ export function scanCorrelatedMachinesInSource(
   } = collectDefineMachineAliases(tokens);
 
   // Fail-closed parity check across ALL non-comment spans (regex, jsx-text, string, template)
-  const compiledParityRegexes: Array<{ readonly fnName: string; readonly re: RegExp }> = [];
+  const accountedSpanStarts = new Set<number>();
+  for (const strIdx of accountedStringIndices) {
+    const pos = tokens[strIdx]?.pos;
+    if (pos !== undefined) accountedSpanStarts.add(pos);
+  }
+  const hasMachineImport =
+    directNames.size > 1 || namespaceNames.size > 0 || accountedTokenIndices.size > 0;
+
+  const compiledParityRegexes: Array<{
+    readonly fnName: string;
+    readonly callRe: RegExp;
+    readonly wordRe: RegExp;
+  }> = [];
   for (const fnName of directNames) {
     const escaped = escapeRegExp(fnName);
     compiledParityRegexes.push({
       fnName,
-      re: new RegExp(
+      callRe: new RegExp(
         `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)?\\(`,
         "u",
       ),
+      wordRe: new RegExp(`(?<![\\p{ID_Continue}$])${escaped}(?![\\p{ID_Continue}$])`, "u"),
     });
   }
   const hiddenAliasRe =
     /(?:=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?defineMachine\b|\[\s*defineMachine\s*\]|\.\s*defineMachine\b)/u;
 
   for (const span of lex.spans) {
+    if (accountedSpanStarts.has(span.start)) continue;
     if (
       span.kind === "regex" ||
       span.kind === "jsx-text" ||
@@ -1306,8 +1320,8 @@ export function scanCorrelatedMachinesInSource(
     ) {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = lex.stringLiterals.get(span.start) ?? "";
-      for (const { fnName, re } of compiledParityRegexes) {
-        if (re.test(rawSlice) || (decodedSlice.length > 0 && re.test(decodedSlice))) {
+      for (const { fnName, callRe, wordRe } of compiledParityRegexes) {
+        if (callRe.test(rawSlice) || (decodedSlice.length > 0 && callRe.test(decodedSlice))) {
           return {
             checkedMachines: 0,
             offences: [
@@ -1319,11 +1333,26 @@ export function scanCorrelatedMachinesInSource(
             ],
           };
         }
+        if (
+          hasMachineImport &&
+          (span.kind === "string" || span.kind === "template" || span.kind === "regex") &&
+          (wordRe.test(rawSlice) || (decodedSlice.length > 0 && wordRe.test(decodedSlice)))
+        ) {
+          return {
+            checkedMachines: 0,
+            offences: [
+              freeze({
+                file,
+                machineName: "<lexer-parity>",
+                reason: `fail-closed token parity mismatch: "${fnName}" identifier detected inside ${span.kind} span`,
+              }),
+            ],
+          };
+        }
       }
       if (
-        (span.kind === "regex" || span.kind === "jsx-text") &&
-        (hiddenAliasRe.test(rawSlice) ||
-          (decodedSlice.length > 0 && hiddenAliasRe.test(decodedSlice)))
+        hiddenAliasRe.test(rawSlice) ||
+        (decodedSlice.length > 0 && hiddenAliasRe.test(decodedSlice))
       ) {
         return {
           checkedMachines: 0,
@@ -1638,7 +1667,7 @@ function isExcludedFilePath(
   if (fileName.endsWith(".d.ts") || fileName.endsWith(".d.mts") || fileName.endsWith(".d.cts")) {
     return true;
   }
-  if (/\.test\.[cm]?tsx?$/.test(fileName) || /\.spec\.[cm]?tsx?$/.test(fileName)) {
+  if (/\.test\.[cm]?[jt]sx?$/i.test(fileName) || /\.spec\.[cm]?[jt]sx?$/i.test(fileName)) {
     return true;
   }
   return isExcludedDirPath(relPosix, fileName, extraExclude);
@@ -1650,7 +1679,13 @@ export async function scanCorrelatedMachines(
   const { readdir, readFile, stat } = await import("node:fs/promises");
   const { join, relative, sep } = await import("node:path");
 
-  const rootDir = options.rootDir;
+  const rootDir = options?.rootDir;
+  if (typeof rootDir !== "string" || rootDir.trim().length === 0) {
+    throw new InvalidMachineDefinitionError(
+      "<correlate-scanner>",
+      "rootDir must be a non-empty path string",
+    );
+  }
   const extraExclude = options.exclude ?? [];
   for (const pattern of extraExclude) {
     if (typeof pattern !== "string" || pattern.trim().length === 0) {
@@ -1698,7 +1733,7 @@ export async function scanCorrelatedMachines(
       }
 
       if (!isFile) continue;
-      if (!/\.[cm]?tsx?$/.test(entry.name)) continue;
+      if (!/\.[cm]?[jt]sx?$/i.test(entry.name)) continue;
       if (isExcludedFilePath(relPosix, entry.name, extraExclude)) continue;
       candidateFiles.push(fullPath);
     }
