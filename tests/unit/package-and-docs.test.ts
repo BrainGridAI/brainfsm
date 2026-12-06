@@ -208,6 +208,47 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
     expect(gzipBytes).toBeLessThanOrEqual(3072);
+
+    // 5. Error class `.name` values survive consumer esbuild minification without class-name mangling.
+    const { buildSync } = await import("esbuild");
+    const minifiedErrBundle = buildSync({
+      stdin: {
+        contents: `
+          import {
+            NoTransitionError,
+            GuardBlockedError,
+            EntityNotFoundError,
+            TransitionConflictError,
+            OwnershipLostError,
+          } from "./dist/index.mjs";
+          export const names = [
+            new NoTransitionError("m", "A", "GO").name,
+            new GuardBlockedError("m", "A", "GO").name,
+            new EntityNotFoundError("m", "GO").name,
+            new TransitionConflictError("m", "GO").name,
+            new OwnershipLostError("m", "GO").name,
+          ];
+        `,
+        resolveDir: ROOT,
+        sourcefile: "err-names.mjs",
+        loader: "js",
+      },
+      bundle: true,
+      format: "cjs",
+      platform: "browser",
+      minify: true,
+      write: false,
+    });
+    const modObj: { exports: { names?: string[] } } = { exports: {} };
+    const evalCjs = new Function("module", "exports", minifiedErrBundle.outputFiles[0]?.text ?? "");
+    evalCjs(modObj, modObj.exports);
+    expect(modObj.exports.names).toEqual([
+      "NoTransitionError",
+      "GuardBlockedError",
+      "EntityNotFoundError",
+      "TransitionConflictError",
+      "OwnershipLostError",
+    ]);
   });
 
   it("FSM-1 AC18: Head-to-head benchmark harness measures latency, heap, and tree-shaken gzipped bundles across all installed contenders", {
@@ -439,8 +480,8 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "1.6.0",
       "5.9.2",
       "22.23.4",
-      "2,125",
-      "3,048",
+      "2,116",
+      "2,963",
       "12,058",
       "11,921",
       "node:worker_threads",

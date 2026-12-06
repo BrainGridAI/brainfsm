@@ -652,6 +652,31 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     });
     expect(guardInputFrozen).toBe(true);
 
+    // Non-boolean / async Promise-returning guard passed via cast fails closed as GUARD_BLOCKED
+    const asyncGuardMachine = defineMachine({
+      name: "asyncGuard",
+      events: { GO: null },
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            {
+              to: "B",
+              guard: (async () => false) as unknown as () => boolean,
+            },
+            { to: "B" },
+          ],
+        },
+        B: {},
+      },
+    });
+    expect(asyncGuardMachine.transition("A", "GO", {})).toEqual({
+      ok: false,
+      from: "A",
+      event: "GO",
+      reason: "GUARD_BLOCKED",
+    });
+
     expect(() =>
       defineMachine({
         name: "badEffectElem",

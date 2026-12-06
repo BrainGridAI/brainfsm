@@ -4,7 +4,7 @@ Customer-facing release notes for `brainfsm`. See [CHANGELOG.md](../CHANGELOG.md
 
 ## 0.1.0 (2026-12-06)
 
-**Feature: Define, verify, and run fast TypeScript state machines with `brainfsm`.** Install `brainfsm` from npm (`0` runtime dependencies, core closure `3,048` B gzipped, budget `<= 3,072` B) to run one pure state machine across React client components, Edge handlers, and backend services while keeping database queries in your own app adapter.
+**Feature: Define, verify, and run fast TypeScript state machines with `brainfsm`.** Install `brainfsm` from npm (`0` runtime dependencies, core closure `3,050` B gzipped, budget `<= 3,072` B) to run one pure state machine across React client components, Edge handlers, and backend services while keeping database queries in your own app adapter.
 
 - **Constant-time transitions with conditional branch arrays.** Declare initial and terminal states, shared multi-state edges, typed event payloads, and ordered guarded branches with `defineMachine`, resolved through a flat integer table with frozen pre-built results.
 - **Atomic Compare-And-Set runner and post-commit effects.** Plug Prisma, Supabase, Drizzle, `pg`, or `node:sqlite` into `brainfsm/runner` (`load` and `compareAndSet`) to check ownership fences before writes, run compile-time-checked effects only after the write commits, and stage multi-machine transactions with `deferEffects`.

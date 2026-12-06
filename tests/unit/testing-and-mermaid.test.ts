@@ -855,6 +855,51 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
              },
            };`,
         ],
+        [
+          "promise-void-return-type-before-regex-and-array-evasion",
+          `import { defineMachine } from "brainfsm";
+           export async function f(): Promise<void> { return; }
+           /'/.test("x") && [defineMachine][0]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) && /'/.test("y");`,
+        ],
+        [
+          "function-expression-division-before-alias-call",
+          `import { defineMachine as dm } from "brainfsm";
+           const a = (function () {} as unknown as number) / 1;
+           const b = function () {} / 1; export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const c = 1 / 2;
+           void a; void b; void c;`,
+        ],
+        [
+          "tsx-generic-arrow-extends-with-comment-and-jsx-close",
+          `import * as ns from "brainfsm";
+           const T = () => null;
+           const f = <T extends unknown>(x: T) => x; const dm = ns.defineMachine; // </T>
+           export const v = <T></T>;
+           export const m = dm({ name: "x", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void f;`,
+        ],
+        [
+          "decorated-method-param-shadowing-correlate",
+          `import { defineMachine } from "brainfsm";
+           const Get = () => (_t: unknown, _k: unknown) => {};
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export class Controller {
+             @Get() make(corr: (c: { id: string; organizationId: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+           }`,
+        ],
+        [
+          "asi-class-field-before-method-param-shadowing",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export class Service {
+             count = 1
+             label?: string
+             make(corr: (c: { id: string; organizationId: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+           }`,
+        ],
       ];
 
       for (const [label, code] of evasionCases) {
@@ -888,6 +933,19 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
          // </unknown>`,
       );
       expect(tsAngleAssertion.offences.length).toBeGreaterThan(0);
+
+      // Valid JSX attribute backslash (`href="C:\xavier\docs"`) and template literal inside JSX braces (`title={`it's`}`) pass cleanly
+      const validJsxAttrs = scanCorrelatedMachinesInSource(
+        "valid-jsx-attrs.tsx",
+        `import { defineMachine } from "brainfsm";
+         export const corr = (c: { id: string }) => ({ rowId: c.id });
+         export async function prep(): Promise<void> { return; }
+         const okRe = /'/.test("a'b");
+         export const LinkView = () => <a href="C:\\xavier\\docs" title={\`it's \${okRe}\`}>docs</a>;
+         export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      );
+      expect(validJsxAttrs.offences).toEqual([]);
+      expect(validJsxAttrs.checkedMachines).toBe(1);
 
       // Valid barrel alias with `$` in identifier succeeds when properly correlated
       const validDollar = scanCorrelatedMachinesInSource(

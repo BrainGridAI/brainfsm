@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 import { createStore } from "@xstate/store";
@@ -62,35 +62,6 @@ function measurePackageEntryClosureGzipBytes(packageName) {
     write: false,
   });
   return gzipSync(res.outputFiles[0].contents, { level: 9 }).byteLength;
-}
-
-function measureTransitiveClosureGzipBytes(entryFile) {
-  const visited = new Set();
-  const chunks = [];
-  function visit(filePath) {
-    const abs = resolve(filePath);
-    if (visited.has(abs)) return;
-    visited.add(abs);
-    const content = readFileSync(abs, "utf8");
-    const re = /(?:from|import)\s*["'](\.\.?\/[^"']+)["']/g;
-    for (const m of content.matchAll(re)) {
-      let target = resolve(dirname(abs), m[1]);
-      if (!statExists(target) && statExists(`${target}.mjs`)) target = `${target}.mjs`;
-      if (!statExists(target) && statExists(`${target}.js`)) target = `${target}.js`;
-      if (statExists(target)) visit(target);
-    }
-    chunks.push(content);
-  }
-  visit(entryFile);
-  return gzipSync(Buffer.from(chunks.join("\n"), "utf8"), { level: 9 }).byteLength;
-}
-
-function statExists(p) {
-  try {
-    return statSync(p).isFile();
-  } catch {
-    return false;
-  }
 }
 
 function measureTreeShakenBundle(importSnippet) {
@@ -582,7 +553,7 @@ const brainBundle = measureTreeShakenBundle(`
   });
   export default m;
 `);
-const brainClosureGzip = measureTransitiveClosureGzipBytes(join(ROOT, "dist", "index.mjs"));
+const brainClosureGzip = measurePackageEntryClosureGzipBytes("./dist/index.mjs");
 
 const xstateTransitionBundle = measureTreeShakenBundle(`
   import { createMachine, transition } from "xstate";

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { context, defineMachine, GuardBlockedError, NoTransitionError } from "../../src/index.js";
+import { context, defineMachine, GuardBlockedError } from "../../src/index.js";
 import {
   type BrainFsmAdapter,
   createRunner,
@@ -801,7 +801,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
   describe("AC8: Multi-machine transactions stage commit logs and effects via deferEffects and drop both on rollback", () => {
     const workspaceMachine = defineMachine({
       name: "workspace",
-      context: context<{ readonly workspaceId: string }>(),
+      context: context<{ readonly workspaceId: string; readonly allowBuild: boolean }>(),
       events: {
         DEPLOY_READY: null,
       },
@@ -809,7 +809,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       terminal: ["LIVE"],
       transitions: {
         PUBLISHING: {
-          DEPLOY_READY: [{ to: "BUILDING", effects: ["EMIT_WORKSPACE_BUILDING"] }],
+          DEPLOY_READY: [
+            {
+              to: "BUILDING",
+              guard: ({ ctx }) => ctx.allowBuild,
+              effects: ["EMIT_WORKSPACE_BUILDING"],
+            },
+          ],
         },
         BUILDING: {},
         LIVE: {},
@@ -834,7 +840,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       correlate: (ctx) => ({ attemptId: ctx.attemptId }),
     });
 
-    function setupMultiMachineDb(initialWorkspaceStatus: "PUBLISHING" | "LIVE") {
+    function setupMultiMachineDb(allowWorkspaceBuild: boolean) {
       const db = new DatabaseSync(":memory:");
       db.exec(`
         CREATE TABLE workspaces (
@@ -850,11 +856,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           PRIMARY KEY (tenant_id, id)
         ) STRICT;
       `);
-      db.prepare("INSERT INTO workspaces VALUES (?, ?, ?)").run(
-        "kernos",
-        "ws-1",
-        initialWorkspaceStatus,
-      );
+      db.prepare("INSERT INTO workspaces VALUES (?, ?, ?)").run("kernos", "ws-1", "PUBLISHING");
       db.prepare("INSERT INTO publish_attempts VALUES (?, ?, ?)").run(
         "kernos",
         "att-1",
@@ -873,7 +875,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
               .get(key.tenantId, key.id) as
               | { status: "PUBLISHING" | "BUILDING" | "LIVE" }
               | undefined;
-            return row ? { state: row.status, ctx: { workspaceId: key.id }, row } : null;
+            return row
+              ? {
+                  state: row.status,
+                  ctx: { workspaceId: key.id, allowBuild: allowWorkspaceBuild },
+                  row,
+                }
+              : null;
           },
           async compareAndSet({ key, from, to }) {
             const info = db
@@ -980,7 +988,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         runCoordinatedTransaction,
         getMidTransactionAttemptStatus,
         getMidTransactionCounts,
-      } = setupMultiMachineDb("PUBLISHING");
+      } = setupMultiMachineDb(true);
 
       await runCoordinatedTransaction();
       expect(getMidTransactionAttemptStatus()).toBe("READY");
@@ -1008,9 +1016,9 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         executedEffects,
         runCoordinatedTransaction,
         getMidTransactionAttemptStatus,
-      } = setupMultiMachineDb("LIVE");
+      } = setupMultiMachineDb(false);
 
-      await expect(runCoordinatedTransaction()).rejects.toThrowError(NoTransitionError);
+      await expect(runCoordinatedTransaction()).rejects.toThrowError(GuardBlockedError);
       expect(getMidTransactionAttemptStatus()).toBe("READY");
 
       const attemptRow = db
@@ -1021,7 +1029,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         .get() as { status: string };
 
       expect(attemptRow.status).toBe("DEPLOY_TRIGGERED");
-      expect(wsRow.status).toBe("LIVE");
+      expect(wsRow.status).toBe("PUBLISHING");
       expect(
         logger.infos.filter((entry) => entry.message.includes("Transition committed")),
       ).toHaveLength(0);
@@ -1480,6 +1488,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       await expect(runner.dispatchOrThrow(callerKey, "PAY_SUCCESS")).rejects.toThrowError(
         EntityNotFoundError,
       );
+      expect(observedKeys.length).toBeGreaterThan(0);
       for (const seen of observedKeys) {
         expect(seen).toBe(callerKey);
       }

@@ -74,16 +74,12 @@ export function safeCorrelate<Ctx>(
       typeof v === "boolean" ||
       (typeof v === "number" && Number.isFinite(v))
     ) {
-      if (k === "__proto__") {
-        Object.defineProperty(out, k, {
-          value: v,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      } else {
-        out[k] = v;
-      }
+      Object.defineProperty(out, k, {
+        value: v,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
       kept++;
     }
   }

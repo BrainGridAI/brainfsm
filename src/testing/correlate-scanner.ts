@@ -638,7 +638,64 @@ const METHOD_MODIFIERS = new Set([
   "*",
 ]);
 
-function isClassOrObjectMethodHeader(tokens: readonly CodeToken[], openParenIdx: number): boolean {
+const NON_ASI_FIELD_END_TOKENS = new Set([
+  "?",
+  ":",
+  "=",
+  "return",
+  "throw",
+  "case",
+  "&&",
+  "||",
+  "??",
+  "(",
+  "[",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "=>",
+]);
+
+function skipBackwardDecorator(tokens: readonly CodeToken[], endIdx: number): number {
+  let k = endIdx;
+  if (tokens[k]?.text === ")") {
+    let pd = 1;
+    k--;
+    while (k >= 0 && pd > 0) {
+      if (tokens[k]?.text === ")") pd++;
+      else if (tokens[k]?.text === "(") pd--;
+      k--;
+    }
+  }
+  if (tokens[k]?.text === ">") {
+    let ad = 1;
+    k--;
+    while (k >= 0 && ad > 0) {
+      if (tokens[k]?.text === ">") ad++;
+      else if (tokens[k]?.text === "<") ad--;
+      k--;
+    }
+  }
+  while (k >= 0 && tokens[k]?.kind === "id") {
+    k--;
+    if (tokens[k]?.text === ".") {
+      k--;
+      continue;
+    }
+    break;
+  }
+  return tokens[k]?.text === "@" ? k - 1 : endIdx;
+}
+
+function isClassOrObjectMethodHeader(
+  tokens: readonly CodeToken[],
+  code: string,
+  openParenIdx: number,
+  enclosingBraceDepth: number,
+): boolean {
+  if (enclosingBraceDepth < 1) return false;
   let k = openParenIdx - 1;
   // Optional `<TypeParams>` before `(`
   if (tokens[k]?.text === ">") {
@@ -650,7 +707,7 @@ function isClassOrObjectMethodHeader(tokens: readonly CodeToken[], openParenIdx:
       k--;
     }
   }
-  // Method name: identifier, string literal, or `[computed]`
+  // Method name: identifier (optionally `#private`), string literal, or `[computed]`
   if (tokens[k]?.text === "]") {
     let kd = 1;
     k--;
@@ -672,21 +729,58 @@ function isClassOrObjectMethodHeader(tokens: readonly CodeToken[], openParenIdx:
       return false;
     }
     k--;
+    if (tokens[k]?.text === "#") k--;
   } else {
     return false;
   }
 
-  while (k >= 0 && METHOD_MODIFIERS.has(tokens[k]?.text ?? "")) {
-    k--;
+  let memberStartIdx = k + 1;
+  while (k >= 0) {
+    if (METHOD_MODIFIERS.has(tokens[k]?.text ?? "")) {
+      memberStartIdx = k;
+      k--;
+      continue;
+    }
+    const beforeDec = skipBackwardDecorator(tokens, k);
+    if (beforeDec !== k) {
+      memberStartIdx = beforeDec + 1;
+      k = beforeDec;
+      continue;
+    }
+    break;
   }
-  const prev = tokens[k]?.text ?? "";
-  return prev === "{" || prev === ";" || prev === "}" || prev === ",";
+
+  const prevTok = tokens[k];
+  const prev = prevTok?.text ?? "";
+  if (prev === "{" || prev === ";" || prev === "}" || prev === ",") return true;
+
+  // ASI semicolonless class field preceding a method on a new line (`x = 1\n make(corr) {}` or `x?: string\n make(corr) {}`)
+  const memberStartTok = tokens[memberStartIdx];
+  if (prevTok && memberStartTok && !NON_ASI_FIELD_END_TOKENS.has(prev)) {
+    const between = code.slice(prevTok.pos, memberStartTok.pos);
+    if (between.includes("\n") || between.includes("\r")) {
+      return true;
+    }
+  }
+  return false;
 }
 
-function collectParamListSpans(tokens: readonly CodeToken[]): Array<[number, number]> {
+function collectParamListSpans(
+  tokens: readonly CodeToken[],
+  code: string,
+): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
+  let braceDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text;
+    if (t === "{") {
+      braceDepth++;
+      continue;
+    }
+    if (t === "}") {
+      if (braceDepth > 0) braceDepth--;
+      continue;
+    }
     if (t === "function") {
       let cursor = i + 1;
       if (tokens[cursor]?.text === "*") cursor++;
@@ -706,7 +800,7 @@ function collectParamListSpans(tokens: readonly CodeToken[]): Array<[number, num
     if (t === "(") {
       const closeParen = findMatchingIndex(tokens, i, "(", ")");
       if (closeParen !== -1) {
-        const isMethod = isClassOrObjectMethodHeader(tokens, i);
+        const isMethod = isClassOrObjectMethodHeader(tokens, code, i, braceDepth);
         let scan = closeParen + 1;
         let ad = 0;
         let bd = 0;
@@ -1189,6 +1283,20 @@ export function scanCorrelatedMachinesInSource(
   } = collectDefineMachineAliases(tokens);
 
   // Fail-closed parity check across ALL non-comment spans (regex, jsx-text, string, template)
+  const compiledParityRegexes: Array<{ readonly fnName: string; readonly re: RegExp }> = [];
+  for (const fnName of directNames) {
+    const escaped = escapeRegExp(fnName);
+    compiledParityRegexes.push({
+      fnName,
+      re: new RegExp(
+        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)?\\(`,
+        "u",
+      ),
+    });
+  }
+  const hiddenAliasRe =
+    /(?:=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?defineMachine\b|\[\s*defineMachine\s*\]|\.\s*defineMachine\b)/u;
+
   for (const span of lex.spans) {
     if (
       span.kind === "regex" ||
@@ -1198,13 +1306,8 @@ export function scanCorrelatedMachinesInSource(
     ) {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = lex.stringLiterals.get(span.start) ?? "";
-      for (const fnName of directNames) {
-        const escaped = escapeRegExp(fnName);
-        const callRe = new RegExp(
-          `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)?\\(`,
-          "u",
-        );
-        if (callRe.test(rawSlice) || (decodedSlice.length > 0 && callRe.test(decodedSlice))) {
+      for (const { fnName, re } of compiledParityRegexes) {
+        if (re.test(rawSlice) || (decodedSlice.length > 0 && re.test(decodedSlice))) {
           return {
             checkedMachines: 0,
             offences: [
@@ -1217,11 +1320,27 @@ export function scanCorrelatedMachinesInSource(
           };
         }
       }
+      if (
+        (span.kind === "regex" || span.kind === "jsx-text") &&
+        (hiddenAliasRe.test(rawSlice) ||
+          (decodedSlice.length > 0 && hiddenAliasRe.test(decodedSlice)))
+      ) {
+        return {
+          checkedMachines: 0,
+          offences: [
+            freeze({
+              file,
+              machineName: "<lexer-parity>",
+              reason: `fail-closed token parity mismatch: defineMachine reference detected inside ${span.kind} span`,
+            }),
+          ],
+        };
+      }
     }
   }
 
   const projections = parseExportedProjections(tokens);
-  const paramSpans = collectParamListSpans(tokens);
+  const paramSpans = collectParamListSpans(tokens, lex.code);
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
 

@@ -106,12 +106,11 @@ export function defineMachine<
     }
   }
 
-  const S = stateList.length;
   const E = eventList.length;
-  const cells = new Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined>(S * E);
-  const unconditionalCells = new Array<TransitionSuccess<State, Event, Effect> | undefined>(S * E);
-  const noTransitionSingletons = new Array<TransitionFailure<State, Event> | undefined>(S * E);
-  const guardBlockedSingletons = new Array<TransitionFailure<State, Event> | undefined>(S * E);
+  const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
+  const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
+  const noTransitionSingletons: Array<TransitionFailure<State, Event> | undefined> = [];
+  const guardBlockedSingletons: Array<TransitionFailure<State, Event> | undefined> = [];
   const failSingle = <Ev extends Event>(
     from: State,
     event: Ev,
@@ -120,20 +119,24 @@ export function defineMachine<
 
   const rawEdges: InternalEdgeDescriptor[] = [];
 
-  const install = (fromState: string, eventName: string, rawBranches: unknown, shared: boolean) => {
-    const sIdx = stateLookup[fromState];
-    if (sIdx === undefined) throw unknownState("source", fromState);
+  const install = (
+    fromState: string,
+    sIdx: number,
+    eventName: string,
+    rawBranches: unknown,
+    shared: boolean,
+  ) => {
     if (terminalLookup[fromState]) {
-      throw fail(`terminal state "${fromState}" has outgoing "${eventName}"`);
+      throw fail(`terminal "${fromState}" has "${eventName}"`);
     }
     const eIdx = eventLookup[eventName];
-    if (eIdx === undefined) throw fail(`undeclared event "${eventName}" on "${fromState}"`);
+    if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
     if (!Array.isArray(rawBranches) || !rawBranches.length) {
-      throw fail(`empty branches for "${eventName}" on "${fromState}"`);
+      throw fail(`empty "${fromState}"."${eventName}"`);
     }
     const cellIdx = sIdx * E + eIdx;
     if (cells[cellIdx] !== undefined) {
-      throw fail(`duplicate ("${fromState}", "${eventName}")`);
+      throw fail(`duplicate "${fromState}"."${eventName}"`);
     }
 
     const compiledBranches = rawBranches.map((rawBranch, branchIndex) => {
@@ -193,14 +196,14 @@ export function defineMachine<
     cells[cellIdx] = freeze(compiledBranches);
   };
 
-  for (const sName of stateList) {
+  stateList.forEach((sName, sIdx) => {
     const stateMap = rawTransitions[sName];
     if (!isObj(stateMap)) throw fail(`invalid state "${sName}"`);
     for (const evName of Object.keys(stateMap)) {
       const entry = (stateMap as Record<string, unknown>)[evName];
-      if (entry !== undefined) install(sName, evName, entry, false);
+      if (entry !== undefined) install(sName, sIdx, evName, entry, false);
     }
-  }
+  });
 
   const rawShared = config.shared;
   if (rawShared !== undefined) {
@@ -209,15 +212,16 @@ export function defineMachine<
       const rawFrom = isObj(block) ? block.from : undefined;
       const rawOn = isObj(block) ? block.on : undefined;
       if (!isObj(block) || !Array.isArray(rawFrom) || !rawFrom.length || !isObj(rawOn)) {
-        throw fail("invalid shared block");
+        throw fail("invalid shared");
       }
       const sharedEvents = Object.keys(rawOn);
       for (const f of rawFrom) {
         const fromState = String(f);
-        if (stateLookup[fromState] === undefined) throw unknownState("shared", fromState);
+        const sIdx = stateLookup[fromState];
+        if (sIdx === undefined) throw unknownState("shared", fromState);
         for (const evName of sharedEvents) {
           const entry = (rawOn as Record<string, unknown>)[evName];
-          if (entry !== undefined) install(fromState, evName, entry, true);
+          if (entry !== undefined) install(fromState, sIdx, evName, entry, true);
         }
       }
     }
@@ -226,9 +230,9 @@ export function defineMachine<
   const staticValidEvents = stateList.map((_, s) =>
     freeze(eventList.filter((__, e) => cells[s * E + e] !== undefined)),
   );
-  const frozenStates = freeze([...stateList]);
-  const frozenTerminal = freeze([...terminalList]);
-  const frozenEvents = freeze([...eventList]);
+  const frozenStates = freeze(stateList);
+  const frozenTerminal = freeze(terminalList);
+  const frozenEvents = freeze(eventList);
   const frozenEdges = freeze(rawEdges);
 
   freeze(stateLookup);
@@ -265,7 +269,12 @@ export function defineMachine<
       if (!b) continue;
       if (b.guard === null) return b.result as TransitionSuccess<State, Ev, Effect>;
       try {
-        if (b.guard(input)) return b.result as TransitionSuccess<State, Ev, Effect>;
+        const ok = b.guard(input);
+        if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
+        if (ok !== false) {
+          Promise.resolve(ok).catch(() => {});
+          throw new TypeError("non-boolean guard");
+        }
       } catch (err) {
         if (onGuardErr) onGuardErr(err);
         return guardBlockedSingletons[cellIdx] as TransitionFailure<State, Ev>;
@@ -280,14 +289,6 @@ export function defineMachine<
     ctx: Ctx,
     payloadVal: unknown,
   ): InternalEvaluation<State, Ev, Effect> => {
-    const sIdx = stateLookup[state];
-    const eIdx = eventLookup[event];
-    if (sIdx !== undefined && eIdx !== undefined) {
-      const direct = unconditionalCells[sIdx * E + eIdx];
-      if (direct !== undefined) {
-        return { result: direct as TransitionSuccess<State, Ev, Effect> };
-      }
-    }
     let hasErr = false;
     let guardError: unknown;
     const result = transitionFast(state, event, ctx, payloadVal, (err) => {

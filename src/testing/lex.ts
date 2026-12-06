@@ -147,8 +147,21 @@ function isObjectLiteralOpener(prevToken: string): boolean {
     return true;
   }
   const lastChar = prevToken[prevToken.length - 1] ?? "";
-  return "([,:;=?!~&|^+-*%<>".includes(lastChar);
+  return "([,:;=?!~&|^+-*%".includes(lastChar);
 }
+
+const STMT_DECL_PRECEDING_TOKENS = new Set([
+  "",
+  ";",
+  "{",
+  "}",
+  "{}regex",
+  "()regex",
+  "export",
+  "default",
+  "declare",
+  "abstract",
+]);
 
 function decodeStringEscape(
   source: string,
@@ -203,6 +216,103 @@ function decodeStringEscape(
   }
 }
 
+function skipTemplateInScan(source: string, backtickIdx: number): number {
+  const n = source.length;
+  let i = backtickIdx + 1;
+  while (i < n) {
+    const c = source[i] ?? "";
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === "`") return i + 1;
+    if (c === "$" && source[i + 1] === "{") {
+      i += 2;
+      let bd = 1;
+      while (i < n && bd > 0) {
+        const tc = source[i] ?? "";
+        if (tc === "'" || tc === '"') {
+          const q = tc;
+          i++;
+          while (i < n && source[i] !== q) {
+            if (source[i] === "\\") i++;
+            i++;
+          }
+          i++;
+          continue;
+        }
+        if (tc === "`") {
+          i = skipTemplateInScan(source, i);
+          continue;
+        }
+        if (tc === "/" && source[i + 1] === "/") {
+          i += 2;
+          while (i < n && !isEcmaLineTerminator(source[i] ?? "")) i++;
+          continue;
+        }
+        if (tc === "/" && source[i + 1] === "*") {
+          const endBlock = source.indexOf("*/", i + 2);
+          i = endBlock === -1 ? n : endBlock + 2;
+          continue;
+        }
+        if (tc === "{") bd++;
+        else if (tc === "}") bd--;
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  return n;
+}
+
+function hasMatchingJsxCloseTag(source: string, fromIdx: number, tagName: string): boolean {
+  const closeNeedle = `</${tagName}>`;
+  const n = source.length;
+  let i = fromIdx;
+  let exprBraceDepth = 0;
+  while (i < n) {
+    const c = source[i] ?? "";
+    if (exprBraceDepth === 0) {
+      if (source.startsWith(closeNeedle, i)) return true;
+      if (c === "{") {
+        exprBraceDepth = 1;
+      }
+      i++;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      i++;
+      while (i < n && source[i] !== q) {
+        if (source[i] === "\\") i++;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (c === "`") {
+      i = skipTemplateInScan(source, i);
+      continue;
+    }
+    if (c === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < n && !isEcmaLineTerminator(source[i] ?? "")) i++;
+      continue;
+    }
+    if (c === "/" && source[i + 1] === "*") {
+      const endBlock = source.indexOf("*/", i + 2);
+      if (endBlock === -1) return false;
+      i = endBlock + 2;
+      continue;
+    }
+    if (c === "{") exprBraceDepth++;
+    else if (c === "}") exprBraceDepth--;
+    i++;
+  }
+  return false;
+}
+
 function findJsxOpeningTagEnd(
   source: string,
   ltIndex: number,
@@ -212,7 +322,7 @@ function findJsxOpeningTagEnd(
   if (i >= n) return null;
 
   if (source[i] === ">") {
-    if (source.indexOf("</>", i + 1) !== -1) {
+    if (hasMatchingJsxCloseTag(source, i + 1, "")) {
       return { nameEnd: i, tagName: "" };
     }
     return null;
@@ -233,18 +343,50 @@ function findJsxOpeningTagEnd(
   const nameEnd = i;
   const tagName = source.slice(nameStart, nameEnd);
 
+  // Reject TypeScript `.tsx` generic type parameter lists: `<T,>(...)`, `<T = U>(...)`, `<T extends U>(...)`
+  let ws = i;
+  while (ws < n && isEcmaWhitespace(source[ws] ?? "")) ws++;
+  const afterTagChar = source[ws] ?? "";
+  if (afterTagChar === "," || afterTagChar === "=") return null;
+  if (source.startsWith("extends", ws) && !isIdentPart(readCodePoint(source, ws + 7))) {
+    let afterExt = ws + 7;
+    while (afterExt < n && isEcmaWhitespace(source[afterExt] ?? "")) afterExt++;
+    const extNext = source[afterExt] ?? "";
+    if (extNext !== "=" && extNext !== ">" && extNext !== "/") {
+      return null;
+    }
+  }
+
   let braceDepth = 0;
   while (i < n) {
     const ch = source[i] ?? "";
     if (ch === '"' || ch === "'") {
       const quote = ch;
       i++;
+      // JSX attribute strings (braceDepth === 0) have no backslash escapes; JS expressions inside {...} do
       while (i < n && source[i] !== quote) {
-        if (source[i] === "\\") i++;
+        if (braceDepth > 0 && source[i] === "\\") i++;
         i++;
       }
       i++;
       continue;
+    }
+    if (braceDepth > 0) {
+      if (ch === "`") {
+        i = skipTemplateInScan(source, i);
+        continue;
+      }
+      if (ch === "/" && source[i + 1] === "/") {
+        i += 2;
+        while (i < n && !isEcmaLineTerminator(source[i] ?? "")) i++;
+        continue;
+      }
+      if (ch === "/" && source[i + 1] === "*") {
+        const endBlock = source.indexOf("*/", i + 2);
+        if (endBlock === -1) return null;
+        i = endBlock + 2;
+        continue;
+      }
     }
     if (ch === "{") {
       braceDepth++;
@@ -262,8 +404,7 @@ function findJsxOpeningTagEnd(
       }
       if (ch === ">") {
         if (source[i - 1] === "=") return null;
-        const closeNeedle = `</${tagName}>`;
-        if (source.indexOf(closeNeedle, i + 1) !== -1) {
+        if (hasMatchingJsxCloseTag(source, i + 1, tagName)) {
           return { nameEnd, tagName };
         }
         return null;
@@ -306,6 +447,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   const parenRegexStack: boolean[] = [];
   const parenForHeaderStack: boolean[] = [];
   const braceRegexStack: boolean[] = [];
+  let asyncAtStmtStart = false;
+  let exprDeclHeader: {
+    kind: "fn" | "class";
+    parenDepth: number;
+    seenParams: boolean;
+    typeBraceDepth: number;
+  } | null = null;
 
   let i = 0;
   while (i < n) {
@@ -324,21 +472,6 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         let closed = false;
         while (i < n) {
           const qc = source[i] ?? "";
-          if (qc === "\\") {
-            const esc = decodeStringEscape(source, i);
-            if (!esc) {
-              return {
-                ok: false,
-                code: out.join(""),
-                spans,
-                stringLiterals,
-                error: "invalid string escape in JSX attribute",
-              };
-            }
-            decoded += esc.text;
-            i = esc.nextIdx;
-            continue;
-          }
           if (qc === quote) {
             closed = true;
             i++;
@@ -639,6 +772,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // Track '(' and ')' for `if (...) /regex/` and `for (... of /regex/)` grammar
     if (ch === "(") {
+      if (exprDeclHeader?.kind === "fn" && !exprDeclHeader.seenParams) {
+        exprDeclHeader.parenDepth++;
+      }
       parenForHeaderStack.push(prevSigToken === "for" || prevSigToken === "for-await");
       parenRegexStack.push(PAREN_REGEX_KEYWORDS.has(prevSigToken));
       prevSigToken = "(";
@@ -647,6 +783,16 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     }
 
     if (ch === ")") {
+      if (
+        exprDeclHeader?.kind === "fn" &&
+        !exprDeclHeader.seenParams &&
+        exprDeclHeader.parenDepth > 0
+      ) {
+        exprDeclHeader.parenDepth--;
+        if (exprDeclHeader.parenDepth === 0) {
+          exprDeclHeader.seenParams = true;
+        }
+      }
       parenForHeaderStack.pop();
       const regexAfter = parenRegexStack.pop() ?? false;
       prevSigToken = regexAfter ? "()regex" : ")";
@@ -663,13 +809,35 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       } else if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0) {
         topFrame.exprBraceDepth++;
       }
-      braceRegexStack.push(!isObjectLiteralOpener(prevSigToken));
+      let allowRegexAfterBrace = !isObjectLiteralOpener(prevSigToken);
+      if (exprDeclHeader !== null) {
+        if (exprDeclHeader.kind === "class") {
+          allowRegexAfterBrace = false;
+          exprDeclHeader = null;
+        } else if (exprDeclHeader.seenParams) {
+          if (
+            exprDeclHeader.typeBraceDepth > 0 ||
+            prevSigToken === ":" ||
+            prevSigToken === "|" ||
+            prevSigToken === "&"
+          ) {
+            exprDeclHeader.typeBraceDepth++;
+          } else {
+            allowRegexAfterBrace = false;
+            exprDeclHeader = null;
+          }
+        }
+      }
+      braceRegexStack.push(allowRegexAfterBrace);
       prevSigToken = "{";
       i++;
       continue;
     }
 
     if (ch === "}") {
+      if (exprDeclHeader?.seenParams && exprDeclHeader.typeBraceDepth > 0) {
+        exprDeclHeader.typeBraceDepth--;
+      }
       if (topFrame?.kind === "template") {
         if (topFrame.braceDepth === 0) {
           scopeStack.pop();
@@ -836,12 +1004,33 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       // Property access (`o.of`, `o.return`, `stats.new`, `o?.in`) is never a keyword;
       // `of` is only a regex-preceding keyword at the top level of a `for (...)` header.
       if (prevSigToken === "." || prevSigToken === "?.") {
+        asyncAtStmtStart = false;
         prevSigToken = ".prop";
       } else if (word === "await" && prevSigToken === "for") {
+        asyncAtStmtStart = false;
         prevSigToken = "for-await";
       } else if (word === "of" && parenForHeaderStack[parenForHeaderStack.length - 1] === true) {
+        asyncAtStmtStart = false;
         prevSigToken = "for-of";
       } else {
+        if (word === "async") {
+          asyncAtStmtStart = STMT_DECL_PRECEDING_TOKENS.has(prevSigToken);
+        } else if (word === "function" || word === "class") {
+          const isStmtDecl =
+            STMT_DECL_PRECEDING_TOKENS.has(prevSigToken) ||
+            (prevSigToken === "async" && asyncAtStmtStart);
+          if (!isStmtDecl) {
+            exprDeclHeader = {
+              kind: word === "class" ? "class" : "fn",
+              parenDepth: 0,
+              seenParams: false,
+              typeBraceDepth: 0,
+            };
+          }
+          asyncAtStmtStart = false;
+        } else {
+          asyncAtStmtStart = false;
+        }
         prevSigToken = word;
       }
       continue;
