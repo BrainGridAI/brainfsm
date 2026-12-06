@@ -1,0 +1,1260 @@
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it, vi } from "vitest";
+import { context, defineMachine } from "../../src/index.js";
+import {
+  type BrainFsmAdapter,
+  createRunner,
+  EffectsFailedError,
+  EntityNotFoundError,
+  type FsmLogger,
+  InvalidRunnerConfigError,
+  type LoadedSnapshot,
+  OwnershipLostError,
+  TransitionConflictError,
+} from "../../src/runner/index.js";
+
+interface TenantKey {
+  readonly tenantId: string;
+  readonly id: string;
+}
+
+interface RunRow {
+  readonly tenant_id: string;
+  readonly id: string;
+  readonly status: "QUEUED" | "DISPATCHING" | "RUNNING" | "STOPPING" | "COMPLETED";
+  readonly version: number;
+}
+
+const runMachine = defineMachine({
+  name: "researchRun",
+  context: context<{ readonly id: string; readonly version: number }>(),
+  events: {
+    CLAIMED: null,
+    PROVIDERS_STARTED: null,
+    STOP_REQUESTED: null,
+    COMPLETE: null,
+  },
+  initial: "QUEUED",
+  terminal: ["COMPLETED"],
+  transitions: {
+    QUEUED: {
+      CLAIMED: [{ to: "DISPATCHING", effects: ["START_PROVIDERS"] }],
+    },
+    DISPATCHING: {
+      PROVIDERS_STARTED: [{ to: "RUNNING" }],
+    },
+    RUNNING: {
+      COMPLETE: [{ to: "COMPLETED", effects: ["NOTIFY_OWNER"] }],
+    },
+    STOPPING: {
+      COMPLETE: [{ to: "COMPLETED" }],
+    },
+    COMPLETED: {},
+  },
+  shared: [
+    {
+      from: ["QUEUED", "DISPATCHING", "RUNNING"],
+      on: {
+        STOP_REQUESTED: [{ to: "STOPPING", effects: ["CANCEL_PROVIDERS"] }],
+      },
+    },
+  ],
+  correlate: (ctx) => ({ runId: ctx.id }),
+});
+
+function createSqliteRunStore() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE research_runs (
+      tenant_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (tenant_id, id)
+    ) STRICT;
+  `);
+
+  const selectStmt = db.prepare(
+    "SELECT tenant_id, id, status, version FROM research_runs WHERE tenant_id = ? AND id = ?",
+  );
+  const casStmt = db.prepare(
+    "UPDATE research_runs SET status = ?, version = version + 1 WHERE tenant_id = ? AND id = ? AND status = ? AND version = ?",
+  );
+  const insertStmt = db.prepare(
+    "INSERT INTO research_runs (tenant_id, id, status, version) VALUES (?, ?, ?, ?)",
+  );
+  const deleteStmt = db.prepare("DELETE FROM research_runs WHERE tenant_id = ? AND id = ?");
+  const forceUpdateStmt = db.prepare(
+    "UPDATE research_runs SET status = ?, version = version + 1 WHERE tenant_id = ? AND id = ?",
+  );
+
+  const readRow = (key: TenantKey): RunRow | null => {
+    const raw = selectStmt.get(key.tenantId, key.id) as RunRow | undefined;
+    return raw ?? null;
+  };
+
+  const toSnapshot = (
+    row: RunRow,
+  ): LoadedSnapshot<
+    RunRow["status"],
+    { readonly id: string; readonly version: number },
+    number,
+    RunRow
+  > => ({
+    state: row.status,
+    ctx: { id: row.id, version: row.version },
+    token: row.version,
+    row,
+  });
+
+  return {
+    db,
+    seed(tenantId: string, id: string, status: RunRow["status"], version = 0): void {
+      insertStmt.run(tenantId, id, status, version);
+    },
+    deleteRow(tenantId: string, id: string): void {
+      deleteStmt.run(tenantId, id);
+    },
+    forceTransition(tenantId: string, id: string, status: RunRow["status"]): void {
+      forceUpdateStmt.run(status, tenantId, id);
+    },
+    readRow,
+    toSnapshot,
+    casUpdate(key: TenantKey, from: RunRow["status"], to: RunRow["status"], version: number) {
+      const info = casStmt.run(to, key.tenantId, key.id, from, version);
+      return Number(info.changes) === 1;
+    },
+  };
+}
+
+function createSpyLogger(): FsmLogger & {
+  infos: Array<{ message: string; meta?: Record<string, unknown> }>;
+  warns: Array<{ message: string; meta?: Record<string, unknown> }>;
+  errors: Array<{ message: string; meta?: Record<string, unknown> }>;
+} {
+  const infos: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+  const warns: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+  const errors: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+  return {
+    infos,
+    warns,
+    errors,
+    info(message, meta) {
+      infos.push({ message, meta });
+    },
+    warn(message, meta) {
+      warns.push({ message, meta });
+    },
+    error(message, meta) {
+      errors.push({ message, meta });
+    },
+  };
+}
+
+describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEffects, telemetry, and tenant isolation", () => {
+  describe("AC5: Adapter-backed Compare-And-Set enforces status, version, deleted-row reloads, adapter errors, and retry bounds", () => {
+    it("FSM-1 AC5.1: commits first-attempt CAS transition and increments persisted version", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      const effectsRun: string[] = [];
+
+      const runner = createRunner(runMachine, {
+        adapter: {
+          async load(key: TenantKey) {
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key, from, to, token }) {
+            if (store.casUpdate(key, from, to, token ?? -1)) {
+              const updated = store.readRow(key);
+              if (updated) return { applied: true, row: updated };
+            }
+            return { applied: false };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {
+            effectsRun.push("START_PROVIDERS");
+          },
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {},
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "r1" }, "CLAIMED");
+      expect(res).toMatchObject({
+        ok: true,
+        from: "QUEUED",
+        to: "DISPATCHING",
+        attempts: 1,
+        effects: ["START_PROVIDERS"],
+        effectErrors: [],
+      });
+      expect(effectsRun).toEqual(["START_PROVIDERS"]);
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })).toEqual({
+        tenant_id: "kernos",
+        id: "r1",
+        status: "DISPATCHING",
+        version: 1,
+      });
+    });
+
+    it("FSM-1 AC5.2: reloads and commits on attempt 2 when attempt 1 loses CAS with current: undefined", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      let injectedConflict = false;
+
+      const runner = createRunner(runMachine, {
+        maxAttempts: 3,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key, from, to, token }) {
+            if (!injectedConflict) {
+              injectedConflict = true;
+              store.forceTransition(key.tenantId, key.id, "DISPATCHING");
+            }
+            if (store.casUpdate(key, from, to, token ?? -1)) {
+              const updated = store.readRow(key);
+              if (updated) return { applied: true, row: updated };
+            }
+            return { applied: false };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {},
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED");
+      expect(res).toMatchObject({
+        ok: true,
+        from: "DISPATCHING",
+        to: "STOPPING",
+        attempts: 2,
+      });
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("STOPPING");
+    });
+
+    it("FSM-1 AC5.3: returns NOT_FOUND on attempt 1 with 0 effects when compareAndSet reports current: null", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      let effectCalls = 0;
+
+      const runner = createRunner(runMachine, {
+        maxAttempts: 3,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key }) {
+            store.deleteRow(key.tenantId, key.id);
+            return { applied: false, current: null };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {
+            effectCalls += 1;
+          },
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED");
+      expect(res).toEqual({
+        ok: false,
+        reason: "NOT_FOUND",
+        event: "STOP_REQUESTED",
+        attempts: 1,
+      });
+      expect(effectCalls).toBe(0);
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })).toBeNull();
+    });
+
+    it("FSM-1 AC5.4: returns NOT_FOUND on attempt 2 with 0 effects when row is deleted before retry reload", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      let effectCalls = 0;
+
+      const runner = createRunner(runMachine, {
+        maxAttempts: 3,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key }) {
+            store.deleteRow(key.tenantId, key.id);
+            return { applied: false };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {
+            effectCalls += 1;
+          },
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED");
+      expect(res).toEqual({
+        ok: false,
+        reason: "NOT_FOUND",
+        event: "STOP_REQUESTED",
+        attempts: 2,
+      });
+      expect(effectCalls).toBe(0);
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })).toBeNull();
+    });
+
+    it("FSM-1 AC5.5: reuses non-null current snapshots across 2 contended attempts and returns CONFLICT with 0 effects", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      let loadCalls = 0;
+      let casCalls = 0;
+      let effectCalls = 0;
+
+      const runner = createRunner(runMachine, {
+        maxAttempts: 2,
+        adapter: {
+          async load(key: TenantKey) {
+            loadCalls += 1;
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key, from, to, token }) {
+            casCalls += 1;
+            const nextContendedStatus = casCalls === 1 ? "DISPATCHING" : "RUNNING";
+            store.forceTransition(key.tenantId, key.id, nextContendedStatus);
+            if (store.casUpdate(key, from, to, token ?? -1)) {
+              const updated = store.readRow(key);
+              if (updated) return { applied: true, row: updated };
+            }
+            const currentRow = store.readRow(key);
+            return {
+              applied: false,
+              current: currentRow ? store.toSnapshot(currentRow) : null,
+            };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {
+            effectCalls += 1;
+          },
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED");
+      expect(res).toEqual({
+        ok: false,
+        reason: "CONFLICT",
+        event: "STOP_REQUESTED",
+        attempts: 2,
+      });
+      expect(loadCalls).toBe(1);
+      expect(casCalls).toBe(2);
+      expect(effectCalls).toBe(0);
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("RUNNING");
+    });
+
+    it("FSM-1 AC5.6: throws TransitionConflictError from dispatchOrThrow when all maxAttempts fail CAS", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      let effectCalls = 0;
+
+      const runner = createRunner(runMachine, {
+        maxAttempts: 2,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key }) {
+            store.forceTransition(key.tenantId, key.id, "RUNNING");
+            const currentRow = store.readRow(key);
+            return {
+              applied: false,
+              current: currentRow ? store.toSnapshot(currentRow) : null,
+            };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {
+            effectCalls += 1;
+          },
+        },
+      });
+
+      await expect(
+        runner.dispatchOrThrow({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED"),
+      ).rejects.toThrowError(TransitionConflictError);
+
+      try {
+        await runner.dispatchOrThrow({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED");
+      } catch (err) {
+        expect(err).toBeInstanceOf(TransitionConflictError);
+        expect((err as TransitionConflictError).code).toBe("TRANSITION_CONFLICT");
+      }
+      expect(effectCalls).toBe(0);
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("RUNNING");
+    });
+
+    it("FSM-1 AC5.7: logs Adapter failed error, skips effects and commit logs, and rethrows unexpected adapter exception", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r1", "QUEUED", 0);
+      const logger = createSpyLogger();
+      let effectCalls = 0;
+
+      const runner = createRunner(runMachine, {
+        logger,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet() {
+            throw new Error("db socket closed");
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {
+            effectCalls += 1;
+          },
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {},
+        },
+      });
+
+      await expect(runner.dispatch({ tenantId: "kernos", id: "r1" }, "CLAIMED")).rejects.toThrow(
+        "db socket closed",
+      );
+
+      expect(effectCalls).toBe(0);
+      expect(logger.infos).toHaveLength(0);
+      expect(logger.errors).toHaveLength(1);
+      expect(logger.errors[0]?.message).toBe("[researchRun] Adapter failed");
+      expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("QUEUED");
+    });
+
+    it("FSM-1 AC5.8: throws InvalidRunnerConfigError when maxAttempts is below 1, above K2=16, or non-integer", () => {
+      const dummyAdapter: BrainFsmAdapter<
+        RunRow["status"],
+        "CLAIMED" | "PROVIDERS_STARTED" | "STOP_REQUESTED" | "COMPLETE",
+        { readonly id: string; readonly version: number },
+        "START_PROVIDERS" | "NOTIFY_OWNER" | "CANCEL_PROVIDERS",
+        TenantKey,
+        number,
+        RunRow,
+        typeof runMachine.events
+      > = {
+        load: async () => null,
+        compareAndSet: async () => ({ applied: false }),
+      };
+
+      for (const bad of [0, -1, 17, 1.5, Number.NaN]) {
+        expect(() =>
+          createRunner(runMachine, {
+            maxAttempts: bad,
+            adapter: dummyAdapter as never,
+            effects: {
+              START_PROVIDERS: () => {},
+              NOTIFY_OWNER: () => {},
+              CANCEL_PROVIDERS: () => {},
+            },
+          }),
+        ).toThrowError(InvalidRunnerConfigError);
+      }
+    });
+  });
+
+  describe("AC6: Fence ownership checks reject stale workers both before load commit and after mid-flight rotation", () => {
+    const sessionMachine = defineMachine({
+      name: "planningSession",
+      context: context<{ readonly sessionId: string }>(),
+      events: {
+        POLLED: null,
+        TURN_COMPLETED: null,
+        ARCHIVE: null,
+      },
+      initial: "STREAMING",
+      terminal: ["ARCHIVED"],
+      transitions: {
+        STREAMING: {
+          POLLED: [{ to: "STREAMING", effects: ["REFRESH_HEARTBEAT"] }],
+          TURN_COMPLETED: [{ to: "IDLE", effects: ["PERSIST_TURN"] }],
+          ARCHIVE: [{ to: "ARCHIVED" }],
+        },
+        IDLE: {
+          ARCHIVE: [{ to: "ARCHIVED" }],
+        },
+        ARCHIVED: {},
+      },
+      correlate: (ctx) => ({ sessionId: ctx.sessionId }),
+    });
+
+    it("FSM-1 AC6.1: rejects stale fence before transition or compareAndSet when row is already rotated at load", async () => {
+      const db = new DatabaseSync(":memory:");
+      db.exec(`
+        CREATE TABLE sessions (
+          tenant_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          turn_fence INTEGER NOT NULL,
+          PRIMARY KEY (tenant_id, id)
+        ) STRICT;
+      `);
+      db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?)").run("kernos", "s1", "STREAMING", 8);
+
+      let casCalls = 0;
+      let effectCalls = 0;
+      const logger = createSpyLogger();
+
+      const runner = createRunner(sessionMachine, {
+        logger,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = db
+              .prepare("SELECT status, turn_fence FROM sessions WHERE tenant_id = ? AND id = ?")
+              .get(key.tenantId, key.id) as
+              | { status: "STREAMING" | "IDLE" | "ARCHIVED"; turn_fence: number }
+              | undefined;
+            if (!row) return null;
+            return {
+              state: row.status,
+              ctx: { sessionId: key.id },
+              token: row.turn_fence,
+              row,
+            };
+          },
+          async compareAndSet() {
+            casCalls += 1;
+            return { applied: false };
+          },
+        },
+        effects: {
+          REFRESH_HEARTBEAT: () => {
+            effectCalls += 1;
+          },
+          PERSIST_TURN: () => {
+            effectCalls += 1;
+          },
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "s1" }, "POLLED", {
+        isOwned: (snap) => snap.token === 7,
+      });
+
+      expect(res).toEqual({
+        ok: false,
+        reason: "OWNERSHIP_LOST",
+        event: "POLLED",
+        attempts: 1,
+      });
+      expect(casCalls).toBe(0);
+      expect(effectCalls).toBe(0);
+
+      const persisted = db
+        .prepare("SELECT turn_fence FROM sessions WHERE tenant_id = ? AND id = ?")
+        .get("kernos", "s1") as { turn_fence: number };
+      expect(persisted.turn_fence).toBe(8);
+    });
+
+    it("FSM-1 AC6.2: classifies mid-flight fence rotation as OWNERSHIP_LOST on attempt 1 with 0 retries and 0 NoTransition warnings", async () => {
+      const db = new DatabaseSync(":memory:");
+      db.exec(`
+        CREATE TABLE sessions (
+          tenant_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          turn_fence INTEGER NOT NULL,
+          PRIMARY KEY (tenant_id, id)
+        ) STRICT;
+      `);
+      db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?)").run("kernos", "s1", "STREAMING", 7);
+
+      let casCalls = 0;
+      let effectCalls = 0;
+      const logger = createSpyLogger();
+
+      const runner = createRunner(sessionMachine, {
+        maxAttempts: 1,
+        logger,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = db
+              .prepare("SELECT status, turn_fence FROM sessions WHERE tenant_id = ? AND id = ?")
+              .get(key.tenantId, key.id) as
+              | { status: "STREAMING" | "IDLE" | "ARCHIVED"; turn_fence: number }
+              | undefined;
+            if (!row) return null;
+            return {
+              state: row.status,
+              ctx: { sessionId: key.id },
+              token: row.turn_fence,
+              row,
+            };
+          },
+          async compareAndSet({ key, from, to, token }) {
+            casCalls += 1;
+            // Concurrent turn 8 rotates fence and archives the session mid-flight
+            db.prepare(
+              "UPDATE sessions SET status = 'ARCHIVED', turn_fence = 8 WHERE tenant_id = ? AND id = ?",
+            ).run(key.tenantId, key.id);
+
+            const info = db
+              .prepare(
+                "UPDATE sessions SET status = ? WHERE tenant_id = ? AND id = ? AND status = ? AND turn_fence = ?",
+              )
+              .run(to, key.tenantId, key.id, from, token ?? -1);
+            if (Number(info.changes) === 1) {
+              return { applied: true, row: { status: to, turn_fence: token ?? 7 } };
+            }
+            // Return current: undefined to exercise the classification-only reload at attempt === maxAttempts
+            return { applied: false };
+          },
+        },
+        effects: {
+          REFRESH_HEARTBEAT: () => {
+            effectCalls += 1;
+          },
+          PERSIST_TURN: () => {
+            effectCalls += 1;
+          },
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "s1" }, "TURN_COMPLETED", {
+        isOwned: (snap) => snap.token === 7,
+      });
+
+      expect(res).toEqual({
+        ok: false,
+        reason: "OWNERSHIP_LOST",
+        event: "TURN_COMPLETED",
+        attempts: 1,
+      });
+      expect(casCalls).toBe(1);
+      expect(effectCalls).toBe(0);
+      expect(logger.warns.filter((w) => w.message.includes("NoTransition"))).toHaveLength(0);
+
+      await expect(
+        runner.dispatchOrThrow({ tenantId: "kernos", id: "s1" }, "TURN_COMPLETED", {
+          isOwned: (snap) => snap.token === 7,
+        }),
+      ).rejects.toThrowError(OwnershipLostError);
+    });
+  });
+
+  it("FSM-1 AC7: executes effects once on concurrent double-dispatch and isolates throwing post-commit effects across remaining handlers", async () => {
+    const store = createSqliteRunStore();
+    store.seed("kernos", "run-1", "QUEUED", 0);
+
+    let loadedCount = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    let startProvidersCount = 0;
+
+    const raceRunner = createRunner(runMachine, {
+      maxAttempts: 1,
+      adapter: {
+        async load(key: TenantKey) {
+          const row = store.readRow(key);
+          loadedCount += 1;
+          if (loadedCount === 2) {
+            releaseBarrier();
+          }
+          await barrier;
+          return row ? store.toSnapshot(row) : null;
+        },
+        async compareAndSet({ key, from, to, token }) {
+          if (store.casUpdate(key, from, to, token ?? -1)) {
+            const updated = store.readRow(key);
+            if (updated) return { applied: true, row: updated };
+          }
+          return { applied: false };
+        },
+      },
+      effects: {
+        START_PROVIDERS: () => {
+          startProvidersCount += 1;
+        },
+        NOTIFY_OWNER: () => {},
+        CANCEL_PROVIDERS: () => {},
+      },
+    });
+
+    const [workerA, workerB] = await Promise.all([
+      raceRunner.dispatch({ tenantId: "kernos", id: "run-1" }, "CLAIMED"),
+      raceRunner.dispatch({ tenantId: "kernos", id: "run-1" }, "CLAIMED"),
+    ]);
+
+    const outcomes = [workerA, workerB];
+    expect(outcomes.filter((r) => r.ok)).toHaveLength(1);
+    expect(outcomes.filter((r) => !r.ok && r.reason === "CONFLICT")).toHaveLength(1);
+    expect(startProvidersCount).toBe(1);
+
+    // Second part of AC7: 3 post-commit effects where the 2nd throws Error("webhook 502")
+    const threeEffectsMachine = defineMachine({
+      name: "multiEffectRun",
+      context: context<{ readonly id: string }>(),
+      events: {
+        FINISH_STEP: null,
+        ARCHIVE_STEP: null,
+      },
+      initial: "QUEUED",
+      terminal: ["ARCHIVED"],
+      transitions: {
+        QUEUED: {
+          FINISH_STEP: [{ to: "READY", effects: ["AUDIT_LOG", "SEND_WEBHOOK", "WARM_CACHE"] }],
+        },
+        READY: {
+          ARCHIVE_STEP: [{ to: "ARCHIVED", effects: ["AUDIT_LOG", "SEND_WEBHOOK", "WARM_CACHE"] }],
+        },
+        ARCHIVED: {},
+      },
+      correlate: (ctx) => ({ runId: ctx.id }),
+    });
+
+    const multiStore = createSqliteRunStore();
+    multiStore.seed("kernos", "run-2", "QUEUED", 0);
+    const executionOrder: string[] = [];
+
+    const multiRunner = createRunner(threeEffectsMachine, {
+      adapter: {
+        async load(key: TenantKey) {
+          const row = multiStore.readRow(key);
+          if (!row) return null;
+          return {
+            state: row.status as "QUEUED" | "READY" | "ARCHIVED",
+            ctx: { id: row.id },
+            token: row.version,
+            row,
+          };
+        },
+        async compareAndSet({ key, from, to, token }) {
+          if (
+            multiStore.casUpdate(key, from as RunRow["status"], to as RunRow["status"], token ?? -1)
+          ) {
+            const updated = multiStore.readRow(key);
+            if (updated) return { applied: true, row: updated };
+          }
+          return { applied: false };
+        },
+      },
+      effects: {
+        AUDIT_LOG: () => {
+          executionOrder.push("AUDIT_LOG");
+        },
+        SEND_WEBHOOK: () => {
+          executionOrder.push("SEND_WEBHOOK");
+          throw new Error("webhook 502");
+        },
+        WARM_CACHE: () => {
+          executionOrder.push("WARM_CACHE");
+        },
+      },
+    });
+
+    const dispatchRes = await multiRunner.dispatch(
+      { tenantId: "kernos", id: "run-2" },
+      "FINISH_STEP",
+    );
+    expect(dispatchRes.ok).toBe(true);
+    if (dispatchRes.ok) {
+      expect(dispatchRes.to).toBe("READY");
+      expect(dispatchRes.effectErrors).toHaveLength(1);
+      expect(dispatchRes.effectErrors[0]?.effect).toBe("SEND_WEBHOOK");
+    }
+    expect(executionOrder).toEqual(["AUDIT_LOG", "SEND_WEBHOOK", "WARM_CACHE"]);
+
+    executionOrder.length = 0;
+    let caught: unknown;
+    try {
+      await multiRunner.dispatchOrThrow({ tenantId: "kernos", id: "run-2" }, "ARCHIVE_STEP");
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(EffectsFailedError);
+    const effectsErr = caught as EffectsFailedError<{ readonly to: string }>;
+    expect(effectsErr.code).toBe("EFFECTS_FAILED");
+    expect(effectsErr.result.to).toBe("ARCHIVED");
+    expect(executionOrder).toEqual(["AUDIT_LOG", "SEND_WEBHOOK", "WARM_CACHE"]);
+    expect(multiStore.readRow({ tenantId: "kernos", id: "run-2" })?.status).toBe("ARCHIVED");
+  });
+
+  describe("AC8: Multi-machine transactions stage commit logs and effects via deferEffects and drop both on rollback", () => {
+    const workspaceMachine = defineMachine({
+      name: "workspace",
+      context: context<{ readonly workspaceId: string }>(),
+      events: {
+        DEPLOY_READY: null,
+      },
+      initial: "PUBLISHING",
+      terminal: ["LIVE"],
+      transitions: {
+        PUBLISHING: {
+          DEPLOY_READY: [{ to: "BUILDING", effects: ["EMIT_WORKSPACE_BUILDING"] }],
+        },
+        BUILDING: {},
+        LIVE: {},
+      },
+      correlate: (ctx) => ({ workspaceId: ctx.workspaceId }),
+    });
+
+    const publishAttemptMachine = defineMachine({
+      name: "publishAttempt",
+      context: context<{ readonly attemptId: string }>(),
+      events: {
+        MARK_READY: null,
+      },
+      initial: "DEPLOY_TRIGGERED",
+      terminal: ["READY"],
+      transitions: {
+        DEPLOY_TRIGGERED: {
+          MARK_READY: [{ to: "READY", effects: ["EMIT_ATTEMPT_READY"] }],
+        },
+        READY: {},
+      },
+      correlate: (ctx) => ({ attemptId: ctx.attemptId }),
+    });
+
+    function setupMultiMachineDb(initialWorkspaceStatus: "PUBLISHING" | "LIVE") {
+      const db = new DatabaseSync(":memory:");
+      db.exec(`
+        CREATE TABLE workspaces (
+          tenant_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          PRIMARY KEY (tenant_id, id)
+        ) STRICT;
+        CREATE TABLE publish_attempts (
+          tenant_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          PRIMARY KEY (tenant_id, id)
+        ) STRICT;
+      `);
+      db.prepare("INSERT INTO workspaces VALUES (?, ?, ?)").run(
+        "kernos",
+        "ws-1",
+        initialWorkspaceStatus,
+      );
+      db.prepare("INSERT INTO publish_attempts VALUES (?, ?, ?)").run(
+        "kernos",
+        "att-1",
+        "DEPLOY_TRIGGERED",
+      );
+
+      const logger = createSpyLogger();
+      const executedEffects: string[] = [];
+
+      const wsRunner = createRunner(workspaceMachine, {
+        logger,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = db
+              .prepare("SELECT status FROM workspaces WHERE tenant_id = ? AND id = ?")
+              .get(key.tenantId, key.id) as
+              | { status: "PUBLISHING" | "BUILDING" | "LIVE" }
+              | undefined;
+            return row ? { state: row.status, ctx: { workspaceId: key.id }, row } : null;
+          },
+          async compareAndSet({ key, from, to }) {
+            const info = db
+              .prepare(
+                "UPDATE workspaces SET status = ? WHERE tenant_id = ? AND id = ? AND status = ?",
+              )
+              .run(to, key.tenantId, key.id, from);
+            return Number(info.changes) === 1
+              ? { applied: true, row: { status: to } }
+              : { applied: false };
+          },
+        },
+        effects: {
+          EMIT_WORKSPACE_BUILDING: () => {
+            executedEffects.push("EMIT_WORKSPACE_BUILDING");
+          },
+        },
+      });
+
+      const attemptRunner = createRunner(publishAttemptMachine, {
+        logger,
+        adapter: {
+          async load(key: TenantKey) {
+            const row = db
+              .prepare("SELECT status FROM publish_attempts WHERE tenant_id = ? AND id = ?")
+              .get(key.tenantId, key.id) as { status: "DEPLOY_TRIGGERED" | "READY" } | undefined;
+            return row ? { state: row.status, ctx: { attemptId: key.id }, row } : null;
+          },
+          async compareAndSet({ key, from, to }) {
+            const info = db
+              .prepare(
+                "UPDATE publish_attempts SET status = ? WHERE tenant_id = ? AND id = ? AND status = ?",
+              )
+              .run(to, key.tenantId, key.id, from);
+            return Number(info.changes) === 1
+              ? { applied: true, row: { status: to } }
+              : { applied: false };
+          },
+        },
+        effects: {
+          EMIT_ATTEMPT_READY: () => {
+            executedEffects.push("EMIT_ATTEMPT_READY");
+          },
+        },
+      });
+
+      async function runCoordinatedTransaction(): Promise<void> {
+        const staged: Array<() => Promise<void>> = [];
+        const deferEffects = (fn: () => Promise<void>) => {
+          staged.push(fn);
+        };
+
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          await attemptRunner.dispatchOrThrow({ tenantId: "kernos", id: "att-1" }, "MARK_READY", {
+            deferEffects,
+          });
+          await wsRunner.dispatchOrThrow({ tenantId: "kernos", id: "ws-1" }, "DEPLOY_READY", {
+            deferEffects,
+          });
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+
+        for (const runStaged of staged) {
+          await runStaged();
+        }
+      }
+
+      return { db, logger, executedEffects, runCoordinatedTransaction };
+    }
+
+    it("FSM-1 AC8.1: runs staged Transition committed logs and effects once outer SQL transaction commits", async () => {
+      const { db, logger, executedEffects, runCoordinatedTransaction } =
+        setupMultiMachineDb("PUBLISHING");
+
+      await runCoordinatedTransaction();
+
+      const attemptRow = db
+        .prepare("SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'")
+        .get() as { status: string };
+      const wsRow = db
+        .prepare("SELECT status FROM workspaces WHERE tenant_id = 'kernos' AND id = 'ws-1'")
+        .get() as { status: string };
+
+      expect(attemptRow.status).toBe("READY");
+      expect(wsRow.status).toBe("BUILDING");
+      expect(
+        logger.infos.filter((entry) => entry.message.includes("Transition committed")),
+      ).toHaveLength(2);
+      expect(executedEffects).toEqual(["EMIT_ATTEMPT_READY", "EMIT_WORKSPACE_BUILDING"]);
+    });
+
+    it("FSM-1 AC8.2: drops both Transition committed logs and post-commit effects when outer SQL transaction rolls back", async () => {
+      const { db, logger, executedEffects, runCoordinatedTransaction } =
+        setupMultiMachineDb("LIVE");
+
+      await expect(runCoordinatedTransaction()).rejects.toThrow();
+
+      const attemptRow = db
+        .prepare("SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'")
+        .get() as { status: string };
+      const wsRow = db
+        .prepare("SELECT status FROM workspaces WHERE tenant_id = 'kernos' AND id = 'ws-1'")
+        .get() as { status: string };
+
+      expect(attemptRow.status).toBe("DEPLOY_TRIGGERED");
+      expect(wsRow.status).toBe("LIVE");
+      expect(
+        logger.infos.filter((entry) => entry.message.includes("Transition committed")),
+      ).toHaveLength(0);
+      expect(executedEffects).toEqual([]);
+    });
+  });
+
+  it("FSM-1 AC13: keeps pure machine probes silent while runner logs commits, guard errors, and CAS conflicts at exact levels", async () => {
+    const correlateSpy = vi.fn((ctx: { readonly sessionId: string }) => ({
+      sessionId: ctx.sessionId,
+    }));
+
+    const sessionMachine = defineMachine({
+      name: "buildSession",
+      context: context<{ readonly sessionId: string }>(),
+      events: {
+        START_STREAM: null,
+        BOOM: null,
+      },
+      initial: "IDLE",
+      terminal: ["DONE"],
+      transitions: {
+        IDLE: {
+          START_STREAM: [{ to: "ACTIVE" }],
+        },
+        ACTIVE: {
+          START_STREAM: [{ to: "STREAMING" }],
+          BOOM: [
+            {
+              to: "DONE",
+              guard: () => {
+                throw new Error("bad state");
+              },
+            },
+          ],
+        },
+        STREAMING: {},
+        DONE: {},
+      },
+      correlate: correlateSpy,
+    });
+
+    const logger = createSpyLogger();
+
+    // Pure machine calls must invoke logger 0 times and correlate 0 times
+    sessionMachine.transition("IDLE", "START_STREAM", { sessionId: "s-1" });
+    sessionMachine.can("ACTIVE", "START_STREAM", { sessionId: "s-1" });
+    sessionMachine.validEvents("ACTIVE");
+    sessionMachine.validEvents("ACTIVE", { sessionId: "s-1" });
+
+    expect(logger.infos).toHaveLength(0);
+    expect(logger.warns).toHaveLength(0);
+    expect(logger.errors).toHaveLength(0);
+    expect(correlateSpy).toHaveBeenCalledTimes(0);
+
+    let mode: "win-attempt-2" | "exhaust-conflict" | "normal" = "win-attempt-2";
+    let state: "IDLE" | "ACTIVE" | "STREAMING" | "DONE" = "IDLE";
+    let casStep = 0;
+
+    const runner = createRunner(sessionMachine, {
+      maxAttempts: 2,
+      logger,
+      adapter: {
+        async load() {
+          return {
+            state,
+            ctx: { sessionId: "s-1" },
+            token: casStep,
+            row: { state },
+          };
+        },
+        async compareAndSet({ to }) {
+          casStep += 1;
+          if (mode === "win-attempt-2" && casStep === 1) {
+            state = "ACTIVE";
+            return { applied: false };
+          }
+          if (mode === "exhaust-conflict") {
+            return { applied: false };
+          }
+          state = to;
+          return { applied: true, row: { state } };
+        },
+      },
+    });
+
+    // 1. Transition winning on attempt 2 (IDLE -> ACTIVE concurrent, then ACTIVE -> STREAMING)
+    const winRes = await runner.dispatch({ tenantId: "kernos", id: "s-1" }, "START_STREAM");
+    expect(winRes).toMatchObject({
+      ok: true,
+      from: "ACTIVE",
+      to: "STREAMING",
+      attempts: 2,
+    });
+
+    // 2. Exhausted 2-attempt conflict
+    state = "ACTIVE";
+    mode = "exhaust-conflict";
+    const conflictRes = await runner.dispatch({ tenantId: "kernos", id: "s-1" }, "START_STREAM");
+    expect(conflictRes).toEqual({
+      ok: false,
+      reason: "CONFLICT",
+      event: "START_STREAM",
+      attempts: 2,
+    });
+
+    // 3. Throwing "BOOM" guard failure
+    mode = "normal";
+    const boomRes = await runner.dispatch({ tenantId: "kernos", id: "s-1" }, "BOOM");
+    expect(boomRes).toEqual({
+      ok: false,
+      reason: "GUARD_BLOCKED",
+      from: "ACTIVE",
+      event: "BOOM",
+      attempts: 1,
+    });
+
+    // 4. Attempt-1 NO_TRANSITION (from STREAMING)
+    state = "STREAMING";
+    const noTransRes = await runner.dispatch({ tenantId: "kernos", id: "s-1" }, "START_STREAM");
+    expect(noTransRes).toEqual({
+      ok: false,
+      reason: "NO_TRANSITION",
+      from: "STREAMING",
+      event: "START_STREAM",
+      attempts: 1,
+    });
+
+    expect(logger.infos).toHaveLength(1);
+    expect(logger.infos[0]?.meta).toMatchObject({
+      sessionId: "s-1",
+      attempts: 2,
+      from: "ACTIVE",
+      to: "STREAMING",
+    });
+
+    expect(logger.warns).toHaveLength(3);
+    expect(logger.warns.some((w) => w.meta?.guardError === "bad state")).toBe(true);
+    expect(logger.errors).toHaveLength(0);
+  });
+
+  describe("AC15: Cross-tenant dispatch attempts preserve key identity and cannot read, mutate, or trigger effects on another tenant's row", () => {
+    const orderMachine = defineMachine({
+      name: "domainOrder",
+      context: context<{ readonly orderId: string }>(),
+      events: {
+        PAY_SUCCESS: null,
+      },
+      initial: "PAYMENT_PENDING",
+      terminal: ["FULFILLED"],
+      transitions: {
+        PAYMENT_PENDING: {
+          PAY_SUCCESS: [{ to: "FULFILLED", effects: ["PROVISION_DOMAIN"] }],
+        },
+        FULFILLED: {},
+      },
+      correlate: (ctx) => ({ orderId: ctx.orderId }),
+    });
+
+    function setupTenantOrders() {
+      const db = new DatabaseSync(":memory:");
+      db.exec(`
+        CREATE TABLE domain_orders (
+          tenant_id TEXT NOT NULL,
+          id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          PRIMARY KEY (tenant_id, id)
+        ) STRICT;
+      `);
+      db.prepare("INSERT INTO domain_orders VALUES (?, ?, ?)").run(
+        "kernos",
+        "ord-1",
+        "PAYMENT_PENDING",
+      );
+      db.prepare("INSERT INTO domain_orders VALUES (?, ?, ?)").run(
+        "rival",
+        "ord-2",
+        "PAYMENT_PENDING",
+      );
+
+      const observedKeys: TenantKey[] = [];
+      const provisionedForTenant: string[] = [];
+
+      const runner = createRunner(orderMachine, {
+        adapter: {
+          async load(key: TenantKey) {
+            observedKeys.push(key);
+            const row = db
+              .prepare(
+                "SELECT tenant_id, id, status FROM domain_orders WHERE tenant_id = ? AND id = ?",
+              )
+              .get(key.tenantId, key.id) as
+              | { tenant_id: string; id: string; status: "PAYMENT_PENDING" | "FULFILLED" }
+              | undefined;
+            return row ? { state: row.status, ctx: { orderId: row.id }, row } : null;
+          },
+          async compareAndSet({ key, from, to }) {
+            observedKeys.push(key);
+            const info = db
+              .prepare(
+                "UPDATE domain_orders SET status = ? WHERE tenant_id = ? AND id = ? AND status = ?",
+              )
+              .run(to, key.tenantId, key.id, from);
+            return Number(info.changes) === 1
+              ? { applied: true, row: { tenant_id: key.tenantId, id: key.id, status: to } }
+              : { applied: false };
+          },
+        },
+        effects: {
+          PROVISION_DOMAIN: ({ key }) => {
+            observedKeys.push(key);
+            provisionedForTenant.push(`${key.tenantId}:${key.id}`);
+          },
+        },
+      });
+
+      const readStatus = (tenantId: string, id: string) =>
+        (
+          db
+            .prepare("SELECT status FROM domain_orders WHERE tenant_id = ? AND id = ?")
+            .get(tenantId, id) as { status: string }
+        ).status;
+
+      return { runner, observedKeys, provisionedForTenant, readStatus };
+    }
+
+    it("FSM-1 AC15.1: returns NOT_FOUND with 0 effects and exact === key pass-through when rival dispatches against kernos ord-1", async () => {
+      const { runner, observedKeys, provisionedForTenant, readStatus } = setupTenantOrders();
+      const callerKey: TenantKey = { tenantId: "rival", id: "ord-1" };
+
+      const res = await runner.dispatch(callerKey, "PAY_SUCCESS");
+      expect(res).toEqual({
+        ok: false,
+        reason: "NOT_FOUND",
+        event: "PAY_SUCCESS",
+        attempts: 1,
+      });
+      expect(observedKeys.length).toBeGreaterThan(0);
+      for (const seen of observedKeys) {
+        expect(seen).toBe(callerKey);
+      }
+      expect(provisionedForTenant).toEqual([]);
+      expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
+    });
+
+    it("FSM-1 AC15.2: throws EntityNotFoundError with 0 effects when rival calls dispatchOrThrow against kernos ord-1", async () => {
+      const { runner, observedKeys, provisionedForTenant, readStatus } = setupTenantOrders();
+      const callerKey: TenantKey = { tenantId: "rival", id: "ord-1" };
+
+      await expect(runner.dispatchOrThrow(callerKey, "PAY_SUCCESS")).rejects.toThrowError(
+        EntityNotFoundError,
+      );
+      for (const seen of observedKeys) {
+        expect(seen).toBe(callerKey);
+      }
+      expect(provisionedForTenant).toEqual([]);
+      expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
+    });
+
+    it("FSM-1 AC15.3: mutates only rival ord-2 with exact === key reference while kernos ord-1 remains untouched", async () => {
+      const { runner, observedKeys, provisionedForTenant, readStatus } = setupTenantOrders();
+      const callerKey: TenantKey = { tenantId: "rival", id: "ord-2" };
+
+      const res = await runner.dispatch(callerKey, "PAY_SUCCESS");
+      expect(res.ok).toBe(true);
+      expect(observedKeys).toHaveLength(3);
+      for (const seen of observedKeys) {
+        expect(seen).toBe(callerKey);
+      }
+      expect(provisionedForTenant).toEqual(["rival:ord-2"]);
+      expect(readStatus("rival", "ord-2")).toBe("FULFILLED");
+      expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
+    });
+  });
+});
