@@ -75,7 +75,8 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
       }),
     ).toMatchObject({ ok: true, to: "DONE", effects: ["CLOSE_LINKED_BRANCH"] });
 
-    const runGc = typeof globalThis.gc === "function" ? globalThis.gc : () => {};
+    expect(typeof globalThis.gc).toBe("function");
+    const runGc = globalThis.gc as () => void;
 
     const benchCtx = Object.freeze({ runId: "run-k5", synthAttempts: 0 });
 

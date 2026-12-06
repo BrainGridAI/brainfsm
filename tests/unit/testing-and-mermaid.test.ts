@@ -703,12 +703,114 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
            export const corr = (c: { id: string; org: string }) => ({ "organiz\\u0061tionId": c.org });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
+        [
+          "nbsp-before-regex",
+          `import { defineMachine } from "brainfsm";\nconst r =\u00A0/'/;\nexport const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // '`,
+        ],
+        [
+          "ls-line-comment-terminator",
+          `import { defineMachine } from "brainfsm";\n// hidden\u2028export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "jsx-child-brace-stack-balance",
+          `import { defineMachine } from "brainfsm";
+           function View(x: string) { if (x) { const el = <div>{x}</div>; void el; } /'/.test(x); }
+           export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // '
+           void View;`,
+        ],
+        [
+          "computed-template-bracket-callee",
+          `import * as fsm from "brainfsm";
+           export const m = fsm[\`defineMachine\`]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "computed-as-const-bracket-callee",
+          `import * as fsm from "brainfsm";
+           export const m = fsm["defineMachine" as const]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "computed-concat-bracket-callee",
+          `import * as fsm from "brainfsm";
+           export const m = fsm["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "reflect-get-module-namespace",
+          `import * as fsm from "brainfsm";
+           const dm = Reflect.get(fsm, "def" + "ineMachine");
+           export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "object-values-module-namespace",
+          `import * as fsm from "brainfsm";
+           const all = Object.values(fsm);
+           void all;`,
+        ],
+        [
+          "string-named-import-specifier",
+          `import { "defineMachine" as dm } from "brainfsm";
+           export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "assignment-destructuring-alias",
+          `import * as fsm from "brainfsm";
+           let dm: unknown;
+           ({ defineMachine: dm } = fsm);
+           void dm;`,
+        ],
+        [
+          "parameter-destructuring-alias",
+          `import * as fsm from "brainfsm";
+           function boot({ defineMachine: dm }: typeof fsm) { return dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); }
+           void boot;`,
+        ],
+        [
+          "shadowed-inner-correlate-projection",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export function make() {
+             const corr = (c: { id: string; organizationId: string }) => ({ organizationId: c.organizationId });
+             return defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           }`,
+        ],
+        [
+          "non-ascii-import-alias-missing-correlate",
+          `import { defineMachine as ödm } from "brainfsm";
+           export const m = ödm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "bare-of-division-hides-uncorrelated-machine",
+          `import { defineMachine } from "brainfsm";
+           const of = 4; const half = of / 2; const s = "/"; export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "
+           void half; void s;`,
+        ],
+        [
+          "for-of-regex-hides-uncorrelated-machine",
+          `import { defineMachine } from "brainfsm";
+           for (const ch of /"/.exec("x") ?? []) { void ch; }
+           export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "`,
+        ],
       ];
 
       for (const [label, code] of evasionCases) {
         const res = scanCorrelatedMachinesInSource(`${label}.tsx`, code);
         expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
       }
+
+      // Honest property division (.of, .new, .in) and TS non-null assertion (a! / b) do not false-positive
+      const honestDivision = scanCorrelatedMachinesInSource(
+        "honest-division.ts",
+        `import { defineMachine } from "brainfsm";
+         const stats = { of: 10, new: 4, total: 2 };
+         const ratio = stats.of / 2 + stats.new / stats.total;
+         const maybeNum: number | null = 8;
+         const half = maybeNum! / 2;
+         const commentStr = "// still a string";
+         export const corr = (c: { id: string }) => ({ rowId: c.id });
+         export const m = defineMachine({ name: "okDiv", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+         void ratio; void half; void commentStr;`,
+      );
+      expect(honestDivision.offences).toEqual([]);
+      expect(honestDivision.checkedMachines).toBe(1);
 
       // Valid barrel alias with `$` in identifier succeeds when properly correlated
       const validDollar = scanCorrelatedMachinesInSource(

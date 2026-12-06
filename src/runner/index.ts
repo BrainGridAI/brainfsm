@@ -138,8 +138,8 @@ export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
           MachineState<M>,
           MachineEvent<M>,
           MachineCtx<M>,
-          Key,
-          Row,
+          NoInfer<Key>,
+          NoInfer<Row>,
           MachineEventsMap<M>
         >;
       };
@@ -221,8 +221,8 @@ export interface Runner<M extends AnyMachine, Key, Token, Row> {
 }
 
 function formatErr(err: unknown): string {
-  if (err instanceof Error) return err.message;
   try {
+    if (err instanceof Error) return String(err.message);
     return String(err);
   } catch {
     return "[unprintable thrown value]";
@@ -328,6 +328,34 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       attempts,
     });
 
+  const failOwnershipLost = <Ev extends Event>(
+    ctx: Ctx,
+    from: State,
+    event: Ev,
+    attempts: number,
+  ): DispatchFailure<State, Ev> => {
+    logCorrelated("warn", `[${machine.name}] Ownership lost on "${event}"`, ctx, {
+      from,
+      event,
+      attempts,
+    });
+    return failSimple("OWNERSHIP_LOST", event, attempts);
+  };
+
+  const failConflictExhausted = <Ev extends Event>(
+    ctx: Ctx,
+    from: State,
+    event: Ev,
+    attempts: number,
+  ): DispatchFailure<State, Ev> => {
+    logCorrelated("warn", `[${machine.name}] Transition conflict exhausted`, ctx, {
+      from,
+      event,
+      attempts,
+    });
+    return failSimple("CONFLICT", event, attempts);
+  };
+
   const loadSafe = async <Ev extends Event>(
     key: Key,
     event: Ev,
@@ -347,11 +375,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
   };
 
-  const dispatch = async <Ev extends Event>(
+  const dispatchCore = async <Ev extends Event>(
     key: Key,
     event: Ev,
-    ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev>
-  ): Promise<DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>> => {
+    optionArgs: DispatchOptionArgs<M, Token, Row, Ev>,
+  ): Promise<{
+    readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
+    readonly hasGuardError: boolean;
+    readonly guardError?: unknown;
+  }> => {
     const opts = optionArgs[0];
     const isOwned = opts?.isOwned;
     const deferEffects = opts?.deferEffects;
@@ -366,24 +398,25 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     let attempt = 1;
     const initialSnapshot = await loadSafe(key, event, attempt);
     if (initialSnapshot === null) {
-      return failSimple("NOT_FOUND", event, 1);
+      return { outcome: failSimple("NOT_FOUND", event, 1), hasGuardError: false };
     }
     let snapshot: LoadedSnapshot<State, Ctx, Token, Row> = initialSnapshot;
+    let alreadyCheckedOwned = false;
 
     while (true) {
-      if (isOwned && !isOwned(snapshot)) {
-        logCorrelated("warn", `[${machine.name}] Ownership lost on "${event}"`, snapshot.ctx, {
-          from: snapshot.state,
-          event,
-          attempts: attempt,
-        });
-        return failSimple("OWNERSHIP_LOST", event, attempt);
+      if (isOwned && !alreadyCheckedOwned && !isOwned(snapshot)) {
+        return {
+          outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt),
+          hasGuardError: false,
+        };
       }
+      alreadyCheckedOwned = false;
 
       const evalOutcome = internal.evaluate(snapshot.state, event, snapshot.ctx, payloadVal);
       const evalRes = evalOutcome.result;
 
       if (!evalRes.ok) {
+        const hasGuardError = "guardError" in evalOutcome;
         if (evalRes.reason === "NO_TRANSITION") {
           logCorrelated(
             attempt > 1 ? "info" : "warn",
@@ -400,19 +433,21 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               from: snapshot.state,
               event,
               attempts: attempt,
-              ...("guardError" in evalOutcome
-                ? { guardError: formatErr(evalOutcome.guardError) }
-                : {}),
+              ...(hasGuardError ? { guardError: formatErr(evalOutcome.guardError) } : {}),
             },
           );
         }
-        return freeze({
-          ok: false as const,
-          reason: evalRes.reason,
-          from: snapshot.state,
-          event,
-          attempts: attempt,
-        });
+        return {
+          outcome: freeze({
+            ok: false as const,
+            reason: evalRes.reason,
+            from: snapshot.state,
+            event,
+            attempts: attempt,
+          }),
+          hasGuardError,
+          ...(hasGuardError ? { guardError: evalOutcome.guardError } : {}),
+        };
       }
 
       let casRes: CasWriteResult<State, Ctx, Token, Row>;
@@ -468,8 +503,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           const failures: EffectFailure<Effect>[] = [];
 
           for (const effectTag of committedEffects) {
-            const handler = handlerTable[effectTag];
-            if (!handler) continue;
+            const handler = handlerTable[effectTag] as EffectHandler<
+              State,
+              Event,
+              Ctx,
+              Key,
+              Row,
+              EventsMap
+            >;
             try {
               await handler({
                 key,
@@ -529,6 +570,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               }
             });
           } catch (deferErr) {
+            // Disarm the thunk so a host flushing its queue after rollback cannot fire effects/logs
+            alreadyRan = true;
             logCorrelated(
               "error",
               `[${machine.name}] deferEffects registration threw after CAS write`,
@@ -544,45 +587,47 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             throw deferErr;
           }
 
-          return immediateResult;
+          return { outcome: immediateResult, hasGuardError: false };
         }
 
         emitCommittedLog();
         const failures = await runHandlers();
-        return freeze({
-          ok: true as const,
-          from: committedFrom,
-          to: committedTo,
-          event,
-          effects: committedEffects,
-          row: committedRow,
-          attempts: committedAttempts,
-          effectErrors: failures.length > 0 ? freeze(failures) : EMPTY_FAILURES,
-        });
+        return {
+          outcome: freeze({
+            ok: true as const,
+            from: committedFrom,
+            to: committedTo,
+            event,
+            effects: committedEffects,
+            row: committedRow,
+            attempts: committedAttempts,
+            effectErrors: failures.length > 0 ? freeze(failures) : EMPTY_FAILURES,
+          }),
+          hasGuardError: false,
+        };
       }
 
       if (casRes.current === null) {
-        return failSimple("NOT_FOUND", event, attempt);
+        return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
       }
 
       if (casRes.current !== undefined) {
         if (isOwned && !isOwned(casRes.current)) {
-          logCorrelated(
-            "warn",
-            `[${machine.name}] Ownership lost on "${event}"`,
-            casRes.current.ctx,
-            { from: casRes.current.state, event, attempts: attempt },
-          );
-          return failSimple("OWNERSHIP_LOST", event, attempt);
+          return {
+            outcome: failOwnershipLost(casRes.current.ctx, casRes.current.state, event, attempt),
+            hasGuardError: false,
+          };
         }
         if (attempt >= maxAttempts) {
-          logCorrelated(
-            "warn",
-            `[${machine.name}] Transition conflict exhausted`,
-            casRes.current.ctx,
-            { from: casRes.current.state, event, attempts: attempt },
-          );
-          return failSimple("CONFLICT", event, attempt);
+          return {
+            outcome: failConflictExhausted(
+              casRes.current.ctx,
+              casRes.current.state,
+              event,
+              attempt,
+            ),
+            hasGuardError: false,
+          };
         }
         logCorrelated(
           "warn",
@@ -591,6 +636,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           { from: casRes.current.state, event, attempts: attempt },
         );
         snapshot = casRes.current;
+        alreadyCheckedOwned = Boolean(isOwned);
         attempt += 1;
         continue;
       }
@@ -605,7 +651,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         attempt += 1;
         const reloaded = await loadSafe(key, event, attempt);
         if (reloaded === null) {
-          return failSimple("NOT_FOUND", event, attempt);
+          return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
         }
         snapshot = reloaded;
         continue;
@@ -614,25 +660,34 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (isOwned) {
         const reloaded = await loadSafe(key, event, attempt);
         if (reloaded === null) {
-          return failSimple("NOT_FOUND", event, attempt);
+          return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
         }
         if (!isOwned(reloaded)) {
-          logCorrelated("warn", `[${machine.name}] Ownership lost on "${event}"`, reloaded.ctx, {
-            from: reloaded.state,
-            event,
-            attempts: attempt,
-          });
-          return failSimple("OWNERSHIP_LOST", event, attempt);
+          return {
+            outcome: failOwnershipLost(reloaded.ctx, reloaded.state, event, attempt),
+            hasGuardError: false,
+          };
         }
+        return {
+          outcome: failConflictExhausted(reloaded.ctx, reloaded.state, event, attempt),
+          hasGuardError: false,
+        };
       }
 
-      logCorrelated("warn", `[${machine.name}] Transition conflict exhausted`, snapshot.ctx, {
-        from: snapshot.state,
-        event,
-        attempts: attempt,
-      });
-      return failSimple("CONFLICT", event, attempt);
+      return {
+        outcome: failConflictExhausted(snapshot.ctx, snapshot.state, event, attempt),
+        hasGuardError: false,
+      };
     }
+  };
+
+  const dispatch = async <Ev extends Event>(
+    key: Key,
+    event: Ev,
+    ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev>
+  ): Promise<DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>> => {
+    const { outcome } = await dispatchCore(key, event, optionArgs);
+    return outcome;
   };
 
   const dispatchOrThrow = async <Ev extends Event>(
@@ -641,7 +696,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
     const opts = optionArgs[0];
-    const res = await dispatch(key, event, ...optionArgs);
+    const { outcome: res, hasGuardError, guardError } = await dispatchCore(key, event, optionArgs);
     if (res.ok) {
       if (!opts?.deferEffects && res.effectErrors.length > 0) {
         throw new EffectsFailedError(machine.name, res, res.effectErrors);
@@ -659,7 +714,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       case "NO_TRANSITION":
         throw new NoTransitionError(machine.name, res.from, event, machine.validEvents(res.from));
       case "GUARD_BLOCKED":
-        throw new GuardBlockedError(machine.name, res.from, event);
+        throw new GuardBlockedError(
+          machine.name,
+          res.from,
+          event,
+          hasGuardError ? guardError : undefined,
+        );
     }
   };
 

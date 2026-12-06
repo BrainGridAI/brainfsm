@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,055` B tree-shaken gzip (`3,004` B full core closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,125` B tree-shaken gzip (`3,064` B full core closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -20,9 +20,9 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 ## Why Entity State Machines Break in Production
 
-Most JavaScript state machine libraries were designed for in-memory UI actors that live inside one browser tab. Backend and full-stack TypeScript applications have a different problem: **the source of truth is a database row mutated concurrently by API requests, webhooks, and queue workers**.
+Most JavaScript state machine libraries model in-memory UI actors inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
 
-Across `20` production state machines audited in multi-tenant TypeScript applications, five failure modes recurred whenever teams wired in-memory FSMs or `switch` statements to database rows:
+Across the `20` reference state machines in `tests/fixtures/production-machines.ts`, five failure modes show up whenever in-memory FSMs or `switch` statements drive database rows:
 
 ### 1. Pre-CAS Phantom Logs and Duplicate Side Effects
 
@@ -149,7 +149,7 @@ import { createRunner } from "brainfsm/runner";
 import { researchRunMachine } from "./machines/research-run.js";
 
 const runRunner = createRunner(researchRunMachine, {
-  adapter: myDatabaseAdapter, // load(key) + compareAndSet(input)
+  adapter: myDatabaseAdapter, // see Persistence Adapters below for load(key) + compareAndSet(input)
   maxAttempts: 3,
   effects: {
     ENQUEUE_JOB: async ({ key }) => queue.send("run.start", key),
@@ -162,6 +162,7 @@ const runRunner = createRunner(researchRunMachine, {
   },
 });
 
+const expectedFence = 1;
 const result = await runRunner.dispatch(
   { tenantId: "kernos", id: "run_42" },
   "CLAIMED",
@@ -209,7 +210,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Package `dist` Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,055`** | **`3,004`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,125`** | **`3,064`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `49.09` | `20,372,304` | `3.9x` | `1,232` | `1,495` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `346.06` | `2,889,690` | `27.2x` | `1,816` | `5,555` |
 | `robot3` (`interpret + send`) | `1.4.0` | `582.36` | `1,717,153` | `45.8x` | `1,024` | `1,879` |
@@ -828,7 +829,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`12.71`** | `2,546.65` to `7,711.34` | `582.36` | `708.49` | `695.34` | `49.09` | `346.06` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,055` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **3. Tree-shaken gzip** | **`2,125` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
@@ -856,7 +857,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 
 | Subpath | Exports |
 | --- | --- |
-| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError` |
+| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError` |
 | `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `AdapterFor`, `BrainFsmAdapter`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError` |
 | `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `MachineVerificationError`, `MachineCorrelationError` |
 | `brainfsm/mermaid` | `inspectGraph`, `toMermaid` |

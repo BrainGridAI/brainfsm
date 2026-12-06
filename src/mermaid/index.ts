@@ -58,10 +58,11 @@ function escapeMermaidQuotedLabel(value: string): string {
 
 function sanitizeInlineSegment(value: string): string {
   return value
-    .replace(/%%|-->|[#;]|[\r\n\u2028\u2029]+/g, (match) => {
+    .replace(/%%|-->|[#:;]|[\r\n\u2028\u2029]+/g, (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "-->") return "--#62;";
       if (match === "#") return "#35;";
+      if (match === ":") return "#58;";
       if (match === ";") return "#59;";
       return " ";
     })

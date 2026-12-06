@@ -597,5 +597,55 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     ]);
     expect(effErr.message).toContain("Committed");
     expect(effErr.message).toContain("SEND_MAIL");
+
+    // Snapshot config getters once (no TOCTOU drift) and reject non-string effect elements
+    let initialReads = 0;
+    const getterMachine = defineMachine({
+      name: "getterOnce",
+      events: { GO: null },
+      get initial(): "A" {
+        initialReads += 1;
+        return (initialReads === 1 ? "A" : "GHOST") as "A";
+      },
+      transitions: {
+        A: { GO: [{ to: "B" }] },
+        B: {},
+      },
+    });
+    expect(getterMachine.initial).toBe("A");
+    expect(initialReads).toBe(1);
+
+    expect(() =>
+      defineMachine({
+        name: "badEffectElem",
+        events: { GO: null },
+        initial: "A",
+        transitions: {
+          A: { GO: [{ to: "B", effects: [123 as unknown as string] }] },
+          B: {},
+        },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    // Sparse large state/event table boots without eager 2 * S * E failure-singleton allocation
+    const sparseTransitions: Record<
+      string,
+      Record<string, readonly [{ readonly to: string }]>
+    > = {};
+    const sparseEvents: Record<string, null> = {};
+    for (let i = 0; i < 400; i++) {
+      sparseEvents[`E_${i}`] = null;
+      sparseTransitions[`S_${i}`] = i < 399 ? { [`E_${i}`]: [{ to: `S_${i + 1}` }] } : {};
+    }
+    const sparseMachine = defineMachine({
+      name: "sparse400",
+      events: sparseEvents,
+      initial: "S_0",
+      transitions: sparseTransitions,
+    });
+    expect(sparseMachine.transition("S_0", "E_0", {})).toMatchObject({ ok: true, to: "S_1" });
+    const miss1 = sparseMachine.transition("S_0", "E_5", {});
+    const miss2 = sparseMachine.transition("S_0", "E_5", {});
+    expect(miss1).toBe(miss2);
   });
 });

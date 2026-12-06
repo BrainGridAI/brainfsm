@@ -1,8 +1,8 @@
 # CLAUDE.md: BrainFSM (BrainGridAI/brainfsm)
 
-**This file is an index and a list of expensive mistakes, not a manual.** It carries where a
-subsystem starts and the rules whose violation is green in every test and wrong in production.
-Everything else is the code's job. If the code contradicts something here, the code wins. Fix
+**Index of entrypoints and expensive production mistakes.** It records where each
+subsystem starts and the rules whose violation passes unit tests yet breaks production.
+Everything else lives in the code. If the code contradicts something here, the code wins. Fix
 this file with it.
 
 ## Coordinates

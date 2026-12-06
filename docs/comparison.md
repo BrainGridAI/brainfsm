@@ -286,10 +286,10 @@ export function evaluateTsPattern(status: string, event: string, synthAttempts: 
 
 ### 7. Durable Workflow Engines (`Inngest` + `brainfsm`)
 
-`Inngest`, `Temporal`, `Trigger.dev`, and `DBOS` are **complementary** to `brainfsm`, not substitutes for entity state validation:
+`Inngest`, `Temporal`, `Trigger.dev`, and `DBOS` pair with `brainfsm` at different layers:
 
-- A workflow engine tracks *execution steps* (`step.run`, `step.sleep("2h")`), not the valid status transitions of your Postgres row when a user clicks **Cancel** in the UI at the exact millisecond a worker finishes synthesis.
-- Without `brainfsm` + SQL CAS inside `step.run`, a workflow step executing `UPDATE research_runs SET status = 'COMPLETED' WHERE id = $1` silently overwrites `status = 'CANCELLED'` written by the user's API route `5` ms earlier!
+- A workflow engine tracks *execution steps* (`step.run`, `step.sleep("2h")`), while `brainfsm` validates the allowed status transitions of your Postgres row when a user clicks **Cancel** in the UI at the exact millisecond a worker finishes synthesis.
+- Without `brainfsm` + SQL CAS inside `step.run`, a workflow step executing `UPDATE research_runs SET status = 'COMPLETED' WHERE id = $1` silently overwrites `status = 'CANCELLED'` written by the user's API route `5` ms earlier.
 
 ```ts
 // Recommended architecture: Inngest owns durable step orchestration;
@@ -315,7 +315,7 @@ Suppose `run_42` is in `QUEUED` (`version = 1`) and two webhook deliveries (`Wor
 | Millisecond | Naive In-Memory FSM + `UPDATE` | `brainfsm/runner` (`createRunner`) |
 | --- | --- | --- |
 | `t = 0 ms` | `A` and `B` both `SELECT` `QUEUED (v1)`. | `A` and `B` both `load()` `QUEUED (v1)` and verify `isOwned`. |
-| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing!). | `A` and `B` both evaluate pure `machine.transition()` in `12.7` ns (`0` logs, `0` effects). |
+| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `12.7` ns (`0` logs, `0` effects). |
 | `t = 3 ms` | `A` runs `UPDATE ... WHERE version = 1` (`1` row). `B` runs `UPDATE ... WHERE version = 1` (`0` rows, too late to undo `B`'s side effects). | `A`'s `compareAndSet` returns `{ applied: true }`; `B`'s returns `{ applied: false }`. |
 | `t = 4 ms` | Log aggregator shows two transitions; downstream provider runs twice. | **Only `A`** logs `"Transition committed"` and runs `START_PROVIDERS` (`1x` total). `B` reloads `DISPATCHING`, sees `CLAIMED` is invalid, and returns `{ ok: false, reason: "NO_TRANSITION" }` (`CONFLICT` when still valid). |
 

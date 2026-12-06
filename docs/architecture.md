@@ -19,7 +19,7 @@ At `defineMachine` boot time, `brainfsm` compiles the state graph once into flat
 2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a frozen null-prototype dictionary (`Object.create(null)`).
 3. Two flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits and `cells` for guarded branch lists) store compiled branches for cell `(sIdx * E + eIdx)`, merging state-local `transitions[state][event]` rules ahead of expanded `shared` rules.
 4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, effects }` at boot.
-5. Every `(sIdx * E + eIdx)` cell pre-allocates frozen `NO_TRANSITION` and `GUARD_BLOCKED` `TransitionFailure` singletons, plus a frozen `validEvents` tuple per state `0 .. S - 1`.
+5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons at boot, empty cells cache frozen `NO_TRANSITION` singletons on first miss (`0` `O(S * E)` upfront object blowup on sparse graphs), and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
 
 At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call performs:
 
@@ -28,7 +28,7 @@ At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call p
 3. `unconditionalCells[sIdx * E + eIdx]` (`O(1)` dense array read).
 4. Return `direct` (pre-frozen singleton, `0` heap allocations on the hot path).
 
-When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard(ctx, payload)` in declaration order and picks the first branch returning `true`. If a guard throws an exception, evaluation stops at once without running later fallback guards and returns `{ ok: false, reason: "GUARD_BLOCKED", from, event }`, carrying the raw error on an internal symbol for `assert` and `runner` diagnostics.
+When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ ctx, event, payload })` in declaration order and picks the first branch returning `true`. If a guard throws an exception, evaluation stops at once without running later fallback guards and returns `{ ok: false, reason: "GUARD_BLOCKED", from, event }`, surfacing the raw error through `evaluate` on `Symbol.for("brainfsm.internal")` for `assert` and `runner` diagnostics.
 
 ## Strict TypeScript Inference and NoInfer
 
@@ -37,13 +37,13 @@ When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard(ct
 1. **`context<T>()` and `payload<P>()` phantom carriers.** Callers declare `context: context<RunRow>()` and `events: { CLAIMED: payload<{ workerId: string }>(), CANCEL: null }` without passing runtime dummy values.
 2. **Single-source `State` inference.** `State` infers strictly from `keyof transitions`. Wrapping `initial`, `to`, and `shared[i].from` in TypeScript 5.4+ `NoInfer<State>` prevents a typo such as `to: "COMPELTED"` from widening the `State` union instead of failing type-check.
 3. **Deprecated database state support.** Because `State` comes from `keyof transitions`, a legacy status column value (`LEGACY_ACTIVE: {}`) with `0` incoming transitions compiles cleanly without casts and passes `verifyMachine(machine, { allowUnreachable: ["LEGACY_ACTIVE"] })`.
-4. **Payload optionality.** `TransitionPayloadArgs<EventsMap, Ev>` resolves to `[]` when `EventsMap[Ev]` is `null` or `undefined` and `[payload: P]` otherwise, while `isTerminal(state)` narrows `state` to `Terminal`.
+4. **Payload optionality.** `PayloadArgs<EventsMap, Ev>` resolves to `[]` when `EventsMap[Ev]` is `null` and `[payload: P]` when `EventsMap[Ev]` is `PayloadMarker<P>`, while `isTerminal(state)` narrows `state` to `Terminal`.
 
 ## Cross-Module Symbol Boundary
 
 `brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
 
-`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate` and `edges`) and raw `guardError` values onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS module graphs inside the same V8 isolate.
+`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS module graphs inside the same V8 isolate.
 
 ## Commit-Only Telemetry
 
@@ -51,9 +51,9 @@ Pure `machine.transition` and `machine.assert` calls emit zero log lines because
 
 Only `brainfsm/runner` emits transition telemetry:
 
-- **`info` (`[<name>] Transition committed: <from> -> <to> (<event>)`)**: emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
-- **`warn` (`[<name>] NoTransition`, `GuardBlocked`, `CASExhausted`)**: emitted once when `dispatch` finishes in a non-applied state (`NO_TRANSITION` and `GUARD_BLOCKED` skip logging when `isOwned` already failed, because pre-transition `isOwned` short-circuits first).
-- **`error` (`[<name>] Guard threw`, `Effect failed`)**: emitted when a synchronous guard throws or a post-commit effect handler rejects.
+- **`info` (`[<name>] Transition committed: <from> ->(<event>)-> <to>`)**: emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
+- **`warn` (`NoTransition from ...`, `Guard blocked from ...`, `Ownership lost on ...`, `Retryable CAS contention on ...`, `Transition conflict exhausted on ...`)**: emitted for rejected transitions, lost fences, CAS retry contention, and exhausted CAS retries (`guardError` is attached on `Guard blocked` when a synchronous guard threw).
+- **`error` (`Adapter failed on ...`, `Effect "<effect>" failed after ...`, `deferEffects registration threw after CAS write ...`)**: emitted when an adapter call throws, a post-commit effect handler rejects, or `deferEffects` registration fails after a CAS write.
 
 ## Descriptor-Safe Correlation Isolation
 

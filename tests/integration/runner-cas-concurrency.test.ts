@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { context, defineMachine } from "../../src/index.js";
+import { context, defineMachine, GuardBlockedError, NoTransitionError } from "../../src/index.js";
 import {
   type BrainFsmAdapter,
   createRunner,
@@ -917,6 +917,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         },
       });
 
+      let midTransactionAttemptStatus: string | undefined;
       async function runCoordinatedTransaction(): Promise<void> {
         const staged: Array<() => Promise<void>> = [];
         const deferEffects = (fn: () => Promise<void>) => {
@@ -928,6 +929,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           await attemptRunner.dispatchOrThrow({ tenantId: "kernos", id: "att-1" }, "MARK_READY", {
             deferEffects,
           });
+          midTransactionAttemptStatus = (
+            db
+              .prepare(
+                "SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'",
+              )
+              .get() as { status: string }
+          ).status;
           await wsRunner.dispatchOrThrow({ tenantId: "kernos", id: "ws-1" }, "DEPLOY_READY", {
             deferEffects,
           });
@@ -942,14 +950,26 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }
       }
 
-      return { db, logger, executedEffects, runCoordinatedTransaction };
+      return {
+        db,
+        logger,
+        executedEffects,
+        runCoordinatedTransaction,
+        getMidTransactionAttemptStatus: () => midTransactionAttemptStatus,
+      };
     }
 
     it("FSM-1 AC8.1: runs staged Transition committed logs and effects once outer SQL transaction commits", async () => {
-      const { db, logger, executedEffects, runCoordinatedTransaction } =
-        setupMultiMachineDb("PUBLISHING");
+      const {
+        db,
+        logger,
+        executedEffects,
+        runCoordinatedTransaction,
+        getMidTransactionAttemptStatus,
+      } = setupMultiMachineDb("PUBLISHING");
 
       await runCoordinatedTransaction();
+      expect(getMidTransactionAttemptStatus()).toBe("READY");
 
       const attemptRow = db
         .prepare("SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'")
@@ -967,10 +987,16 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     });
 
     it("FSM-1 AC8.2: drops both Transition committed logs and post-commit effects when outer SQL transaction rolls back", async () => {
-      const { db, logger, executedEffects, runCoordinatedTransaction } =
-        setupMultiMachineDb("LIVE");
+      const {
+        db,
+        logger,
+        executedEffects,
+        runCoordinatedTransaction,
+        getMidTransactionAttemptStatus,
+      } = setupMultiMachineDb("LIVE");
 
-      await expect(runCoordinatedTransaction()).rejects.toThrow();
+      await expect(runCoordinatedTransaction()).rejects.toThrowError(NoTransitionError);
+      expect(getMidTransactionAttemptStatus()).toBe("READY");
 
       const attemptRow = db
         .prepare("SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'")
@@ -1410,7 +1436,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
             .get(tenantId, id) as { status: string }
         ).status;
 
-      return { runner, observedKeys, provisionedForTenant, readStatus };
+      return { db, runner, observedKeys, provisionedForTenant, readStatus };
     }
 
     it("FSM-1 AC15.1: returns NOT_FOUND with 0 effects and exact === key pass-through when rival dispatches against kernos ord-1", async () => {
@@ -1447,7 +1473,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     });
 
     it("FSM-1 AC15.3: mutates only rival ord-2 with exact === key reference while kernos ord-1 remains untouched", async () => {
-      const { runner, observedKeys, provisionedForTenant, readStatus } = setupTenantOrders();
+      const { db, runner, observedKeys, provisionedForTenant, readStatus } = setupTenantOrders();
       const callerKey: TenantKey = { tenantId: "rival", id: "ord-2" };
 
       const res = await runner.dispatch(callerKey, "PAY_SUCCESS");
@@ -1459,6 +1485,127 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(provisionedForTenant).toEqual(["rival:ord-2"]);
       expect(readStatus("rival", "ord-2")).toBe("FULFILLED");
       expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
+
+      // Colliding row id ("ord-1") across both tenants still isolates rival from kernos
+      db.prepare("INSERT INTO domain_orders VALUES (?, ?, ?)").run(
+        "rival",
+        "ord-1",
+        "PAYMENT_PENDING",
+      );
+      const collidingRes = await runner.dispatch({ tenantId: "rival", id: "ord-1" }, "PAY_SUCCESS");
+      expect(collidingRes.ok).toBe(true);
+      expect(readStatus("rival", "ord-1")).toBe("FULFILLED");
+      expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
+    });
+
+    it("disarms captured deferEffects thunk on registration error, isolates hostile Error.message getters, and preserves GuardBlockedError.cause", async () => {
+      const guardRootErr = new Error("guard-boom");
+      const hostileMachine = defineMachine({
+        name: "hostileRunner",
+        context: context<{ readonly id: string }>(),
+        events: {
+          GO: null,
+          GUARD_THROW: null,
+        },
+        initial: "A",
+        terminal: ["B"],
+        transitions: {
+          A: {
+            GO: [{ to: "B", effects: ["E1", "E2"] }],
+            GUARD_THROW: [
+              {
+                to: "B",
+                guard: () => {
+                  throw guardRootErr;
+                },
+              },
+            ],
+          },
+          B: {},
+        },
+        correlate: (c) => ({ rowId: c.id }),
+      });
+
+      const logger = createSpyLogger();
+      const fired: string[] = [];
+      let shouldThrowHostileAdapter = false;
+
+      const runner = createRunner(hostileMachine, {
+        logger,
+        adapter: {
+          async load(key: TenantKey) {
+            if (shouldThrowHostileAdapter) {
+              const badAdapterErr = new Error("orig");
+              Object.defineProperty(badAdapterErr, "message", {
+                get() {
+                  throw new Error("getter-explosion");
+                },
+              });
+              throw badAdapterErr;
+            }
+            return { state: "A" as const, ctx: { id: key.id }, row: { id: key.id } };
+          },
+          async compareAndSet() {
+            return { applied: true, row: { id: "1" } };
+          },
+        },
+        effects: {
+          E1: () => {
+            fired.push("E1");
+            const badEffErr = new Error("eff");
+            Object.defineProperty(badEffErr, "message", {
+              get() {
+                throw new Error("effect-message-getter-explosion");
+              },
+            });
+            throw badEffErr;
+          },
+          E2: () => {
+            fired.push("E2");
+          },
+        },
+      });
+
+      // 1. deferEffects registration pushes fn then throws -> flushing queue afterwards runs 0 effects & 0 commit logs
+      const leakedQueue: Array<() => Promise<void>> = [];
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: (fn) => {
+            leakedQueue.push(fn);
+            throw new Error("tx-aborted-after-push");
+          },
+        }),
+      ).rejects.toThrow("tx-aborted-after-push");
+      expect(leakedQueue).toHaveLength(1);
+      await leakedQueue[0]?.();
+      expect(fired).toEqual([]);
+      expect(
+        logger.infos.filter((entry) => entry.message.includes("Transition committed")),
+      ).toHaveLength(0);
+
+      // 2. Hostile Error.message getter in E1 does not abort E2 and resolves cleanly with effectErrors
+      const effRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
+      expect(effRes.ok).toBe(true);
+      if (effRes.ok) {
+        expect(effRes.effectErrors).toHaveLength(1);
+      }
+      expect(fired).toEqual(["E1", "E2"]);
+
+      // 3. Hostile Error.message getter on adapter error still rethrows original adapter error
+      shouldThrowHostileAdapter = true;
+      await expect(runner.dispatch({ tenantId: "kernos", id: "1" }, "GO")).rejects.toBeInstanceOf(
+        Error,
+      );
+      shouldThrowHostileAdapter = false;
+
+      // 4. dispatchOrThrow GuardBlockedError preserves thrown guard error on .cause
+      try {
+        await runner.dispatchOrThrow({ tenantId: "kernos", id: "1" }, "GUARD_THROW");
+        expect.unreachable("Expected GuardBlockedError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(GuardBlockedError);
+        expect((err as GuardBlockedError).cause).toBe(guardRootErr);
+      }
     });
   });
 });

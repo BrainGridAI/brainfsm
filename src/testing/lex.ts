@@ -16,6 +16,7 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "return",
   "throw",
   "case",
+  "default",
   "typeof",
   "void",
   "delete",
@@ -24,27 +25,80 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "new",
   "yield",
   "await",
-  "of",
+  "for-await",
+  "for-of",
   "else",
   "do",
 ]);
 
-const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "with"]);
+const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "for-await", "with"]);
+
+const UNICODE_ID_START_RE = /^[\p{ID_Start}$_]$/u;
+const UNICODE_ID_PART_RE = /^[\p{ID_Continue}$]$/u;
+const UNICODE_WS_RE = /^\s$/u;
+
+export function readCodePoint(source: string, index: number): string {
+  const cp = source.codePointAt(index);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
 
 export function isIdentStart(ch: string): boolean {
+  if (ch.length === 0) return false;
   const c = ch.charCodeAt(0);
-  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+  if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36) {
+    return true;
+  }
+  return c > 127 && UNICODE_ID_START_RE.test(ch);
 }
 
 export function isIdentPart(ch: string): boolean {
+  if (ch.length === 0) return false;
   const c = ch.charCodeAt(0);
-  return isIdentStart(ch) || (c >= 48 && c <= 57);
+  if (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) ||
+    c === 95 ||
+    c === 36
+  ) {
+    return true;
+  }
+  return c > 127 && UNICODE_ID_PART_RE.test(ch);
+}
+
+function isEcmaLineTerminator(ch: string): boolean {
+  return ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029";
+}
+
+function isEcmaWhitespace(ch: string): boolean {
+  if (
+    ch === " " ||
+    ch === "\t" ||
+    ch === "\n" ||
+    ch === "\r" ||
+    ch === "\v" ||
+    ch === "\f" ||
+    ch === "\u00a0" ||
+    ch === "\ufeff" ||
+    ch === "\u2028" ||
+    ch === "\u2029"
+  ) {
+    return true;
+  }
+  return ch.charCodeAt(0) > 127 && UNICODE_WS_RE.test(ch);
 }
 
 function canStartRegex(prevToken: string): boolean {
   if (prevToken === "" || prevToken === "()regex" || prevToken === "{}regex") return true;
   if (REGEX_PRECEDING_KEYWORDS.has(prevToken)) return true;
-  if (prevToken === "++" || prevToken === "--") return false;
+  if (
+    prevToken === "++" ||
+    prevToken === "--" ||
+    prevToken === ".prop" ||
+    prevToken === "nonnull"
+  ) {
+    return false;
+  }
   const lastChar = prevToken[prevToken.length - 1] ?? "";
   return "([{:;,=?!~&|^+-*%<>".includes(lastChar);
 }
@@ -121,7 +175,9 @@ function decodeStringEscape(
       return { text: String.fromCharCode(Number.parseInt(hex, 16)), nextIdx: backslashIdx + 6 };
     }
     default:
-      if (esc === "\n") return { text: "", nextIdx: backslashIdx + 2 };
+      if (esc === "\n" || esc === "\u2028" || esc === "\u2029") {
+        return { text: "", nextIdx: backslashIdx + 2 };
+      }
       if (esc === "\r") {
         const step = source[backslashIdx + 2] === "\n" ? 3 : 2;
         return { text: "", nextIdx: backslashIdx + step };
@@ -145,10 +201,17 @@ function findJsxOpeningTagEnd(
     return null;
   }
 
-  if (!isIdentStart(source[i] ?? "")) return null;
+  const firstCp = readCodePoint(source, i);
+  if (!isIdentStart(firstCp)) return null;
   const nameStart = i;
-  while (i < n && (isIdentPart(source[i] ?? "") || source[i] === "." || source[i] === "-")) {
-    i++;
+  i += firstCp.length;
+  while (i < n) {
+    const cp = readCodePoint(source, i);
+    if (isIdentPart(cp) || cp === "." || cp === "-") {
+      i += cp.length;
+    } else {
+      break;
+    }
   }
   const tagName = source.slice(nameStart, i);
 
@@ -209,7 +272,10 @@ export function lexTypeScriptNonCode(source: string): LexResult {
 
   const blankRange = (start: number, endExclusive: number): void => {
     for (let k = start; k < endExclusive; k++) {
-      if (out[k] !== "\n" && out[k] !== "\r") {
+      const ch = out[k];
+      if (ch === "\u2028" || ch === "\u2029") {
+        out[k] = "\n";
+      } else if (ch !== "\n" && ch !== "\r") {
         out[k] = " ";
       }
     }
@@ -218,6 +284,7 @@ export function lexTypeScriptNonCode(source: string): LexResult {
   let prevSigToken = "";
   const scopeStack: ScopeFrame[] = [];
   const parenRegexStack: boolean[] = [];
+  const parenForHeaderStack: boolean[] = [];
   const braceRegexStack: boolean[] = [];
 
   let i = 0;
@@ -293,7 +360,13 @@ export function lexTypeScriptNonCode(source: string): LexResult {
     const ch = source[i] ?? "";
     const next = source[i + 1] ?? "";
 
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+    // All ECMAScript whitespace and line terminators (including NBSP, BOM, \v, \f, U+2028/U+2029)
+    if (isEcmaWhitespace(ch)) {
+      if (ch === "\u2028" || ch === "\u2029") {
+        out[i] = "\n";
+      } else if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") {
+        out[i] = " ";
+      }
       i++;
       continue;
     }
@@ -309,11 +382,11 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       };
     }
 
-    // Line comment //
+    // Line comment // ends at \n, \r, U+2028, or U+2029
     if (ch === "/" && next === "/") {
       const start = i;
       i += 2;
-      while (i < n && source[i] !== "\n") {
+      while (i < n && !isEcmaLineTerminator(source[i] ?? "")) {
         i++;
       }
       spans.push({ kind: "line-comment", start, end: i });
@@ -367,6 +440,9 @@ export function lexTypeScriptNonCode(source: string): LexResult {
         if (c === "\n" || c === "\r") {
           break;
         }
+        if (c === "\u2028" || c === "\u2029") {
+          out[i] = " ";
+        }
         if (c === quote) {
           closed = true;
           i++;
@@ -395,14 +471,27 @@ export function lexTypeScriptNonCode(source: string): LexResult {
     if (ch === "`") {
       const start = i;
       i++;
+      let decoded = "";
       let closedOrExpr = false;
       while (i < n) {
         const c = source[i] ?? "";
         if (c === "\\") {
-          i += 2;
+          const esc = decodeStringEscape(source, i);
+          if (!esc) {
+            return {
+              ok: false,
+              code: out.join(""),
+              spans,
+              stringLiterals,
+              error: "invalid template escape sequence",
+            };
+          }
+          decoded += esc.text;
+          i = esc.nextIdx;
           continue;
         }
         if (c === "`") {
+          stringLiterals.set(start, decoded);
           spans.push({ kind: "template", start, end: i + 1 });
           blankRange(start + 1, i);
           out[start] = '"';
@@ -425,6 +514,7 @@ export function lexTypeScriptNonCode(source: string): LexResult {
           closedOrExpr = true;
           break;
         }
+        decoded += c;
         i++;
       }
       if (!closedOrExpr) {
@@ -439,8 +529,9 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       continue;
     }
 
-    // Track '(' and ')' for `if (...) /regex/` grammar
+    // Track '(' and ')' for `if (...) /regex/` and `for (... of /regex/)` grammar
     if (ch === "(") {
+      parenForHeaderStack.push(prevSigToken === "for" || prevSigToken === "for-await");
       parenRegexStack.push(PAREN_REGEX_KEYWORDS.has(prevSigToken));
       prevSigToken = "(";
       i++;
@@ -448,6 +539,7 @@ export function lexTypeScriptNonCode(source: string): LexResult {
     }
 
     if (ch === ")") {
+      parenForHeaderStack.pop();
       const regexAfter = parenRegexStack.pop() ?? false;
       prevSigToken = regexAfter ? "()regex" : ")";
       i++;
@@ -478,7 +570,17 @@ export function lexTypeScriptNonCode(source: string): LexResult {
           while (i < n) {
             const c = source[i] ?? "";
             if (c === "\\") {
-              i += 2;
+              const esc = decodeStringEscape(source, i);
+              if (!esc) {
+                return {
+                  ok: false,
+                  code: out.join(""),
+                  spans,
+                  stringLiterals,
+                  error: "invalid template tail escape sequence",
+                };
+              }
+              i = esc.nextIdx;
               continue;
             }
             if (c === "`") {
@@ -517,7 +619,7 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       } else if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0) {
         topFrame.exprBraceDepth--;
         if (topFrame.exprBraceDepth === 0) {
-          braceRegexStack.pop();
+          // JSX child `{` did not push onto braceRegexStack, so do not pop braceRegexStack here
           out[i] = " ";
           i++;
           continue;
@@ -539,10 +641,13 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       while (i < n) {
         const c = source[i] ?? "";
         if (c === "\\") {
+          if (i + 1 >= n || isEcmaLineTerminator(source[i + 1] ?? "")) {
+            break;
+          }
           i += 2;
           continue;
         }
-        if (c === "\n" || c === "\r") {
+        if (isEcmaLineTerminator(c)) {
           break;
         }
         if (c === "[") {
@@ -558,8 +663,10 @@ export function lexTypeScriptNonCode(source: string): LexResult {
         if (c === "/" && !inClass) {
           closed = true;
           i++;
-          while (i < n && isIdentPart(source[i] ?? "")) {
-            i++;
+          while (i < n) {
+            const flagCp = readCodePoint(source, i);
+            if (!isIdentPart(flagCp)) break;
+            i += flagCp.length;
           }
           break;
         }
@@ -595,14 +702,28 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       }
     }
 
-    // Identifier
-    if (isIdentStart(ch)) {
+    // Identifier (ASCII + full Unicode ID_Start / ID_Continue)
+    const cpStr = readCodePoint(source, i);
+    if (isIdentStart(cpStr)) {
       const start = i;
-      i++;
-      while (i < n && isIdentPart(source[i] ?? "")) {
-        i++;
+      i += cpStr.length;
+      while (i < n) {
+        const nextCp = readCodePoint(source, i);
+        if (!isIdentPart(nextCp)) break;
+        i += nextCp.length;
       }
-      prevSigToken = source.slice(start, i);
+      const word = source.slice(start, i);
+      // Property access (`o.of`, `o.return`, `stats.new`, `o?.in`) is never a keyword;
+      // `of` is only a regex-preceding keyword at the top level of a `for (...)` header.
+      if (prevSigToken === "." || prevSigToken === "?.") {
+        prevSigToken = ".prop";
+      } else if (word === "await" && prevSigToken === "for") {
+        prevSigToken = "for-await";
+      } else if (word === "of" && parenForHeaderStack[parenForHeaderStack.length - 1] === true) {
+        prevSigToken = "for-of";
+      } else {
+        prevSigToken = word;
+      }
       continue;
     }
 
@@ -617,10 +738,36 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       continue;
     }
 
-    // Multi-char operators => ++ -- && || ?? ...
+    // Multi-char operators => ++ -- && || ?? ?. ... !== !=
     if (ch === "=" && next === ">") {
       prevSigToken = "=>";
       i += 2;
+      continue;
+    }
+    const afterDot = source[i + 2];
+    if (
+      ch === "?" &&
+      next === "." &&
+      !(afterDot !== undefined && afterDot >= "0" && afterDot <= "9")
+    ) {
+      prevSigToken = "?.";
+      i += 2;
+      continue;
+    }
+    if (ch === "!" && next === "=" && source[i + 2] === "=") {
+      prevSigToken = "!==";
+      i += 3;
+      continue;
+    }
+    if (ch === "!" && next === "=") {
+      prevSigToken = "!=";
+      i += 2;
+      continue;
+    }
+    if (ch === "!") {
+      // Distinguish prefix logical NOT (`!/re/`) from postfix TS non-null assertion (`a! / b`)
+      prevSigToken = canStartRegex(prevSigToken) ? "!" : "nonnull";
+      i++;
       continue;
     }
     if (

@@ -5,10 +5,19 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const requireFromTest = createRequire(import.meta.url);
+
+beforeAll(() => {
+  if (!existsSync(join(ROOT, "dist", "index.mjs"))) {
+    execFileSync(process.execPath, [join(ROOT, "scripts", "build.mjs")], {
+      cwd: ROOT,
+      stdio: "pipe",
+    });
+  }
+});
 
 function walkFiles(dir: string): string[] {
   const results: string[] = [];
@@ -422,8 +431,8 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "1.6.0",
       "5.9.2",
       "22.23.4",
-      "2,055",
-      "3,004",
+      "2,125",
+      "3,064",
       "12,058",
       "11,921",
       "node:worker_threads",
