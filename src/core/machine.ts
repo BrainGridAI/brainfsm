@@ -126,11 +126,12 @@ export function defineMachine<
     rawBranches: unknown,
     shared: boolean,
   ) => {
+    const eIdx = eventLookup[eventName];
+    if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
+    if (rawBranches === undefined) return;
     if (terminalLookup[fromState]) {
       throw fail(`terminal "${fromState}" has "${eventName}"`);
     }
-    const eIdx = eventLookup[eventName];
-    if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
     if (!Array.isArray(rawBranches) || !rawBranches.length) {
       throw fail(`empty "${fromState}"."${eventName}"`);
     }
@@ -200,8 +201,7 @@ export function defineMachine<
     const stateMap = rawTransitions[sName];
     if (!isObj(stateMap)) throw fail(`invalid state "${sName}"`);
     for (const evName of Object.keys(stateMap)) {
-      const entry = (stateMap as Record<string, unknown>)[evName];
-      if (entry !== undefined) install(sName, sIdx, evName, entry, false);
+      install(sName, sIdx, evName, (stateMap as Record<string, unknown>)[evName], false);
     }
   });
 
@@ -218,8 +218,13 @@ export function defineMachine<
       for (const f of rawFrom) {
         if (typeof f !== "string" || stateLookup[f] === undefined) throw unknownState("shared", f);
         for (const evName of sharedEvents) {
-          const entry = (rawOn as Record<string, unknown>)[evName];
-          if (entry !== undefined) install(f, stateLookup[f] as number, evName, entry, true);
+          install(
+            f,
+            stateLookup[f] as number,
+            evName,
+            (rawOn as Record<string, unknown>)[evName],
+            true,
+          );
         }
       }
     }

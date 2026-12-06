@@ -593,8 +593,24 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
           let alreadyRan = false;
           let abortedRegistration = false;
+          const onDeferRegFailure = (deferErr: unknown): void => {
+            abortedRegistration = true;
+            alreadyRan = true;
+            logCorrelated(
+              "warn",
+              `[${machine.name}] deferEffects registration failed after CAS write`,
+              committedCtx,
+              {
+                from: committedFrom,
+                to: committedTo,
+                event,
+                attempts: committedAttempts,
+                error: formatErr(deferErr),
+              },
+            );
+          };
           try {
-            deferEffects(() => {
+            const regResult: unknown = deferEffects(() => {
               const deferredPromise = (async () => {
                 await Promise.resolve();
                 if (abortedRegistration || alreadyRan) return;
@@ -612,23 +628,32 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               deferredPromise.catch(() => {});
               return deferredPromise;
             });
+            if (
+              regResult !== null &&
+              (typeof regResult === "object" || typeof regResult === "function")
+            ) {
+              let thenFn: unknown;
+              try {
+                thenFn = (regResult as { then?: unknown }).then;
+              } catch (getterErr) {
+                onDeferRegFailure(getterErr);
+                throw getterErr;
+              }
+              if (typeof thenFn === "function") {
+                try {
+                  (
+                    thenFn as (
+                      onFulfilled: undefined,
+                      onRejected: (reason: unknown) => void,
+                    ) => unknown
+                  ).call(regResult, undefined, onDeferRegFailure);
+                } catch {
+                  // Ignore hostile thenable attachment errors after disarming
+                }
+              }
+            }
           } catch (deferErr) {
-            // deferEffects pairs with an outer DB transaction: rethrowing aborts that uncommitted outer tx
-            // while abortedRegistration + microtask yield stop even synchronous-then-throw deferEffects calls.
-            abortedRegistration = true;
-            alreadyRan = true;
-            logCorrelated(
-              "error",
-              `[${machine.name}] deferEffects registration threw after CAS write`,
-              committedCtx,
-              {
-                from: committedFrom,
-                to: committedTo,
-                event,
-                attempts: committedAttempts,
-                error: formatErr(deferErr),
-              },
-            );
+            onDeferRegFailure(deferErr);
             throw deferErr;
           }
 

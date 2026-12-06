@@ -1615,6 +1615,25 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         logger.infos.filter((entry) => entry.message.includes("Transition committed")),
       ).toHaveLength(0);
 
+      // 1b. async deferEffects that rejects does not trigger unhandledRejection, disarms thunk, and logs warn (0 errors)
+      const asyncLeakedQueue: Array<() => Promise<void>> = [];
+      const asyncRegRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+        deferEffects: (async (fn: () => Promise<void>) => {
+          asyncLeakedQueue.push(fn);
+          throw new Error("async-reg-rejected");
+        }) as unknown as (fn: () => Promise<void>) => void,
+      });
+      expect(asyncRegRes.ok).toBe(true);
+      await new Promise((resolve) => setImmediate(resolve));
+      await asyncLeakedQueue[0]?.();
+      expect(fired).toEqual([]);
+      expect(logger.errors).toHaveLength(0);
+      expect(
+        logger.warns.some((entry) =>
+          entry.message.includes("deferEffects registration failed after CAS write"),
+        ),
+      ).toBe(true);
+
       // 2. Hostile Error.message getter in E1 does not abort E2 and resolves cleanly with effectErrors
       const effRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
       expect(effRes.ok).toBe(true);

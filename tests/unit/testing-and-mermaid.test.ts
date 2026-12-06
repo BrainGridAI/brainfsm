@@ -1149,21 +1149,89 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ).toBeGreaterThan(0);
       }
 
-      // R6: allowUnreachable exempts listed legacy states from TRAP_STATE even when reachable via a legacy edge
-      const legacyExemptMachine = defineMachine({
-        name: "legacyExempt",
-        events: { OLD: null, DONE: null },
+      // R6: allowUnreachable exempts unreachable legacy states (0 incoming edges) from TRAP_STATE,
+      // while reachable dead-end trap states still fail even if listed in allowUnreachable
+      const unreachableLegacyMachine = defineMachine({
+        name: "unreachableLegacy",
+        events: { DONE: null },
         initial: "A",
         terminal: ["Z"],
         transitions: {
-          A: { OLD: [{ to: "LEGACY" }], DONE: [{ to: "Z" }] },
-          LEGACY: { DONE: [{ to: "LEGACY" }] },
+          A: { DONE: [{ to: "Z" }] },
+          LEGACY: {},
           Z: {},
         },
       });
       expect(
-        verifyMachine(legacyExemptMachine, { allowUnreachable: ["LEGACY"] }).violations,
-      ).toEqual([]);
+        verifyMachine(unreachableLegacyMachine, { allowUnreachable: ["LEGACY"] })
+          .allowedUnreachableStates,
+      ).toEqual(["LEGACY"]);
+
+      const reachableTrapMachine = defineMachine({
+        name: "reachableTrap",
+        events: { STUCK: null, DONE: null },
+        initial: "A",
+        terminal: ["Z"],
+        transitions: {
+          A: { STUCK: [{ to: "PUSHING" }], DONE: [{ to: "Z" }] },
+          PUSHING: {},
+          Z: {},
+        },
+      });
+      expect(() =>
+        verifyMachine(reachableTrapMachine, { allowUnreachable: ["PUSHING"] }),
+      ).toThrowError(MachineVerificationError);
+
+      // Default parameter code-execution leaks and barrel/concat/alias/createRequire module evasions fail closed
+      for (const [label, src] of [
+        [
+          "defaultParamContextDump",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; leak?: string }, d = (c.leak = JSON.stringify(c))) => ({ rowId: c.leak });
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "defaultSingleParamDump",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string } = JSON.parse("{}")) => ({ rowId: c.id });
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "destructuredDefaultParamDump",
+          `import { defineMachine } from "brainfsm";
+           export const corr = ({ id = JSON.stringify({}) }: { id?: string }) => ({ rowId: id });
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        ["barrelExportStarAs", `export * as fsm from "brainfsm";`],
+        ["barrelExportStar", `export * from "brainfsm";`],
+        [
+          "concatRequireSpec",
+          `const fsm = require("brain" + "fsm");
+           export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "concatImportSpec",
+          `const fsm = await import("brain" + "fsm");
+           export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "aliasedRequireValue",
+          `const r = require;
+           const fsm = r("brainfsm");
+           export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "createRequireEvasion",
+          `import { createRequire } from "node:module";
+           const fsm = createRequire(import.meta.url)("brainfsm");
+           export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+      ] as const) {
+        expect(
+          scanCorrelatedMachinesInSource(`${label}.ts`, src).offences.length,
+          `Expected offence for ${label}`,
+        ).toBeGreaterThan(0);
+      }
 
       // Unknown allowUnreachable state is rejected
       const simple = defineMachine({

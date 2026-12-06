@@ -653,6 +653,18 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     });
     expect(guardInputFrozen).toBe(true);
 
+    // Undeclared event keys with undefined value still throw InvalidMachineDefinitionError
+    expect(() =>
+      defineMachine({
+        name: "undeclaredUndef",
+        events: { A: null },
+        initial: "S",
+        transitions: {
+          S: { B: undefined } as unknown as Record<"A", never>,
+        },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
     // Non-boolean / async Promise-returning guard passed via cast fails closed as GUARD_BLOCKED
     const asyncGuardMachine = defineMachine({
       name: "asyncGuard",

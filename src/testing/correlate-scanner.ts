@@ -158,6 +158,44 @@ interface ParsedParamSpec {
   readonly reason?: string;
 }
 
+function validateSingleParamTypeAnnotation(rem: readonly CodeToken[]): string | null {
+  let idx = 0;
+  if (rem[idx]?.text === "?") idx++;
+  if (idx >= rem.length) return null;
+  if (rem[idx]?.text !== ":") {
+    return "multiple parameters or default parameter values refused in correlation projection";
+  }
+  idx++;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let angleDepth = 0;
+  while (idx < rem.length) {
+    const t = rem[idx]?.text ?? "";
+    const prev = rem[idx - 1]?.text ?? "";
+    const next = rem[idx + 1]?.text ?? "";
+    if (t === "(") parenDepth++;
+    else if (t === ")" && parenDepth > 0) parenDepth--;
+    else if (t === "[") bracketDepth++;
+    else if (t === "]" && bracketDepth > 0) bracketDepth--;
+    else if (t === "{") braceDepth++;
+    else if (t === "}" && braceDepth > 0) braceDepth--;
+    else if (t === "<") angleDepth++;
+    else if (t === ">" && prev !== "=" && angleDepth > 0) angleDepth--;
+    else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      angleDepth === 0 &&
+      (t === "," || (t === "=" && next !== ">"))
+    ) {
+      return "multiple parameters or default parameter values refused in correlation projection";
+    }
+    idx++;
+  }
+  return null;
+}
+
 function parseProjectionParams(
   tokens: readonly CodeToken[],
   openParenIdx: number,
@@ -174,6 +212,15 @@ function parseProjectionParams(
   }
 
   if (first.kind === "id") {
+    const remErr = validateSingleParamTypeAnnotation(inner.slice(1));
+    if (remErr !== null) {
+      return {
+        ok: false,
+        rootParam: null,
+        destructuredVars: new Set(),
+        reason: remErr,
+      };
+    }
     return { ok: true, rootParam: first.text, destructuredVars: new Set() };
   }
 
@@ -185,6 +232,15 @@ function parseProjectionParams(
         rootParam: null,
         destructuredVars: new Set(),
         reason: "malformed destructured parameter",
+      };
+    }
+    const remErr = validateSingleParamTypeAnnotation(inner.slice(closeBrace + 1));
+    if (remErr !== null) {
+      return {
+        ok: false,
+        rootParam: null,
+        destructuredVars: new Set(),
+        reason: remErr,
       };
     }
     const vars = new Set<string>();
@@ -221,9 +277,27 @@ function parseProjectionParams(
             reason: "nested destructuring refused in correlation parameter",
           };
         }
+        const afterAlias = inner[k + 3];
+        if (k + 3 !== closeBrace && afterAlias?.text !== ",") {
+          return {
+            ok: false,
+            rootParam: null,
+            destructuredVars: new Set(),
+            reason: "default values refused in destructured correlation parameter",
+          };
+        }
         vars.add(alias.text);
         k += 3;
       } else {
+        const afterProp = inner[k + 1];
+        if (k + 1 !== closeBrace && afterProp?.text !== ",") {
+          return {
+            ok: false,
+            rootParam: null,
+            destructuredVars: new Set(),
+            reason: "default values refused in destructured correlation parameter",
+          };
+        }
         vars.add(tok.text);
         k += 1;
       }
@@ -938,9 +1012,10 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
   const namespaces = new Set<string>();
   const accounted = new Set<number>();
   const accountedStrings = new Set<number>();
+  const accountedModuleSpecStrings = new Set<number>();
   const moduleCallOffences: string[] = [];
 
-  // Pass 1: ES imports (`import { defineMachine as dm }`, `import { "defineMachine" as dm }`, `import * as ns`, `import ns`)
+  // Pass 1: ES imports (`import { defineMachine as dm }`, `import { "defineMachine" as dm }`, `import * as ns`, `import ns`, `import ns = require(...)`)
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i]?.text !== "import") continue;
     const cursor = i + 1;
@@ -949,12 +1024,33 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       if (tokens[cursor + 1]?.text === "{") {
         const closeBrace = findMatchingIndex(tokens, cursor + 1, "{", "}");
         if (closeBrace !== -1) {
+          if (tokens[closeBrace + 1]?.text === "from" && tokens[closeBrace + 2]?.kind === "str") {
+            accountedModuleSpecStrings.add(closeBrace + 2);
+          }
           for (let k = cursor + 2; k < closeBrace; k++) {
             if (tokens[k]?.kind === "id" && direct.has(tokens[k]?.text ?? "")) {
               accounted.add(k);
             }
           }
         }
+      }
+      continue;
+    }
+
+    // `import ns = require("<spec>")`
+    if (
+      tokens[cursor]?.kind === "id" &&
+      tokens[cursor + 1]?.text === "=" &&
+      tokens[cursor + 2]?.text === "require" &&
+      tokens[cursor + 3]?.text === "(" &&
+      tokens[cursor + 4]?.kind === "str" &&
+      tokens[cursor + 5]?.text === ")"
+    ) {
+      const spec = tokens[cursor + 4]?.text ?? "";
+      accountedModuleSpecStrings.add(cursor + 4);
+      if (isPotentialMachineModuleSpecifier(spec)) {
+        namespaces.add(tokens[cursor]?.text ?? "");
+        accounted.add(cursor);
       }
       continue;
     }
@@ -968,6 +1064,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       tokens[cursor + 4]?.kind === "str"
     ) {
       const spec = tokens[cursor + 4]?.text ?? "";
+      accountedModuleSpecStrings.add(cursor + 4);
       if (isPotentialMachineModuleSpecifier(spec)) {
         namespaces.add(tokens[cursor + 2]?.text ?? "");
         accounted.add(cursor + 2);
@@ -982,6 +1079,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       defaultIdx = cursor;
       if (tokens[cursor + 1]?.text === "from" && tokens[cursor + 2]?.kind === "str") {
         const spec = tokens[cursor + 2]?.text ?? "";
+        accountedModuleSpecStrings.add(cursor + 2);
         if (isPotentialMachineModuleSpecifier(spec)) {
           namespaces.add(tokens[defaultIdx]?.text ?? "");
           accounted.add(defaultIdx);
@@ -1001,6 +1099,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       tokens[braceStart + 4]?.kind === "str"
     ) {
       const spec = tokens[braceStart + 4]?.text ?? "";
+      accountedModuleSpecStrings.add(braceStart + 4);
       if (isPotentialMachineModuleSpecifier(spec)) {
         if (defaultIdx !== -1) {
           namespaces.add(tokens[defaultIdx]?.text ?? "");
@@ -1019,6 +1118,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
         continue;
       }
       const spec = tokens[closeBrace + 2]?.text ?? "";
+      accountedModuleSpecStrings.add(closeBrace + 2);
       if (defaultIdx !== -1 && isPotentialMachineModuleSpecifier(spec)) {
         namespaces.add(tokens[defaultIdx]?.text ?? "");
         accounted.add(defaultIdx);
@@ -1211,20 +1311,97 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
     }
   }
 
+  // Refuse barrel re-exports (`export * from`, `export * as ns from`, `export { dm }`) of machine modules/aliases
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]?.text !== "export") continue;
+    const c1 = tokens[i + 1];
+    if (c1?.text === "type") continue;
+    if (c1?.text === "*") {
+      let fromIdx = i + 2;
+      if (tokens[fromIdx]?.text === "as" && tokens[fromIdx + 1]?.kind === "id") {
+        fromIdx += 2;
+      }
+      if (tokens[fromIdx]?.text === "from" && tokens[fromIdx + 1]?.kind === "str") {
+        const spec = tokens[fromIdx + 1]?.text ?? "";
+        accountedModuleSpecStrings.add(fromIdx + 1);
+        if (isPotentialMachineModuleSpecifier(spec)) {
+          moduleCallOffences.push(
+            `barrel re-export "export *" from "${spec}" refused (import defineMachine directly in each machine file)`,
+          );
+        }
+      }
+      continue;
+    }
+    if (c1?.text === "{") {
+      const closeBrace = findMatchingIndex(tokens, i + 1, "{", "}");
+      if (closeBrace === -1) continue;
+      const isFrom =
+        tokens[closeBrace + 1]?.text === "from" && tokens[closeBrace + 2]?.kind === "str";
+      if (isFrom) {
+        accountedModuleSpecStrings.add(closeBrace + 2);
+      }
+      let k = i + 2;
+      while (k < closeBrace) {
+        if (tokens[k]?.text === "type") {
+          k += 2;
+          continue;
+        }
+        const expTok = tokens[k];
+        if (
+          (expTok?.kind === "id" || expTok?.kind === "str") &&
+          (direct.has(expTok.text) || (!isFrom && namespaces.has(expTok.text)))
+        ) {
+          exportedAliasNames.add(expTok.text);
+        }
+        if (tokens[k + 1]?.text === "as") {
+          k += 3;
+          continue;
+        }
+        k++;
+      }
+    }
+  }
+
   for (const expName of exportedAliasNames) {
     moduleCallOffences.push(
       `exported defineMachine or module alias "${expName}" refused (import defineMachine directly in each machine file)`,
     );
   }
 
-  // Flag inline `require("brainfsm")` / `import("brainfsm")` used outside direct `.defineMachine(...)` or accounted bindings
+  // Flag inline `require("brainfsm")` / `import("brainfsm")`, dynamic specifiers, `createRequire`, and `require` value aliasing
   for (let i = 0; i < tokens.length; i++) {
-    const callee = tokens[i]?.text;
+    const tok = tokens[i];
+    if (tok?.kind === "id" && tok.text === "createRequire") {
+      moduleCallOffences.push(
+        "createRequire() refused by correlation scanner (use static import or direct require)",
+      );
+      continue;
+    }
+    if (tok?.kind === "id" && tok.text === "require") {
+      const prev = tokens[i - 1]?.text;
+      const next = tokens[i + 1]?.text;
+      if ((prev === "." || prev === "?.") && next === "(") {
+        moduleCallOffences.push("member .require() call refused by correlation scanner");
+        continue;
+      }
+      const isImportRequire =
+        prev === "=" && tokens[i - 3]?.text === "import" && tokens[i - 2]?.kind === "id";
+      if (!isImportRequire && prev !== "." && prev !== "?." && next !== "(" && next !== ":") {
+        moduleCallOffences.push(
+          "aliasing or indirect use of require refused by correlation scanner",
+        );
+        continue;
+      }
+      if (isImportRequire) continue;
+    }
+
+    const callee = tok?.text;
     if ((callee === "require" || callee === "import") && tokens[i + 1]?.text === "(") {
       if (callee === "import" && tokens[i - 1]?.text === ".") continue;
       const arg = tokens[i + 2];
       const closeP = tokens[i + 3];
       if (arg?.kind === "str" && closeP?.text === ")") {
+        accountedModuleSpecStrings.add(i + 2);
         if (!isPotentialMachineModuleSpecifier(arg.text)) continue;
         if (accountedModuleCalls.has(i)) continue;
         // Allow ONLY `require("brainfsm").defineMachine(...)` or `(await import("brainfsm")).defineMachine(...)`
@@ -1246,9 +1423,20 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
         moduleCallOffences.push(
           `unsupported dynamic module access on "${arg.text}" (use static import or direct .defineMachine call)`,
         );
-      } else if (arg?.kind !== "str") {
+      } else {
         moduleCallOffences.push(`non-literal ${callee}() specifier refused by correlation scanner`);
       }
+    }
+
+    if (
+      tok?.kind === "str" &&
+      !accountedModuleSpecStrings.has(i) &&
+      tokens[i - 1]?.text === "(" &&
+      (tok.text === "brainfsm" || tok.text.startsWith("brainfsm/"))
+    ) {
+      moduleCallOffences.push(
+        `indirect call passing module specifier "${tok.text}" refused by correlation scanner`,
+      );
     }
   }
 
