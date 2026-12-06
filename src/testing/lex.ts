@@ -153,7 +153,6 @@ const EXPRESSION_BRACE_KEYWORDS = new Set([
   "throw",
   "case",
   "typeof",
-  "void",
   "delete",
   "in",
   "instanceof",

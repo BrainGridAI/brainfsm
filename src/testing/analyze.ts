@@ -125,7 +125,8 @@ export function analyzeMachine<M extends AnyMachine>(
     }
 
     for (const state of machine.states) {
-      if (!terminalSet.has(state) && !allowSet.has(state) && !coReachable.has(state)) {
+      const exemptedUnreachable = allowSet.has(state) && !reachableSet.has(state);
+      if (!terminalSet.has(state) && !exemptedUnreachable && !coReachable.has(state)) {
         violations.push(
           freeze({
             kind: "TRAP_STATE",
@@ -137,7 +138,7 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   } else {
     for (const state of machine.states) {
-      if (allowSet.has(state)) continue;
+      if (allowSet.has(state) && !reachableSet.has(state)) continue;
       const edges = outgoing.get(state) ?? [];
       const hasExternalExit = edges.some((e) => e.to !== state);
       if (!hasExternalExit) {

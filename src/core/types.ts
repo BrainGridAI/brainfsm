@@ -185,6 +185,7 @@ export interface MachineInternal<
 > {
   readonly correlate: ((ctx: Ctx) => Record<string, unknown>) | undefined;
   readonly edges: readonly InternalEdgeDescriptor[];
+  hasPayload(event: Event): boolean;
   evaluate<E extends Event>(
     state: State,
     event: E,

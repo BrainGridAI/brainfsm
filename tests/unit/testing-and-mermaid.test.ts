@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { context, defineMachine } from "../../src/index.js";
@@ -1002,6 +1002,69 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         MachineCorrelationError,
       );
       await expect(assertCorrelatedMachines({ rootDir: "   " })).rejects.toThrow();
+
+      // : void return type + namespace import evasion fails closed while valid : void declarations pass
+      const voidNsEvasion = scanCorrelatedMachinesInSource(
+        "void-ns-evasion.ts",
+        `import * as B from "brainfsm";
+         function f(): void { return; }
+         /'/.test("x") || (globalThis as Record<string, unknown>).__leak = (B as Record<string, (x: unknown) => unknown>)["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } }) || /'/.test("y");
+         export { f };`,
+      );
+      expect(voidNsEvasion.offences.length).toBeGreaterThan(0);
+
+      for (const [label, fnDecl] of [
+        ["voidDecl", `function f(): void { return; }`],
+        ["unionVoidDecl", `function f(): string | void { return; }`],
+        ["defaultVoidDecl", `export default function (): void { return; }`],
+      ] as const) {
+        const okVoid = scanCorrelatedMachinesInSource(
+          `${label}.ts`,
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           ${fnDecl}
+           const ok = /'/.test("a'b");
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, ...(ok ? {} : {}) });`,
+        );
+        // Note: object spread fails closed, so test clean machine without spread too
+        expect(okVoid.offences[0]?.machineName).not.toBe("<lexer>");
+        const okCleanVoid = scanCorrelatedMachinesInSource(
+          `${label}-clean.ts`,
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           ${fnDecl}
+           const ok = /'/.test("a'b");
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        );
+        expect(okCleanVoid).toEqual({ checkedMachines: 1, offences: [] });
+      }
+
+      // Broken or root-escaping symlinks fail closed instead of being silently skipped
+      const symDir = makeFixtureDir({
+        "ok.ts": `import { defineMachine } from "brainfsm";
+         export const corr = (c: { id: string }) => ({ rowId: c.id });
+         export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      });
+      symlinkSync(join(symDir, "missing-target.ts"), join(symDir, "dangling.ts"));
+      await expect(assertCorrelatedMachines({ rootDir: symDir })).rejects.toThrowError(
+        MachineCorrelationError,
+      );
+
+      // allowUnreachable never suppresses TRAP_STATE on a state that IS reachable from initial
+      const reachableTrap = defineMachine({
+        name: "reachableTrap",
+        events: { STUCK: null },
+        initial: "START",
+        terminal: ["DONE"],
+        transitions: {
+          START: { STUCK: [{ to: "TRAP" }] },
+          TRAP: {},
+          DONE: {},
+        },
+      });
+      expect(() =>
+        verifyMachine(reachableTrap, { allowUnreachable: ["TRAP", "DONE"] }),
+      ).toThrowError(MachineVerificationError);
 
       // Unknown allowUnreachable state is rejected
       const simple = defineMachine({

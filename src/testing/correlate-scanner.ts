@@ -1307,6 +1307,20 @@ export function scanCorrelatedMachinesInSource(
       wordRe: new RegExp(`(?<![\\p{ID_Continue}$])${escaped}(?![\\p{ID_Continue}$])`, "u"),
     });
   }
+  const compiledNamespaceRegexes: Array<{
+    readonly nsName: string;
+    readonly useRe: RegExp;
+  }> = [];
+  for (const nsName of namespaceNames) {
+    const escaped = escapeRegExp(nsName);
+    compiledNamespaceRegexes.push({
+      nsName,
+      useRe: new RegExp(
+        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\.|\\[|\\]|\\)|,|;|as\\b|satisfies\\b)`,
+        "u",
+      ),
+    });
+  }
   const hiddenAliasRe =
     /(?:=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?defineMachine\b|\[\s*defineMachine\s*\]|\.\s*defineMachine\b)/u;
 
@@ -1348,6 +1362,25 @@ export function scanCorrelatedMachinesInSource(
               }),
             ],
           };
+        }
+      }
+      if (
+        hasMachineImport &&
+        (span.kind === "string" || span.kind === "template" || span.kind === "regex")
+      ) {
+        for (const { nsName, useRe } of compiledNamespaceRegexes) {
+          if (useRe.test(rawSlice) || (decodedSlice.length > 0 && useRe.test(decodedSlice))) {
+            return {
+              checkedMachines: 0,
+              offences: [
+                freeze({
+                  file,
+                  machineName: "<lexer-parity>",
+                  reason: `fail-closed token parity mismatch: namespace "${nsName}" access detected inside ${span.kind} span`,
+                }),
+              ],
+            };
+          }
         }
       }
       if (
@@ -1676,7 +1709,7 @@ function isExcludedFilePath(
 export async function scanCorrelatedMachines(
   options: CorrelatedMachinesOptions,
 ): Promise<CorrelatedMachinesScanReport> {
-  const { readdir, readFile, stat } = await import("node:fs/promises");
+  const { readdir, readFile, realpath, stat } = await import("node:fs/promises");
   const { join, relative, sep } = await import("node:path");
 
   const rootDir = options?.rootDir;
@@ -1696,7 +1729,9 @@ export async function scanCorrelatedMachines(
     }
   }
 
+  const rootReal = await realpath(rootDir);
   const candidateFiles: string[] = [];
+  const symlinkOffences: CorrelationOffenceRecord[] = [];
   const visitedDirs = new Set<string>();
 
   async function walk(currentDir: string): Promise<void> {
@@ -1715,11 +1750,35 @@ export async function scanCorrelatedMachines(
       let isDir = entry.isDirectory();
       let isFile = entry.isFile();
       if (entry.isSymbolicLink()) {
+        if (
+          isExcludedDirPath(relPosix, entry.name, extraExclude) ||
+          isExcludedFilePath(relPosix, entry.name, extraExclude)
+        ) {
+          continue;
+        }
         try {
-          const targetStat = await stat(fullPath);
+          const targetReal = await realpath(fullPath);
+          if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep)) {
+            symlinkOffences.push(
+              freeze({
+                file: relPosix,
+                machineName: "<symlink>",
+                reason: "fail-closed: symbolic link target escapes rootDir boundary",
+              }),
+            );
+            continue;
+          }
+          const targetStat = await stat(targetReal);
           isDir = targetStat.isDirectory();
           isFile = targetStat.isFile();
         } catch {
+          symlinkOffences.push(
+            freeze({
+              file: relPosix,
+              machineName: "<symlink>",
+              reason: "fail-closed: broken or unreadable symbolic link inside scanned tree",
+            }),
+          );
           continue;
         }
       }
@@ -1742,7 +1801,7 @@ export async function scanCorrelatedMachines(
   await walk(rootDir);
 
   let checkedMachines = 0;
-  const allOffences: CorrelationOffenceRecord[] = [];
+  const allOffences: CorrelationOffenceRecord[] = [...symlinkOffences];
 
   for (const filePath of candidateFiles) {
     const relPosix = relative(rootDir, filePath).split(sep).join("/");

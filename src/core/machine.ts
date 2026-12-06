@@ -315,6 +315,7 @@ export function defineMachine<
   const internal: MachineInternal<State, Event, Ctx, Effect> = freeze({
     correlate: rawCorrelate,
     edges: frozenEdges,
+    hasPayload: (ev: Event) => Boolean(eventRequiresPayload[eventLookup[ev] as number]),
     evaluate: evaluateDetailed,
   });
 

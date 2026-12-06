@@ -294,8 +294,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     meta: Record<string, unknown>,
   ): void => {
     if (!logger) return;
+    const cleanMessage = message.replace(/\p{Cc}+/gu, " ");
     try {
-      const maybePromise = logger[level](message, meta) as unknown;
+      const maybePromise = logger[level](cleanMessage, meta) as unknown;
       if (
         maybePromise !== null &&
         (typeof maybePromise === "object" || typeof maybePromise === "function")
@@ -420,6 +421,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
     if (deferEffects !== undefined && typeof deferEffects !== "function") {
       throw new InvalidRunnerConfigError("deferEffects must be a function when provided");
+    }
+    if (
+      internal.hasPayload(event) &&
+      (opts === undefined || opts === null || typeof opts !== "object" || !("payload" in opts))
+    ) {
+      throw new InvalidRunnerConfigError(
+        `Event "${String(event)}" on machine "${machine.name}" requires a { payload } option`,
+      );
     }
     const payloadVal = opts?.payload as EventPayload<EventsMap, Ev>;
 
@@ -583,9 +592,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           });
 
           let alreadyRan = false;
+          let abortedRegistration = false;
           try {
             deferEffects(async () => {
-              if (alreadyRan) return;
+              await Promise.resolve();
+              if (abortedRegistration || alreadyRan) return;
               alreadyRan = true;
               emitCommittedLog();
               const failures = await runHandlers();
@@ -599,7 +610,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             });
           } catch (deferErr) {
             // deferEffects pairs with an outer DB transaction: rethrowing aborts that uncommitted outer tx
-            // while setting alreadyRan prevents any pre-throw queued callback from firing post-rollback.
+            // while abortedRegistration + microtask yield stop even synchronous-then-throw deferEffects calls.
+            abortedRegistration = true;
             alreadyRan = true;
             logCorrelated(
               "error",

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { context, defineMachine, GuardBlockedError } from "../../src/index.js";
+import { context, defineMachine, GuardBlockedError, payload } from "../../src/index.js";
 import {
   type BrainFsmAdapter,
   createRunner,
@@ -1653,6 +1653,67 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         expect(err).toBeInstanceOf(GuardBlockedError);
         expect((err as GuardBlockedError).cause).toBe(guardRootErr);
       }
+
+      // 6. Synchronous-then-throw deferEffects fires 0 effects and 0 commit logs
+      fired.length = 0;
+      logger.infos.length = 0;
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: (fn) => {
+            void fn();
+            throw new Error("sync-call-then-throw");
+          },
+        }),
+      ).rejects.toThrow("sync-call-then-throw");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fired).toEqual([]);
+      expect(
+        logger.infos.filter((entry) => entry.message.includes("Transition committed")),
+      ).toHaveLength(0);
+
+      // 7. Missing { payload } option on payload-requiring event throws InvalidRunnerConfigError at runtime,
+      // and control characters in untrusted DB state strings are stripped from log messages
+      const payloadMachine = defineMachine({
+        name: "payloadCheck",
+        context: context<{ readonly id: string }>(),
+        events: {
+          WITH_PAYLOAD: payload<{ readonly reason: string }>(),
+          PLAIN: null,
+        },
+        initial: "A",
+        transitions: {
+          A: { WITH_PAYLOAD: [{ to: "B" }] },
+          B: {},
+        },
+        correlate: (c) => ({ rowId: c.id }),
+      });
+      const logSpy = createSpyLogger();
+      const payloadRunner = createRunner(payloadMachine, {
+        logger: logSpy,
+        adapter: {
+          async load() {
+            return {
+              state: "BOGUS\nFORGED_LOG_LINE" as "A",
+              ctx: { id: "p-1" },
+              row: { id: "p-1" },
+            };
+          },
+          async compareAndSet() {
+            return { applied: true, row: { id: "p-1" } };
+          },
+        },
+      });
+      await expect(
+        (payloadRunner.dispatch as (k: string, e: string) => Promise<unknown>)(
+          "p-1",
+          "WITH_PAYLOAD",
+        ),
+      ).rejects.toThrow(/requires a \{ payload \} option/);
+
+      const bogusStateRes = await payloadRunner.dispatch("p-1", "PLAIN");
+      expect(bogusStateRes.ok).toBe(false);
+      expect(logSpy.warns[0]?.message).not.toContain("\n");
     });
   });
 });

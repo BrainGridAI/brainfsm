@@ -29,15 +29,15 @@ Can:
   deferred effect execution (`deferEffects`).
 - Render deterministic `stateDiagram-v2` diagrams and inspect graph metadata via `brainfsm/mermaid`.
 
-Cannot:
+Boundaries:
 
-- Trigger side effects or log lines from pure `machine.transition`, `can`, `validEvents`, or
-  `isTerminal` calls.
-- Execute effect handlers or emit commit log lines on a transition that lost its Compare-And-Set
-  write or failed tenant lookup.
-- Forge protected logger, tenancy, or engine fields (`organizationId`, `userId`, `_time`, `level`,
-  `to`, `from`) through a correlation projection.
-- Read or transition another tenant's entity when the adapter scopes keys by tenant.
+- Pure `machine.transition`, `can`, `validEvents`, and `isTerminal` calls remain side-effect-free
+  and silent.
+- Effect handlers and commit log entries run only after `compareAndSet` succeeds on the tenant-scoped
+  row.
+- Reserved tenancy, envelope, and engine fields (`organizationId`, `userId`, `_time`, `level`, `to`,
+  `from`) stay owned by the host logger and runner envelope.
+- Tenant isolation stays enforced at the adapter key boundary.
 
 ## Quality and Operations Engineer
 
@@ -55,9 +55,9 @@ Can:
 - Trace individual entity lifecycles in production logs via correlated commit, conflict, no-edge,
   and guard-blocked records without phantom commit entries from lost Compare-And-Set attempts.
 
-Cannot:
+Boundaries:
 
-- Bypass `assertCorrelatedMachines` using comments, template strings, inline arrows, object spreads,
-  computed keys, or decoy object literals.
-- Break a live transition when a correlation projection throws, returns a cycle, or hits a
-  throwing getter.
+- `assertCorrelatedMachines` fails closed on comments, template strings, inline arrows, object
+  spreads, computed keys, and decoy object literals.
+- `safeCorrelate` isolates live transitions from throwing correlation functions, cyclic objects, and
+  accessor getters.
