@@ -1,0 +1,620 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { context, defineMachine } from "../../src/index.js";
+import { inspectGraph, toMermaid } from "../../src/mermaid/index.js";
+import {
+  assertCorrelatedMachines,
+  MachineCorrelationError,
+  MachineVerificationError,
+  verifyMachine,
+} from "../../src/testing/index.js";
+
+const SCRATCH_BASE = join(process.cwd(), ".context", "scanner-fixtures");
+const createdDirs: string[] = [];
+
+function makeFixtureDir(files: Record<string, string>): string {
+  mkdirSync(SCRATCH_BASE, { recursive: true });
+  const dir = mkdtempSync(join(SCRATCH_BASE, "case-"));
+  createdDirs.push(dir);
+  for (const [relPath, content] of Object.entries(files)) {
+    const full = join(dir, relPath);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, content, "utf8");
+  }
+  return dir;
+}
+
+afterEach(() => {
+  while (createdDirs.length > 0) {
+    const dir = createdDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("Mermaid exporter, static graph verifier, and source-code correlation scanner", () => {
+  describe("AC10: Mermaid exporter and graph inspector produce valid deterministic output across edge and name shapes", () => {
+    it("FSM-1 AC10.1: renders explicit state aliases, initial transition, effect labels, and terminal transitions", () => {
+      const machine = defineMachine({
+        name: "approvalFlow",
+        events: {
+          APPROVE: null,
+          DONE: null,
+        },
+        initial: "DRAFT",
+        terminal: ["COMPLETED"],
+        transitions: {
+          DRAFT: {
+            APPROVE: [{ to: "QUEUED", effects: ["NOTIFY"] }],
+          },
+          QUEUED: {
+            DONE: [{ to: "COMPLETED" }],
+          },
+          COMPLETED: {},
+        },
+      });
+
+      const snapshot = inspectGraph(machine);
+      expect(snapshot.edges).toHaveLength(2);
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      expect(Object.isFrozen(snapshot.edges)).toBe(true);
+
+      const diagram = toMermaid(machine);
+      expect(diagram).toContain("stateDiagram-v2");
+      expect(diagram).toContain('state "DRAFT" as s0');
+      expect(diagram).toContain("[*] --> s0");
+      expect(diagram).toContain("s0 --> s1: APPROVE / NOTIFY");
+      expect(diagram).toContain("s1 --> s2: DONE");
+      expect(diagram).toContain("s2 --> [*]");
+    });
+
+    it("FSM-1 AC10.2: renders named guard functions and fallback branches in declaration order", () => {
+      function canRetry(input: { readonly ctx: { readonly attempts: number } }): boolean {
+        return input.ctx.attempts < 3;
+      }
+
+      const machine = defineMachine({
+        name: "synthDiagram",
+        context: context<{ readonly attempts: number }>(),
+        events: {
+          SYNTH_FAILED: null,
+          SYNTH_OK: null,
+        },
+        initial: "SYNTHESIZING",
+        terminal: ["FAILED", "COMPLETED"],
+        transitions: {
+          SYNTHESIZING: {
+            SYNTH_FAILED: [{ to: "SYNTHESIZING", guard: canRetry }, { to: "FAILED" }],
+            SYNTH_OK: [{ to: "COMPLETED" }],
+          },
+          FAILED: {},
+          COMPLETED: {},
+        },
+      });
+
+      const snapshot = inspectGraph(machine);
+      expect(snapshot.edges).toHaveLength(3);
+      expect(snapshot.edges[0]?.guardName).toBe("canRetry");
+      expect(snapshot.edges[1]?.guardName).toBeNull();
+
+      const diagram = toMermaid(machine);
+      expect(diagram).toContain("s0 --> s0: SYNTH_FAILED [canRetry]");
+      expect(diagram).toContain("s0 --> s1: SYNTH_FAILED");
+      expect(diagram).toContain("s0 --> s2: SYNTH_OK");
+    });
+
+    it("FSM-1 AC10.3: declares isolated special-character states and sanitizes inline guards containing brackets and newlines to [guard]", () => {
+      const trickyGuard = ({ ctx }: { readonly ctx: { readonly raw: string } }) =>
+        ctx.raw !== "]\nbreak";
+      Object.defineProperty(trickyGuard, "name", { value: "bad]\nname" });
+
+      const machine = defineMachine({
+        name: "legacySpecial",
+        context: context<{ readonly raw: string }>(),
+        events: {
+          FINISH: null,
+        },
+        initial: "ACTIVE",
+        terminal: ["DONE"],
+        transitions: {
+          ACTIVE: {
+            FINISH: [{ to: "DONE", guard: trickyGuard }],
+          },
+          DONE: {},
+          "state: legacy-v1": {},
+        },
+      });
+
+      const snapshot = inspectGraph(machine);
+      expect(snapshot.edges).toHaveLength(1);
+      expect(snapshot.edges[0]?.guardName).toBe("guard");
+
+      const diagram = toMermaid(machine);
+      expect(diagram).toContain('state "state: legacy-v1" as s2');
+      expect(diagram).toContain("s0 --> s1: FINISH [guard]");
+    });
+  });
+
+  describe("AC11: Static graph verifier catches unreachable states, traps, shadowed branches, and dead events", () => {
+    it("FSM-1 AC11.1: passes with 0 violations when all states are reachable and can reach terminal states", () => {
+      const machine = defineMachine({
+        name: "cleanFlow",
+        events: { START: null, COMPLETE: null, CANCEL: null },
+        initial: "DRAFT",
+        terminal: ["COMPLETED", "CANCELLED"],
+        transitions: {
+          DRAFT: { START: [{ to: "RUNNING" }] },
+          RUNNING: { COMPLETE: [{ to: "COMPLETED" }] },
+          COMPLETED: {},
+          CANCELLED: {},
+        },
+        shared: [
+          {
+            from: ["DRAFT", "RUNNING"],
+            on: { CANCEL: [{ to: "CANCELLED" }] },
+          },
+        ],
+      });
+
+      const report = verifyMachine(machine);
+      expect(report.violations).toEqual([]);
+      expect(report.reachableStates).toEqual(["DRAFT", "RUNNING", "COMPLETED", "CANCELLED"]);
+    });
+
+    it("FSM-1 AC11.2: compiles unreachable legacy states cleanly via NoInfer and passes when listed in allowUnreachable", () => {
+      const machine = defineMachine({
+        name: "legacyMigration",
+        events: { COMPLETE: null },
+        initial: "DRAFT",
+        terminal: ["COMPLETED"],
+        transitions: {
+          DRAFT: { COMPLETE: [{ to: "COMPLETED" }] },
+          LEGACY_ACTIVE: {},
+          COMPLETED: {},
+        },
+      });
+
+      const report = verifyMachine(machine, { allowUnreachable: ["LEGACY_ACTIVE"] });
+      expect(report.violations).toEqual([]);
+      expect(report.allowedUnreachableStates).toEqual(["LEGACY_ACTIVE"]);
+    });
+
+    it("FSM-1 AC11.3: throws MachineVerificationError naming unreachable state ORPHAN under default options", () => {
+      const machine = defineMachine({
+        name: "orphanCheck",
+        events: { COMPLETE: null },
+        initial: "DRAFT",
+        terminal: ["COMPLETED"],
+        transitions: {
+          DRAFT: { COMPLETE: [{ to: "COMPLETED" }] },
+          ORPHAN: { COMPLETE: [{ to: "COMPLETED" }] },
+          COMPLETED: {},
+        },
+      });
+
+      expect(() => verifyMachine(machine)).toThrowError(MachineVerificationError);
+      expect(() => verifyMachine(machine)).toThrowError(/ORPHAN/);
+    });
+
+    it("FSM-1 AC11.4: throws MachineVerificationError naming non-terminal 0-exit trap state PUSHING", () => {
+      const machine = defineMachine({
+        name: "deadEndTrap",
+        events: { PUSH: null, DONE: null },
+        initial: "DRAFT",
+        terminal: ["COMPLETED"],
+        transitions: {
+          DRAFT: {
+            PUSH: [{ to: "PUSHING" }],
+            DONE: [{ to: "COMPLETED" }],
+          },
+          PUSHING: {},
+          COMPLETED: {},
+        },
+      });
+
+      expect(() => verifyMachine(machine)).toThrowError(MachineVerificationError);
+      expect(() => verifyMachine(machine)).toThrowError(/PUSHING/);
+    });
+
+    it("FSM-1 AC11.5: throws MachineVerificationError naming self-loop-only trap state RUNNING with no path to terminal", () => {
+      const machine = defineMachine({
+        name: "selfLoopTrap",
+        events: { START: null, POLLED: null, ABORT: null },
+        initial: "DRAFT",
+        terminal: ["COMPLETED"],
+        transitions: {
+          DRAFT: {
+            START: [{ to: "RUNNING" }],
+            ABORT: [{ to: "COMPLETED" }],
+          },
+          RUNNING: {
+            POLLED: [{ to: "RUNNING" }],
+          },
+          COMPLETED: {},
+        },
+      });
+
+      expect(() => verifyMachine(machine)).toThrowError(MachineVerificationError);
+      expect(() => verifyMachine(machine)).toThrowError(/RUNNING/);
+    });
+
+    it("FSM-1 AC11.6: throws MachineVerificationError naming both states in a closed non-terminal 2-state cycle A <-> B", () => {
+      const machine = defineMachine({
+        name: "twoStateCycleTrap",
+        events: { ENTER_CYCLE: null, PING: null, PONG: null, FINISH: null },
+        initial: "START",
+        terminal: ["COMPLETED"],
+        transitions: {
+          START: {
+            ENTER_CYCLE: [{ to: "A" }],
+            FINISH: [{ to: "COMPLETED" }],
+          },
+          A: { PING: [{ to: "B" }] },
+          B: { PONG: [{ to: "A" }] },
+          COMPLETED: {},
+        },
+      });
+
+      try {
+        verifyMachine(machine);
+        expect.unreachable("expected MachineVerificationError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(MachineVerificationError);
+        const trapStates = (err as MachineVerificationError).violations
+          .filter((v) => v.kind === "TRAP_STATE")
+          .map((v) => v.state);
+        expect(trapStates).toEqual(["A", "B"]);
+      }
+    });
+
+    it("FSM-1 AC11.7: passes cyclic UI machine with terminal [] when every state has an outgoing edge to a distinct state", () => {
+      const machine = defineMachine({
+        name: "cyclicToggle",
+        events: { OPEN: null, CLOSE: null },
+        initial: "CLOSED",
+        terminal: [],
+        transitions: {
+          CLOSED: { OPEN: [{ to: "OPENED" }] },
+          OPENED: { CLOSE: [{ to: "CLOSED" }] },
+        },
+      });
+
+      const report = verifyMachine(machine);
+      expect(report.violations).toEqual([]);
+    });
+
+    it("FSM-1 AC11.8: throws MachineVerificationError naming shadowed branch index 1 after unguarded branch 0", () => {
+      function canRetry(input: { readonly ctx: { readonly retries: number } }): boolean {
+        return input.ctx.retries < 2;
+      }
+
+      const machine = defineMachine({
+        name: "shadowedBranch",
+        context: context<{ readonly retries: number }>(),
+        events: { FAIL: null },
+        initial: "RETRY",
+        terminal: ["FAILED"],
+        transitions: {
+          RETRY: {
+            FAIL: [{ to: "FAILED" }, { to: "RETRY", guard: canRetry }],
+          },
+          FAILED: {},
+        },
+      });
+
+      try {
+        verifyMachine(machine);
+        expect.unreachable("expected MachineVerificationError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(MachineVerificationError);
+        const shadowed = (err as MachineVerificationError).violations.find(
+          (v) => v.kind === "SHADOWED_BRANCH",
+        );
+        expect(shadowed?.branchIndex).toBe(1);
+      }
+    });
+
+    it("FSM-1 AC11.9: throws MachineVerificationError naming UNUSED_EVENT when declared event has 0 edges", () => {
+      const machine = defineMachine({
+        name: "unusedEvent",
+        events: { GO: null, UNUSED_EVENT: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: {
+          A: { GO: [{ to: "B" }] },
+          B: {},
+        },
+      });
+
+      expect(() => verifyMachine(machine)).toThrowError(MachineVerificationError);
+      expect(() => verifyMachine(machine)).toThrowError(/UNUSED_EVENT/);
+    });
+  });
+
+  describe("AC12: Source-code correlation scanner blocks fail-open evasions and context-dump leaks", () => {
+    it("FSM-1 AC12.1: passes with 0 offences when */* strings, regex character classes, and JSX apostrophes surround a compliant machine", async () => {
+      const dir = makeFixtureDir({
+        "widget.tsx": `
+          import { context, defineMachine } from "brainfsm";
+          const mimeA = "*/*";
+          const re = /[{'"]}/g;
+          export const Banner = () => <p>Don't break the lexer</p>;
+          export const correlateWidget = (ctx: { id: string }) => ({ widgetId: ctx.id });
+          export const widgetMachine = defineMachine({
+            name: "widget",
+            context: context<{ id: string }>(),
+            events: { GO: null },
+            initial: "IDLE",
+            transitions: { IDLE: { GO: [{ to: "DONE" }] }, DONE: {} },
+            correlate: correlateWidget,
+          });
+          const mimeB = "*/*";
+          void mimeA; void re; void mimeB;
+        `,
+      });
+
+      const summary = await assertCorrelatedMachines({ rootDir: dir });
+      expect(summary).toEqual({ checkedFiles: 1, checkedMachines: 1 });
+    });
+
+    it("FSM-1 AC12.2: passes destructured parameter projection export const corr = ({ id }: Ctx) => ({ rowId: id })", async () => {
+      const dir = makeFixtureDir({
+        "destructured.ts": `
+          import { defineMachine } from "brainfsm";
+          interface Ctx { readonly id: string }
+          export const corr = ({ id }: Ctx) => ({ rowId: id });
+          export const m = defineMachine({
+            name: "destructured",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            correlate: corr,
+          });
+        `,
+      });
+
+      const summary = await assertCorrelatedMachines({ rootDir: dir });
+      expect(summary).toEqual({ checkedFiles: 1, checkedMachines: 1 });
+    });
+
+    it("FSM-1 AC12.3: throws MachineCorrelationError when defineMachine passes no correlate property", async () => {
+      const dir = makeFixtureDir({
+        "missing.ts": `
+          import { defineMachine } from "brainfsm";
+          export const m = defineMachine({
+            name: "uncorrelated",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+          });
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        MachineCorrelationError,
+      );
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /passes no correlate/,
+      );
+    });
+
+    it("FSM-1 AC12.4: throws MachineCorrelationError when aliased defineMachine as dm omits correlate", async () => {
+      const dir = makeFixtureDir({
+        "aliased.ts": `
+          import { defineMachine as dm } from "brainfsm";
+          export const m = dm({
+            name: "aliasedMachine",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+          });
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        MachineCorrelationError,
+      );
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /passes no correlate/,
+      );
+    });
+
+    it("FSM-1 AC12.5: throws MachineCorrelationError when defineMachine config uses an object spread", async () => {
+      const dir = makeFixtureDir({
+        "spread-config.ts": `
+          import { defineMachine } from "brainfsm";
+          export const corr = (ctx: { id: string }) => ({ rowId: ctx.id });
+          const overrides = {};
+          export const m = defineMachine({
+            name: "m",
+            correlate: corr,
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            ...overrides,
+          });
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /config spread refused/,
+      );
+    });
+
+    it("FSM-1 AC12.6: throws MachineCorrelationError when correlate: corr appears only inside a comment or template literal", async () => {
+      const dir = makeFixtureDir({
+        "commented.ts": `
+          import { defineMachine } from "brainfsm";
+          export const corr = (ctx: { id: string }) => ({ rowId: ctx.id });
+          const fake = \`correlate: corr\`;
+          export const m = defineMachine({
+            name: "commentedOut",
+            // correlate: corr
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+          });
+          void fake;
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /passes no correlate/,
+      );
+    });
+
+    it("FSM-1 AC12.7: throws MachineCorrelationError on inline correlate arrow or re-exported projection", async () => {
+      const inlineDir = makeFixtureDir({
+        "inline.ts": `
+          import { defineMachine } from "brainfsm";
+          export const m = defineMachine({
+            name: "inlineMachine",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            correlate: (ctx: { id: string }) => ({ rowId: ctx.id }),
+          });
+        `,
+      });
+      await expect(assertCorrelatedMachines({ rootDir: inlineDir })).rejects.toThrowError(
+        /in-file exported projection/,
+      );
+
+      const reexportDir = makeFixtureDir({
+        "reexport.ts": `
+          import { defineMachine } from "brainfsm";
+          import { corr } from "./shared-corr.js";
+          export { corr };
+          export const m = defineMachine({
+            name: "reexportedMachine",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            correlate: corr,
+          });
+        `,
+      });
+      await expect(assertCorrelatedMachines({ rootDir: reexportDir })).rejects.toThrowError(
+        /in-file exported projection/,
+      );
+    });
+
+    it("FSM-1 AC12.8: throws MachineCorrelationError on non-member value expressions such as JSON.stringify(c)", async () => {
+      const dir = makeFixtureDir({
+        "dump.ts": `
+          import { defineMachine } from "brainfsm";
+          interface Ctx { id: string }
+          export const corr = (c: Ctx) => ({ rowId: c.id, dump: JSON.stringify(c) });
+          export const m = defineMachine({
+            name: "leakyDump",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            correlate: corr,
+          });
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /non-member value expression/,
+      );
+    });
+
+    it("FSM-1 AC12.9: throws MachineCorrelationError when projection defines a getter or method", async () => {
+      const dir = makeFixtureDir({
+        "getter.ts": `
+          import { defineMachine } from "brainfsm";
+          interface Ctx { id: string }
+          export const corr = (c: Ctx) => ({ get rowId() { return c.id; } });
+          export const m = defineMachine({
+            name: "getterMachine",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            correlate: corr,
+          });
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /getter\/method refused/,
+      );
+    });
+
+    it("FSM-1 AC12.10: throws MachineCorrelationError on empty projection ({}), spread ({ ...c }), or computed key ({ [k]: c.id })", async () => {
+      for (const [body, pattern] of [
+        ["export const corr = () => ({});", /empty/],
+        ["export const corr = (c: Ctx) => ({ ...c });", /spread/],
+        ["export const corr = (c: Ctx) => ({ [k]: c.id });", /computed/],
+      ] as const) {
+        const dir = makeFixtureDir({
+          "shape.ts": `
+            import { defineMachine } from "brainfsm";
+            interface Ctx { id: string }
+            const k = "rowId";
+            ${body}
+            export const m = defineMachine({
+              name: "badShape",
+              events: { GO: null },
+              initial: "A",
+              transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+              correlate: corr,
+            });
+            void k;
+          `,
+        });
+
+        await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(pattern);
+      }
+    });
+
+    it("FSM-1 AC12.11: throws MachineCorrelationError when projection includes protected key organizationId", async () => {
+      const dir = makeFixtureDir({
+        "protected-key.ts": `
+          import { defineMachine } from "brainfsm";
+          interface Ctx { id: string; orgId: string }
+          export const corr = (c: Ctx) => ({ rowId: c.id, organizationId: c.orgId });
+          export const m = defineMachine({
+            name: "forgedTenant",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+            correlate: corr,
+          });
+        `,
+      });
+
+      await expect(assertCorrelatedMachines({ rootDir: dir })).rejects.toThrowError(
+        /protected key "organizationId"/,
+      );
+    });
+
+    it("FSM-1 AC12.12: excludes *.test.ts and __tests__/ files by default", async () => {
+      const dir = makeFixtureDir({
+        "foo.test.ts": `
+          import { defineMachine } from "brainfsm";
+          export const m1 = defineMachine({
+            name: "testOnly1",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+          });
+        `,
+        "__tests__/foo.ts": `
+          import { defineMachine } from "brainfsm";
+          export const m2 = defineMachine({
+            name: "testOnly2",
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+          });
+        `,
+      });
+
+      const summary = await assertCorrelatedMachines({ rootDir: dir });
+      expect(summary).toEqual({ checkedFiles: 0, checkedMachines: 0 });
+    });
+  });
+});

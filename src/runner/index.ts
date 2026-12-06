@@ -302,6 +302,16 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
     while (true) {
       if (isOwned && !isOwned(snapshot)) {
+        if (logger) {
+          const corr = safeCorrelate(internal.correlate, snapshot.ctx);
+          logger.warn(`[${machine.name}] Ownership lost on "${event}"`, {
+            ...corr,
+            machineName: machine.name,
+            from: snapshot.state,
+            event,
+            attempts: attempt,
+          });
+        }
         return freeze({
           ok: false as const,
           reason: "OWNERSHIP_LOST" as const,
@@ -321,7 +331,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         if (logger) {
           const corr = safeCorrelate(internal.correlate, snapshot.ctx);
           if (evalRes.reason === "NO_TRANSITION") {
-            logger.warn(`[${machine.name}] NoTransition from "${snapshot.state}" on "${event}"`, {
+            const logFn = attempt > 1 ? logger.info.bind(logger) : logger.warn.bind(logger);
+            logFn(`[${machine.name}] NoTransition from "${snapshot.state}" on "${event}"`, {
               ...corr,
               machineName: machine.name,
               from: snapshot.state,
@@ -385,15 +396,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         const emitCommittedLog = (): void => {
           if (!logger) return;
           const corr = safeCorrelate(internal.correlate, committedCtx);
-          logger.info(`[${machine.name}] Transition committed`, {
-            ...corr,
-            machineName: machine.name,
-            from: committedFrom,
-            to: committedTo,
-            event,
-            effects: committedEffects,
-            attempts: committedAttempts,
-          });
+          logger.info(
+            `[${machine.name}] Transition committed: ${committedFrom} ->(${event})-> ${committedTo}`,
+            {
+              ...corr,
+              machineName: machine.name,
+              from: committedFrom,
+              to: committedTo,
+              event,
+              effects: committedEffects,
+              attempts: committedAttempts,
+            },
+          );
         };
 
         const runHandlers = async (): Promise<EffectFailure<Effect>[]> => {
@@ -488,6 +502,16 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
       if (casRes.current !== undefined) {
         if (isOwned && !isOwned(casRes.current)) {
+          if (logger) {
+            const corr = safeCorrelate(internal.correlate, casRes.current.ctx);
+            logger.warn(`[${machine.name}] Ownership lost on "${event}"`, {
+              ...corr,
+              machineName: machine.name,
+              from: casRes.current.state,
+              event,
+              attempts: attempt,
+            });
+          }
           return freeze({
             ok: false as const,
             reason: "OWNERSHIP_LOST" as const,
@@ -544,6 +568,16 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           });
         }
         if (!isOwned(reloaded)) {
+          if (logger) {
+            const corr = safeCorrelate(internal.correlate, reloaded.ctx);
+            logger.warn(`[${machine.name}] Ownership lost on "${event}"`, {
+              ...corr,
+              machineName: machine.name,
+              from: reloaded.state,
+              event,
+              attempts: attempt,
+            });
+          }
           return freeze({
             ok: false as const,
             reason: "OWNERSHIP_LOST" as const,
