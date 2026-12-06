@@ -78,6 +78,22 @@ export interface BrainFsmAdapter<
   }): Promise<CasWriteResult<State, Ctx, Token, Row>>;
 }
 
+export type AdapterFor<
+  M extends AnyMachine,
+  Key,
+  Token = undefined,
+  Row = MachineCtx<M>,
+> = BrainFsmAdapter<
+  MachineState<M>,
+  MachineEvent<M>,
+  MachineCtx<M>,
+  MachineEffect<M>,
+  Key,
+  Token,
+  Row,
+  MachineEventsMap<M>
+>;
+
 export interface EffectFailure<Effect extends string> {
   readonly effect: Effect;
   readonly error: unknown;

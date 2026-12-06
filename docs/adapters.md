@@ -1,0 +1,113 @@
+# Persistence Adapters Guide
+
+`brainfsm` keeps SQL schemas, ORM clients, and transaction boundaries in your application. `brainfsm/runner` coordinates optimistic Compare-And-Set (CAS) retries, ownership fences, post-commit effects, and correlated telemetry over a two-method `BrainFsmAdapter` contract.
+
+See [README.md](../README.md#persistence-adapters) for full copy-paste recipes across Prisma, Supabase RPC, Drizzle ORM, `node-postgres` (`pg`), `node:sqlite`, and durable workflow steps (`Inngest` / `Temporal`).
+
+## The Two-Method Adapter Contract
+
+```ts
+export interface LoadedSnapshot<State extends string, Ctx, Token, Row> {
+  readonly state: State;
+  readonly ctx: Ctx;
+  readonly token?: Token;
+  readonly row: Row;
+}
+
+export type CasWriteResult<State extends string, Ctx, Token, Row> =
+  | { readonly applied: true; readonly row: Row }
+  | {
+      readonly applied: false;
+      readonly current?: LoadedSnapshot<State, Ctx, Token, Row> | null;
+    };
+```
+
+Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `AdapterFor<typeof myMachine, Key, Token, Row>`):
+
+1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
+2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`).
+   - If `1` row updated, return `{ applied: true, row: updatedRow }`.
+   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
+
+Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound.
+
+## Pattern 1: Status-Only CAS vs Versioned CAS
+
+Status-only CAS (`WHERE id = $1 AND status = $2`) works for acyclic machines without self-transitions. As soon as a machine has a cycle (`ACTIVE -> PAUSED -> ACTIVE`) or a self-edge (`STREAMING -> STREAMING` on `POLLED`, `SYNTHESIZING -> SYNTHESIZING` on retry), status-only CAS suffers from ABA overwrites:
+
+- Worker A reads `status = 'STREAMING'`, `version = 4`.
+- Worker B transitions `STREAMING -> PAUSED -> STREAMING`, advancing `version` to `6`.
+- A status-only `WHERE status = 'STREAMING'` write from Worker A still matches and clobbers Worker B's columns.
+
+Include a monotonic integer `version` column (`SET status = $3, version = version + 1 WHERE tenant_id = $1 AND id = $2 AND status = $4 AND version = $5`) on every mutable entity table, and map `token: row.version` in `LoadedSnapshot`.
+
+## Pattern 2: Lease and Turn-Fence Checks (`isOwned`)
+
+Background workers, streaming LLM turns, and queue consumers often hold a generation counter or lease token (`turnFence`, `leaseToken`). Checking the fence only inside `compareAndSet` leaves two failure windows:
+
+1. **Stale load before write.** Turn `7` calls `load(key)` after Turn `8` has already taken over and moved the row to `ARCHIVED`. Without a pre-transition fence check, Turn `7` evaluates `machine.transition("ARCHIVED", "TURN_COMPLETED")`, logs a bogus `NoTransition` warning, and returns `NO_TRANSITION` instead of `OWNERSHIP_LOST`.
+2. **Mid-flight rotation on `maxAttempts: 1`.** Turn `7` loads at `turnFence: 7`, Turn `8` rotates the row to `turnFence: 8` before `compareAndSet`, and `compareAndSet` returns `{ applied: false }`. Without a post-conflict reload check, a single-attempt call misreports `CONFLICT` instead of `OWNERSHIP_LOST`.
+
+Pass `isOwned` in `DispatchOptions`:
+
+```ts
+const result = await sessionRunner.dispatch(
+  { tenantId: "kernos", id: sessionId },
+  "TURN_COMPLETED",
+  {
+    isOwned: (snap) => snap.ctx.turnFence === myTurnFence,
+  },
+);
+
+if (!result.ok && result.reason === "OWNERSHIP_LOST") {
+  return; // Stop worker cleanly without retrying or emitting alerts.
+}
+```
+
+`runner` evaluates `isOwned(snapshot)` before `machine.transition` on every attempt and after a failed CAS write (even at `attempt === maxAttempts`), returning `{ ok: false, reason: "OWNERSHIP_LOST" }` (`OwnershipLostError` on `dispatchOrThrow`) with `0` further writes and `0` effects.
+
+## Pattern 3: Mirror Columns and Outbox Rows via `input.effects`
+
+`compareAndSet` receives `input.effects` (`readonly Effect[]`), the exact frozen list of declarative effect tags selected by the winning transition branch. You can use `input.effects` inside the same SQL statement or database transaction to:
+
+- Set mirror timestamps (`completed_at = CASE WHEN $6 THEN NOW() ELSE completed_at END` when `input.effects.includes("PUBLISH_REPORT")`).
+- Insert transactional outbox rows (`INSERT INTO outbox_events ...`) inside the same ACID commit as the `UPDATE` statement, while keeping fast in-process notifications (`revalidateTag`, WebSocket broadcast) in `createRunner` `effects` handlers.
+
+## Pattern 4: Multi-Machine Transactions with `deferEffects`
+
+When one business operation transitions two related rows inside one SQL transaction (for example, `publishAttempt` `DEPLOY_TRIGGERED -> READY` and `workspace` `PUBLISHING -> BUILDING`), neither machine's `"Transition committed"` log nor post-commit effects may fire until the outer transaction commits.
+
+Collect deferred callbacks into an array and run them only after `COMMIT` succeeds:
+
+```ts
+const afterCommit: Array<() => Promise<void>> = [];
+
+await db.transaction(async (tx) => {
+  await attemptRunner.dispatchOrThrow(
+    { tx, tenantId, id: attemptId },
+    "PROBE_OK",
+    { deferEffects: (run) => afterCommit.push(run) },
+  );
+  await workspaceRunner.dispatchOrThrow(
+    { tx, tenantId, id: workspaceId },
+    "ATTEMPT_READY",
+    { deferEffects: (run) => afterCommit.push(run) },
+  );
+});
+
+for (const runDeferred of afterCommit) {
+  await runDeferred();
+}
+```
+
+If `workspaceRunner.dispatchOrThrow` fails and rolls back `db.transaction`, `afterCommit` is discarded: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run.
+
+## Pattern 5: Unknown-Commit Network Timeouts
+
+If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.
+
+Handle transport timeouts explicitly:
+
+1. Let the `ETIMEDOUT` error surface to your caller or job queue retry policy.
+2. Make external effects idempotent by keying outbound webhooks, emails, or workflow triggers on `(entityId, toState, version)` (`Idempotency-Key: run_123:DISPATCHING:5`).
+3. On retry, reload the row (`load(key)`) or include an `applied_op_id` column on the entity row so a retried worker sees whether its write already landed before re-dispatching.

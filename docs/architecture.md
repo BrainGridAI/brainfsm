@@ -1,0 +1,65 @@
+# Architecture
+
+`brainfsm` separates pure state-machine evaluation from database persistence across four tree-shakeable entrypoints:
+
+| Subpath | Environment | Purpose |
+| --- | --- | --- |
+| `brainfsm` | Browser, Edge, Node (`"types": []`) | `defineMachine`, `context`, `payload`, `BrainFsmError` hierarchy |
+| `brainfsm/runner` | Browser, Edge, Node (`"types": []`) | `createRunner` Compare-And-Set engine, `isOwned` fences, `deferEffects` |
+| `brainfsm/mermaid` | Browser, Edge, Node (`"types": []`) | `inspectGraph` and `toMermaid` `stateDiagram-v2` renderer |
+| `brainfsm/testing` | Node CI & unit suites | `analyzeMachine`, `verifyMachine`, `scanCorrelatedMachines`, `assertCorrelatedMachines` |
+
+See [README.md](../README.md) for quickstart usage, [docs/adapters.md](./adapters.md) for database adapter contracts, and [docs/comparison.md](./comparison.md) for benchmarks and side-by-side comparisons.
+
+## Flat S * E Dispatch Table
+
+At `defineMachine` boot time, `brainfsm` compiles the state graph once into flat integer-indexed structures:
+
+1. States in `Object.keys(config.transitions)` map to contiguous indices `0 .. S - 1` via a frozen null-prototype dictionary (`Object.create(null)`).
+2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a frozen null-prototype dictionary (`Object.create(null)`).
+3. Two flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits and `cells` for guarded branch lists) store compiled branches for cell `(sIdx * E + eIdx)`, merging state-local `transitions[state][event]` rules ahead of expanded `shared` rules.
+4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, effects }` at boot.
+5. Every `(sIdx * E + eIdx)` cell pre-allocates frozen `NO_TRANSITION` and `GUARD_BLOCKED` `TransitionFailure` singletons, plus a frozen `validEvents` tuple per state `0 .. S - 1`.
+
+At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call performs:
+
+1. `stateLookup[state]` (`O(1)` null-prototype dictionary read).
+2. `eventLookup[event]` (`O(1)` null-prototype dictionary read).
+3. `unconditionalCells[sIdx * E + eIdx]` (`O(1)` dense array read).
+4. Return `direct` (pre-frozen singleton, `0` heap allocations on the hot path).
+
+When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard(ctx, payload)` in declaration order and picks the first branch returning `true`. If a guard throws an exception, evaluation stops at once without running later fallback guards and returns `{ ok: false, reason: "GUARD_BLOCKED", from, event }`, carrying the raw error on an internal symbol for `assert` and `runner` diagnostics.
+
+## Strict TypeScript Inference and NoInfer
+
+`defineMachine` uses four explicit design choices to catch graph mistakes at compile time without forcing manual generic annotations:
+
+1. **`context<T>()` and `payload<P>()` phantom carriers.** Callers declare `context: context<RunRow>()` and `events: { CLAIMED: payload<{ workerId: string }>(), CANCEL: null }` without passing runtime dummy values.
+2. **Single-source `State` inference.** `State` infers strictly from `keyof transitions`. Wrapping `initial`, `to`, and `shared[i].from` in TypeScript 5.4+ `NoInfer<State>` prevents a typo such as `to: "COMPELTED"` from widening the `State` union instead of failing type-check.
+3. **Deprecated database state support.** Because `State` comes from `keyof transitions`, a legacy status column value (`LEGACY_ACTIVE: {}`) with `0` incoming transitions compiles cleanly without casts and passes `verifyMachine(machine, { allowUnreachable: ["LEGACY_ACTIVE"] })`.
+4. **Payload optionality.** `TransitionPayloadArgs<EventsMap, Ev>` resolves to `[]` when `EventsMap[Ev]` is `null` or `undefined` and `[payload: P]` otherwise, while `isTerminal(state)` narrows `state` to `Terminal`.
+
+## Cross-Module Symbol Boundary
+
+`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across module realms can fail when duplicated.
+
+`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate` and `edges`) and raw `guardError` values onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS realms inside the same V8 isolate.
+
+## Commit-Only Telemetry
+
+Pure `machine.transition` and `machine.assert` calls emit zero log lines because an in-memory transition check has not persisted anything. Logging `"Transitioned QUEUED -> DISPATCHING"` before a database Compare-And-Set write creates phantom transition records whenever two workers race and one loses the CAS check.
+
+Only `brainfsm/runner` emits transition telemetry:
+
+- **`info` (`[<name>] Transition committed: <from> -> <to> (<event>)`)**: emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
+- **`warn` (`[<name>] NoTransition`, `GuardBlocked`, `CASExhausted`)**: emitted once when `dispatch` finishes in a non-applied state (`NO_TRANSITION` and `GUARD_BLOCKED` skip logging when `isOwned` already failed, because pre-transition `isOwned` short-circuits first).
+- **`error` (`[<name>] Guard threw`, `Effect failed`)**: emitted when a synchronous guard throws or a post-commit effect handler rejects.
+
+## Descriptor-Safe Correlation Isolation
+
+Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed correlation rules:
+
+1. **No getter execution.** `safeCorrelate` iterates `Object.keys(raw)` up to `K4` (`32` kept properties) and inspects `Object.getOwnPropertyDescriptor(raw, key)`. Accessor descriptors (`get` / `set`) are skipped without invoking the getter.
+2. **Protected key stripping (`K3`).** Any key in the `21` reserved tenancy, envelope, and engine keys (`requestId`, `route`, `method`, `action`, `userId`, `organizationId`, `clientAgent`, `timestamp`, `level`, `message`, `component`, `service`, `env`, `_time`, `from`, `event`, `to`, `machineName`, `effects`, `guardError`, `attempts`) is dropped so row data cannot forge request or tenant fields in structured logs.
+3. **Flat JSON primitives only.** Only `string`, finite `number` (`Number.isFinite`), `boolean`, and `null` values are copied onto a `Object.create(null)` dictionary. Objects, arrays, functions, symbols, `undefined`, `BigInt`, `NaN`, and `Infinity` are dropped without calling `JSON.stringify`.
+4. **Static source enforcement.** In CI, `assertCorrelatedMachines({ rootDir })` lexes `.ts`, `.tsx`, `.mts`, and `.cts` files, tracks aliased `defineMachine` imports, fails closed on unterminated strings or token-count mismatches, and verifies that every machine passes an exported named projection returning static member-access keys free of `K3` collisions.

@@ -4,6 +4,10 @@ export default defineConfig({
   test: {
     passWithNoTests: true,
     execArgv: ["--expose-gc"],
+    benchmark: {
+      include: ["tests/bench/**/*.bench.ts"],
+      exclude: ["**/node_modules/**", "**/dist/**"],
+    },
     projects: [
       {
         extends: true,

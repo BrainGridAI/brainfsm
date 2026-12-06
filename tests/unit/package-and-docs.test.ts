@@ -1,0 +1,540 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const requireFromTest = createRequire(import.meta.url);
+
+function walkFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full));
+    } else if (entry.isFile()) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+function collectEsmClosure(entryPath: string, seen = new Set<string>()): string[] {
+  const abs = resolve(entryPath);
+  if (seen.has(abs)) return [];
+  seen.add(abs);
+  const src = readFileSync(abs, "utf8");
+  const files = [abs];
+  const importRegex = /(?:from|import)\s*['"](\.[^'"]+)['"]/g;
+  for (let m = importRegex.exec(src); m !== null; m = importRegex.exec(src)) {
+    const dep = resolve(dirname(abs), m[1] ?? "");
+    files.push(...collectEsmClosure(dep, seen));
+  }
+  return files;
+}
+
+function githubHeadingSlug(rawHeading: string): string {
+  return rawHeading
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`/g, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, "")
+    .replace(/\s+/g, "-");
+}
+
+function extractHeadingSlugs(markdown: string): Set<string> {
+  const slugs = new Set<string>();
+  const counts = new Map<string, number>();
+  let inFence = false;
+  for (const line of markdown.split("\n")) {
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^(#{1,6})\s+(.+)$/.exec(line);
+    if (!match) continue;
+    const base = githubHeadingSlug(match[2] ?? "");
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    slugs.add(seen === 0 ? base : `${base}-${seen}`);
+  }
+  return slugs;
+}
+
+function stripFencedAndInlineCode(markdown: string): string {
+  const lines: string[] = [];
+  let inFence = false;
+  for (const line of markdown.split("\n")) {
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence) {
+      lines.push(line.replace(/`[^`]*`/g, " "));
+    }
+  }
+  return lines.join("\n");
+}
+
+describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
+  it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", async () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      exports: Record<string, unknown>;
+    };
+    expect(Object.keys(pkg.dependencies ?? {})).toHaveLength(0);
+    expect(Object.keys(pkg.exports)).toEqual(
+      expect.arrayContaining([".", "./runner", "./testing", "./mermaid"]),
+    );
+
+    // 1. Compile isomorphic source files programmatically with types: [] (zero @types/node).
+    const isomorphicFiles = [
+      join(ROOT, "src", "index.ts"),
+      ...walkFiles(join(ROOT, "src", "core")).filter((f) => f.endsWith(".ts")),
+      ...walkFiles(join(ROOT, "src", "runner")).filter((f) => f.endsWith(".ts")),
+      ...walkFiles(join(ROOT, "src", "mermaid")).filter((f) => f.endsWith(".ts")),
+    ];
+
+    const program = ts.createProgram(isomorphicFiles, {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      lib: ["lib.es2022.d.ts"],
+      types: [],
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      exactOptionalPropertyTypes: true,
+      noEmit: true,
+    });
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+    expect(diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual(
+      [],
+    );
+
+    // 2. Scan src/core, src/runner, and src/mermaid for Node imports and globals.
+    const forbiddenNodePattern =
+      /\b(?:node:[a-z0-9_/]+|process|Buffer|__dirname|__filename)\b|from\s+['"](?:fs|path|url|zlib|worker_threads|sqlite)['"]/;
+    for (const file of isomorphicFiles) {
+      const text = readFileSync(file, "utf8");
+      expect(forbiddenNodePattern.test(text), `Forbidden Node token in ${file}`).toBe(false);
+    }
+
+    // 3. Load all 4 subpaths via ESM import() and CJS createRequire, and run ESM machine in CJS runner.
+    const esmCore = await import(pathToFileURL(join(ROOT, "dist", "index.mjs")).href);
+    const esmRunner = await import(pathToFileURL(join(ROOT, "dist", "runner", "index.mjs")).href);
+    const esmTesting = await import(pathToFileURL(join(ROOT, "dist", "testing", "index.mjs")).href);
+    const esmMermaid = await import(pathToFileURL(join(ROOT, "dist", "mermaid", "index.mjs")).href);
+
+    const cjsCore = requireFromTest(join(ROOT, "dist", "index.cjs"));
+    const cjsRunner = requireFromTest(join(ROOT, "dist", "runner", "index.cjs"));
+    const cjsTesting = requireFromTest(join(ROOT, "dist", "testing", "index.cjs"));
+    const cjsMermaid = requireFromTest(join(ROOT, "dist", "mermaid", "index.cjs"));
+
+    expect(typeof esmCore.defineMachine).toBe("function");
+    expect(typeof esmRunner.createRunner).toBe("function");
+    expect(typeof esmTesting.verifyMachine).toBe("function");
+    expect(typeof esmMermaid.toMermaid).toBe("function");
+    expect(typeof cjsCore.defineMachine).toBe("function");
+    expect(typeof cjsRunner.createRunner).toBe("function");
+    expect(typeof cjsTesting.verifyMachine).toBe("function");
+    expect(typeof cjsMermaid.toMermaid).toBe("function");
+
+    // Cross-realm interop: build machine with ESM, run inside CJS runner, CJS verifier, and CJS Mermaid!
+    const esmMachine = esmCore.defineMachine({
+      name: "crossRealm",
+      context: esmCore.context(),
+      correlate: (c: { id: string }) => ({ entityId: c.id }),
+      events: { ADVANCE: null },
+      initial: "OPEN",
+      terminal: ["DONE"],
+      transitions: {
+        OPEN: { ADVANCE: [{ to: "DONE", effects: ["PING"] }] },
+        DONE: {},
+      },
+    });
+
+    expect(cjsTesting.verifyMachine(esmMachine).violations).toHaveLength(0);
+    expect(cjsMermaid.toMermaid(esmMachine)).toContain("stateDiagram-v2");
+
+    const infoPayloads: Array<Record<string, unknown>> = [];
+    let pingCount = 0;
+    const runner = cjsRunner.createRunner(esmMachine, {
+      adapter: {
+        load: async () => ({
+          state: "OPEN" as const,
+          ctx: { id: "ent-7" },
+          token: 1,
+          row: { id: "ent-7" },
+        }),
+        compareAndSet: async () => ({
+          applied: true as const,
+          row: { id: "ent-7" },
+        }),
+      },
+      effects: {
+        PING: () => {
+          pingCount++;
+        },
+      },
+      logger: {
+        info: (_msg: string, meta?: Record<string, unknown>) => {
+          if (meta) infoPayloads.push(meta);
+        },
+        warn: () => {},
+        error: () => {},
+      },
+    });
+    const res = await runner.dispatch({ id: "ent-7" }, "ADVANCE");
+    expect(res.ok).toBe(true);
+    expect(pingCount).toBe(1);
+    expect(infoPayloads[0]?.entityId).toBe("ent-7");
+
+    // 4. Transitive .mjs closure of dist/index.mjs <= 3072 bytes (K1).
+    const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
+    expect(closureFiles.length).toBeGreaterThanOrEqual(4);
+    const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+    const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
+    expect(gzipBytes).toBeLessThanOrEqual(3072);
+  });
+
+  it("FSM-1 AC18: Head-to-head benchmark harness measures latency, heap, and tree-shaken gzipped bundles across all installed contenders", () => {
+    const stdout = execFileSync(
+      process.execPath,
+      ["--expose-gc", join(ROOT, "scripts", "bench-report.mjs"), "--json"],
+      { cwd: ROOT, encoding: "utf8", timeout: 30_000 },
+    );
+    const report = JSON.parse(stdout) as {
+      contenders: Array<{
+        id: string;
+        packageName: string;
+        version: string;
+        nsPerOp: number;
+        opsPerSec: number;
+        heapDeltaBytes: number;
+        treeShakenGzipBytes: number;
+        packageClosureGzipBytes: number;
+      }>;
+    };
+
+    expect(report.contenders).toHaveLength(9);
+    const byId = new Map(report.contenders.map((c) => [c.id, c]));
+
+    const expectedVersions: Record<string, string> = {
+      "brainfsm-transition": "0.1.0",
+      "xstate-transition": "5.33.5",
+      "xstate-actor": "5.33.5",
+      robot3: "1.4.0",
+      "zag-core": "1.49.0",
+      "xstate-store": "4.3.0",
+      "typescript-fsm": "1.6.0",
+      "ts-pattern": "5.9.2",
+      "worker-threads": process.versions.node,
+    };
+
+    for (const [id, expectedVersion] of Object.entries(expectedVersions)) {
+      const row = byId.get(id);
+      expect(row, `Missing contender ${id}`).toBeDefined();
+      if (!row) continue;
+      expect(row.version).toBe(expectedVersion);
+      expect(Number.isFinite(row.nsPerOp) && row.nsPerOp > 0).toBe(true);
+      expect(Number.isFinite(row.opsPerSec) && row.opsPerSec > 0).toBe(true);
+      expect(Number.isFinite(row.heapDeltaBytes) && row.heapDeltaBytes >= 0).toBe(true);
+      expect(Number.isFinite(row.treeShakenGzipBytes) && row.treeShakenGzipBytes >= 0).toBe(true);
+      expect(Number.isFinite(row.packageClosureGzipBytes) && row.packageClosureGzipBytes >= 0).toBe(
+        true,
+      );
+    }
+
+    const brain = byId.get("brainfsm-transition");
+    expect(brain).toBeDefined();
+    if (!brain) return;
+    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(3072);
+    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(3072);
+
+    const xstateStateless = byId.get("xstate-transition");
+    expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(10_000);
+
+    for (const rivalId of [
+      "xstate-transition",
+      "xstate-actor",
+      "robot3",
+      "zag-core",
+      "xstate-store",
+      "typescript-fsm",
+      "ts-pattern",
+      "worker-threads",
+    ]) {
+      const rival = byId.get(rivalId);
+      expect(rival).toBeDefined();
+      if (!rival) continue;
+      expect(
+        brain.opsPerSec,
+        `Expected brainfsm (${brain.opsPerSec} ops/s) > ${rivalId} (${rival.opsPerSec} ops/s)`,
+      ).toBeGreaterThan(rival.opsPerSec);
+    }
+  });
+
+  it("FSM-1 AC19.1: 5 persistence adapters (Prisma, Supabase RPC, Drizzle ORM, node-postgres pg, node:sqlite) and durable workflow step snippet compile under tsc --strict", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const snippetRegex = /```ts snippet="([^"]+)"\n([\s\S]*?)```/g;
+    const snippets = new Map<string, string>();
+    for (let m = snippetRegex.exec(readme); m !== null; m = snippetRegex.exec(readme)) {
+      if (m[1] && m[2]) {
+        snippets.set(m[1], m[2]);
+      }
+    }
+
+    const expectedSnippets = [
+      "adapter-prisma",
+      "adapter-supabase",
+      "adapter-drizzle",
+      "adapter-pg",
+      "adapter-sqlite",
+      "adapter-workflow",
+    ];
+    expect([...snippets.keys()]).toEqual(expectedSnippets);
+
+    // Verify CAS + fence enforcement in snippets
+    expect(snippets.get("adapter-prisma")).toContain("isOwned:");
+    expect(snippets.get("adapter-prisma")).toContain("deferEffects:");
+    expect(snippets.get("adapter-supabase")).toContain('rpc("cas_research_run"');
+    expect(snippets.get("adapter-drizzle")).toContain("casUpdateOrder");
+    expect(snippets.get("adapter-pg")).toContain("UPDATE jobs");
+    expect(snippets.get("adapter-pg")).toContain("isOwned:");
+    expect(snippets.get("adapter-sqlite")).toContain("UPDATE tasks SET status = ?");
+    expect(snippets.get("adapter-workflow")).toContain('step.run("cas-queued-to-running"');
+
+    // Compile all 6 snippets against the live TypeScript compiler under strict: true!
+    const virtualDir = join(ROOT, ".context", "doc-snippets-check");
+    const options: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      exactOptionalPropertyTypes: true,
+      noEmit: true,
+      baseUrl: ROOT,
+      paths: {
+        brainfsm: ["./src/index.ts"],
+        "brainfsm/runner": ["./src/runner/index.ts"],
+        "brainfsm/testing": ["./src/testing/index.ts"],
+        "brainfsm/mermaid": ["./src/mermaid/index.ts"],
+      },
+    };
+
+    const virtualFiles = new Map<string, string>();
+    for (const [id, code] of snippets.entries()) {
+      virtualFiles.set(resolve(virtualDir, `${id}.ts`), code);
+    }
+
+    const defaultHost = ts.createCompilerHost(options, true);
+    const customHost: ts.CompilerHost = {
+      ...defaultHost,
+      fileExists: (fileName) =>
+        virtualFiles.has(resolve(fileName)) || defaultHost.fileExists(fileName),
+      readFile: (fileName) => virtualFiles.get(resolve(fileName)) ?? defaultHost.readFile(fileName),
+      getSourceFile: (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
+        const virtualContent = virtualFiles.get(resolve(fileName));
+        if (virtualContent !== undefined) {
+          return ts.createSourceFile(fileName, virtualContent, languageVersion, true);
+        }
+        return defaultHost.getSourceFile(
+          fileName,
+          languageVersion,
+          onError,
+          shouldCreateNewSourceFile,
+        );
+      },
+    };
+
+    const program = ts.createProgram([...virtualFiles.keys()], options, customHost);
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+    expect(
+      diagnostics.map((d) => {
+        const file = d.file?.fileName ?? "unknown";
+        const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+        return `${file}: ${msg}`;
+      }),
+    ).toEqual([]);
+  });
+
+  it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+
+    // 5 production failure modes
+    expect(readme).toContain("### 1. Pre-CAS Phantom Logs and Duplicate Side Effects");
+    expect(readme).toContain("### 2. Un-Fenced Self-Edge and ABA Overwrites");
+    expect(readme).toContain("### 3. Multi-Machine Transaction Rollback Leaks");
+    expect(readme).toContain("### 4. Silent Trap States and Shadowed Guards");
+    expect(readme).toContain("### 5. Uncorrelated or Key-Forging Structured Logs");
+
+    // 60-second quickstart covering defineMachine, can/validEvents, createRunner + isOwned, verifyMachine + assertCorrelatedMachines, and toMermaid
+    expect(readme).toContain("## 60-Second Quickstart");
+    expect(readme).toContain("defineMachine(");
+    expect(readme).toContain("researchRunMachine.can(");
+    expect(readme).toContain("researchRunMachine.validEvents(");
+    expect(readme).toContain("createRunner(researchRunMachine");
+    expect(readme).toContain("verifyMachine(researchRunMachine)");
+    expect(readme).toContain("assertCorrelatedMachines(");
+    expect(readme).toContain("toMermaid(researchRunMachine)");
+
+    // 9-contender measured benchmark table with exact package versions and gzipped bundle sizes
+    for (const token of [
+      "0.1.0",
+      "5.33.5",
+      "1.4.0",
+      "1.49.0",
+      "4.3.0",
+      "1.6.0",
+      "5.9.2",
+      "22.23.4",
+      "2,003",
+      "2,924",
+      "12,058",
+      "11,921",
+      "node:worker_threads",
+    ]) {
+      expect(readme).toContain(token);
+    }
+  });
+
+  it("FSM-1 AC19.3: README.md includes the 14-dimension comparison matrix across all 7 alternative categories and the 6-case When Not to Use brainfsm guide", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+
+    // All 14 numbered dimensions
+    for (let dim = 1; dim <= 14; dim++) {
+      expect(readme).toContain(`**${dim}. `);
+    }
+
+    // All 7 alternative categories
+    for (const categoryToken of [
+      "xstate` v5",
+      "@xstate/fsm",
+      "robot3",
+      "@zag-js/core",
+      "@xstate/store",
+      "typescript-fsm",
+      "typestate",
+      "javascript-state-machine",
+      "ts-pattern",
+      "Temporal",
+      "Inngest",
+      "Trigger.dev",
+      "DBOS",
+    ]) {
+      expect(readme).toContain(categoryToken);
+    }
+
+    // 6-case When Not to Use brainfsm guide with named replacement tools
+    const whenNotSection =
+      readme.split("## When Not to Use brainfsm")[1]?.split("## API Summary")[0] ?? "";
+    for (let item = 1; item <= 6; item++) {
+      expect(whenNotSection).toContain(`${item}. **`);
+    }
+    expect(whenNotSection).toContain("**`xstate` v5**");
+    expect(whenNotSection).toContain("**`@zag-js/core`**");
+    expect(whenNotSection).toContain("**`Inngest`**");
+    expect(whenNotSection).toContain("**`zustand`**");
+    expect(whenNotSection).toContain("**`ts-pattern`**");
+  });
+
+  it("FSM-1 AC19.4: docs/comparison.md provides side-by-side researchRun implementations across all 7 approaches, CAS race timeline, and pnpm bench:report guide", () => {
+    const comparison = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
+
+    for (const section of [
+      "### 1. `brainfsm` (`0.1.0`)",
+      "### 2. `xstate` v5 (`5.33.5`)",
+      "### 3. `robot3` (`1.4.0`)",
+      "### 4. `@zag-js/core` (`1.49.0`)",
+      "### 5. `typescript-fsm` (`1.6.0`)",
+      "### 6. `ts-pattern` (`5.9.2`) + Hand-Rolled SQL `UPDATE`",
+      "### 7. Durable Workflow Engines (`Inngest` + `brainfsm`)",
+      "## Concurrent Webhook Race Timeline",
+      "## Compile-Time Type Safety Audit",
+      "## Glue-Code Line Count Summary",
+      "## Benchmark Methodology and Reproduction",
+      "pnpm bench:report",
+    ]) {
+      expect(comparison).toContain(section);
+    }
+  });
+
+  it("FSM-1 AC20: Markdown documentation contains valid relative links and anchors with zero em/en dashes or AI-slop vocabulary", () => {
+    const docFiles = [
+      join(ROOT, "README.md"),
+      join(ROOT, "CHANGELOG.md"),
+      join(ROOT, "docs", "comparison.md"),
+      join(ROOT, "docs", "architecture.md"),
+      join(ROOT, "docs", "adapters.md"),
+      join(ROOT, "docs", "changelog.md"),
+    ];
+
+    const bannedSlopRegex =
+      /\b(?:seamless(?:ly)?|robust(?:ness)?|leverag(?:e|es|ed|ing)|streamlin(?:e|es|ed|ing)|empower(?:s|ed|ing)?|elevat(?:e|es|ed|ing)|game-changer|supercharg(?:e|es|ed|ing)|cutting-edge|delv(?:e|es|ed|ing)|tapestr(?:y|ies))\b/i;
+
+    const headingCache = new Map<string, Set<string>>();
+    const getSlugs = (absFile: string): Set<string> => {
+      const cached = headingCache.get(absFile);
+      if (cached) return cached;
+      const slugs = extractHeadingSlugs(readFileSync(absFile, "utf8"));
+      headingCache.set(absFile, slugs);
+      return slugs;
+    };
+
+    for (const file of docFiles) {
+      expect(existsSync(file), `Missing doc file ${file}`).toBe(true);
+      const raw = readFileSync(file, "utf8");
+
+      // Zero em dashes (\u2014) or en dashes (\u2013) anywhere in the file
+      expect(raw.includes("\u2014"), `Em dash found in ${file}`).toBe(false);
+      expect(raw.includes("\u2013"), `En dash found in ${file}`).toBe(false);
+
+      // Zero banned AI-slop words in prose
+      const prose = stripFencedAndInlineCode(raw);
+      const slopMatch = bannedSlopRegex.exec(prose);
+      expect(slopMatch, `Banned AI-slop word "${slopMatch?.[0]}" in ${file}`).toBeNull();
+
+      // Verify 100% of relative file links and #anchor fragments
+      let inFence = false;
+      for (const line of raw.split("\n")) {
+        if (/^```/.test(line.trim())) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        const strippedInline = line.replace(/`[^`]*`/g, "");
+        const linkRegex = /\[[^\]]+\]\(([^)]+)\)/g;
+        for (
+          let m = linkRegex.exec(strippedInline);
+          m !== null;
+          m = linkRegex.exec(strippedInline)
+        ) {
+          const href = (m[1] ?? "").trim();
+          if (/^(?:https?:|mailto:)/.test(href)) continue;
+
+          const [relPathPart, anchorPart] = href.split("#");
+          const targetFile = relPathPart ? resolve(dirname(file), relPathPart) : file;
+          expect(
+            existsSync(targetFile) && statSync(targetFile).isFile(),
+            `Broken link "${href}" in ${file} -> ${targetFile}`,
+          ).toBe(true);
+
+          if (anchorPart) {
+            const slugs = getSlugs(targetFile);
+            expect(
+              slugs.has(anchorPart),
+              `Broken anchor "#${anchorPart}" in ${file} -> ${targetFile} (available: ${[...slugs].join(", ")})`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+  });
+});
