@@ -38,6 +38,9 @@ function isPotentialMachineModuleSpecifier(spec: string): boolean {
   if (spec === "brainfsm" || spec.startsWith("brainfsm/") || spec.includes("brainfsm")) {
     return true;
   }
+  if (/(?:^|[/@~#._-])fsm(?:$|[/@._-])/i.test(spec)) {
+    return true;
+  }
   return (
     spec.startsWith(".") ||
     spec.startsWith("/") ||
@@ -1294,7 +1297,7 @@ export function scanCorrelatedMachinesInSource(
   const compiledParityRegexes: Array<{
     readonly fnName: string;
     readonly callRe: RegExp;
-    readonly wordRe: RegExp;
+    readonly accessRe: RegExp;
   }> = [];
   for (const fnName of directNames) {
     const escaped = escapeRegExp(fnName);
@@ -1304,7 +1307,10 @@ export function scanCorrelatedMachinesInSource(
         `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)?\\(`,
         "u",
       ),
-      wordRe: new RegExp(`(?<![\\p{ID_Continue}$])${escaped}(?![\\p{ID_Continue}$])`, "u"),
+      accessRe: new RegExp(
+        `(?:=\\s*|\\[\\s*|\\.\\s*|\\(\\s*)${escaped}(?![\\p{ID_Continue}$])|(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\[|\\.|\\]|as\\b|satisfies\\b)`,
+        "u",
+      ),
     });
   }
   const compiledNamespaceRegexes: Array<{
@@ -1316,7 +1322,7 @@ export function scanCorrelatedMachinesInSource(
     compiledNamespaceRegexes.push({
       nsName,
       useRe: new RegExp(
-        `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\.|\\[|\\]|\\)|,|;|as\\b|satisfies\\b)`,
+        `(?:=\\s*|\\[\\s*)${escaped}\\s*(?:\\]|;|,|$)|(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:\\[|\\.\\s*[\\p{ID_Start}$_]|as\\b|satisfies\\b)`,
         "u",
       ),
     });
@@ -1334,7 +1340,7 @@ export function scanCorrelatedMachinesInSource(
     ) {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = lex.stringLiterals.get(span.start) ?? "";
-      for (const { fnName, callRe, wordRe } of compiledParityRegexes) {
+      for (const { fnName, callRe, accessRe } of compiledParityRegexes) {
         if (callRe.test(rawSlice) || (decodedSlice.length > 0 && callRe.test(decodedSlice))) {
           return {
             checkedMachines: 0,
@@ -1350,7 +1356,7 @@ export function scanCorrelatedMachinesInSource(
         if (
           hasMachineImport &&
           (span.kind === "string" || span.kind === "template" || span.kind === "regex") &&
-          (wordRe.test(rawSlice) || (decodedSlice.length > 0 && wordRe.test(decodedSlice)))
+          (accessRe.test(rawSlice) || (decodedSlice.length > 0 && accessRe.test(decodedSlice)))
         ) {
           return {
             checkedMachines: 0,
@@ -1358,7 +1364,7 @@ export function scanCorrelatedMachinesInSource(
               freeze({
                 file,
                 machineName: "<lexer-parity>",
-                reason: `fail-closed token parity mismatch: "${fnName}" identifier detected inside ${span.kind} span`,
+                reason: `fail-closed token parity mismatch: "${fnName}" reference detected inside ${span.kind} span`,
               }),
             ],
           };
@@ -1758,6 +1764,12 @@ export async function scanCorrelatedMachines(
         }
         try {
           const targetReal = await realpath(fullPath);
+          const targetStat = await stat(targetReal);
+          isDir = targetStat.isDirectory();
+          isFile = targetStat.isFile();
+          if (isFile && !/\.[cm]?[jt]sx?$/i.test(entry.name)) {
+            continue;
+          }
           if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep)) {
             symlinkOffences.push(
               freeze({
@@ -1768,10 +1780,11 @@ export async function scanCorrelatedMachines(
             );
             continue;
           }
-          const targetStat = await stat(targetReal);
-          isDir = targetStat.isDirectory();
-          isFile = targetStat.isFile();
         } catch {
+          // Ignore broken symlinks for obvious non-source static assets that have a file extension
+          if (/\.[^./\\]+$/.test(entry.name) && !/\.[cm]?[jt]sx?$/i.test(entry.name)) {
+            continue;
+          }
           symlinkOffences.push(
             freeze({
               file: relPosix,

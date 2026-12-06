@@ -249,6 +249,46 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "TransitionConflictError",
       "OwnershipLostError",
     ]);
+
+    // 6. Legacy moduleResolution: "node10" resolves unified types across brainfsm and all 3 subpaths.
+    const node10Dir = join(ROOT, ".context", "node10-consumer-check");
+    const { mkdirSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+    rmSync(node10Dir, { recursive: true, force: true });
+    mkdirSync(join(node10Dir, "node_modules"), { recursive: true });
+    symlinkSync(ROOT, join(node10Dir, "node_modules", "brainfsm"));
+    const consumerFile = join(node10Dir, "consumer.ts");
+    writeFileSync(
+      consumerFile,
+      `import { defineMachine } from "brainfsm";
+import { createRunner } from "brainfsm/runner";
+import { verifyMachine } from "brainfsm/testing";
+import { toMermaid } from "brainfsm/mermaid";
+const m = defineMachine({ name: "n10", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+verifyMachine(m);
+toMermaid(m);
+export const r = createRunner(m, {
+  adapter: {
+    load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+    compareAndSet: async () => ({ applied: true, row: {} }),
+  },
+});
+`,
+      "utf8",
+    );
+    try {
+      const prog = ts.createProgram([consumerFile], {
+        strict: true,
+        noEmit: true,
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.CommonJS,
+        moduleResolution: ts.ModuleResolutionKind.Node10,
+        skipLibCheck: false,
+      });
+      const diags = ts.getPreEmitDiagnostics(prog);
+      expect(diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual([]);
+    } finally {
+      rmSync(node10Dir, { recursive: true, force: true });
+    }
   });
 
   it("FSM-1 AC18: Head-to-head benchmark harness measures latency, heap, and tree-shaken gzipped bundles across all installed contenders", {

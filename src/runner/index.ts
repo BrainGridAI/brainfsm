@@ -294,7 +294,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     meta: Record<string, unknown>,
   ): void => {
     if (!logger) return;
-    const cleanMessage = message.replace(/\p{Cc}+/gu, " ");
+    const cleanMessage = message.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]+/gu, " ");
     try {
       const maybePromise = logger[level](cleanMessage, meta) as unknown;
       if (
@@ -594,19 +594,23 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           let alreadyRan = false;
           let abortedRegistration = false;
           try {
-            deferEffects(async () => {
-              await Promise.resolve();
-              if (abortedRegistration || alreadyRan) return;
-              alreadyRan = true;
-              emitCommittedLog();
-              const failures = await runHandlers();
-              if (failures.length > 0) {
-                const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
-                  ...immediateResult,
-                  effectErrors: freeze(failures),
-                });
-                throw new EffectsFailedError(machine.name, failedResult, failures);
-              }
+            deferEffects(() => {
+              const deferredPromise = (async () => {
+                await Promise.resolve();
+                if (abortedRegistration || alreadyRan) return;
+                alreadyRan = true;
+                emitCommittedLog();
+                const failures = await runHandlers();
+                if (failures.length > 0) {
+                  const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
+                    ...immediateResult,
+                    effectErrors: freeze(failures),
+                  });
+                  throw new EffectsFailedError(machine.name, failedResult, failures);
+                }
+              })();
+              deferredPromise.catch(() => {});
+              return deferredPromise;
             });
           } catch (deferErr) {
             // deferEffects pairs with an outer DB transaction: rethrowing aborts that uncommitted outer tx

@@ -1039,32 +1039,68 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect(okCleanVoid).toEqual({ checkedMachines: 1, offences: [] });
       }
 
-      // Broken or root-escaping symlinks fail closed instead of being silently skipped
+      // Broken source symlinks fail closed while non-source external asset symlinks (e.g. external-meta.json) are ignored
       const symDir = makeFixtureDir({
         "ok.ts": `import { defineMachine } from "brainfsm";
          export const corr = (c: { id: string }) => ({ rowId: c.id });
          export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      });
+      symlinkSync(join(process.cwd(), "package.json"), join(symDir, "external-meta.json"));
+      await expect(assertCorrelatedMachines({ rootDir: symDir })).resolves.toEqual({
+        checkedFiles: 1,
+        checkedMachines: 1,
       });
       symlinkSync(join(symDir, "missing-target.ts"), join(symDir, "dangling.ts"));
       await expect(assertCorrelatedMachines({ rootDir: symDir })).rejects.toThrowError(
         MachineCorrelationError,
       );
 
-      // allowUnreachable never suppresses TRAP_STATE on a state that IS reachable from initial
-      const reachableTrap = defineMachine({
-        name: "reachableTrap",
-        events: { STUCK: null },
-        initial: "START",
-        terminal: ["DONE"],
+      // Compliant files containing ordinary prose/regex strings alongside direct or namespace imports pass with 0 offences
+      for (const [label, src] of [
+        [
+          "proseDirect",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const help = "see defineMachine docs";
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "proseNsDotAndComma",
+          `import * as fsm from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const msg = "invalid fsm.";
+           export const list = "fsm, runner and store";
+           export const m = fsm.defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "regexRangeNs",
+          `import * as M from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const re = /^[A-M]+$/;
+           export const m = M.defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+      ] as const) {
+        expect(scanCorrelatedMachinesInSource(`${label}.ts`, src)).toEqual({
+          checkedMachines: 1,
+          offences: [],
+        });
+      }
+
+      // R6: allowUnreachable exempts listed legacy states from TRAP_STATE even when reachable via a legacy edge
+      const legacyExemptMachine = defineMachine({
+        name: "legacyExempt",
+        events: { OLD: null, DONE: null },
+        initial: "A",
+        terminal: ["Z"],
         transitions: {
-          START: { STUCK: [{ to: "TRAP" }] },
-          TRAP: {},
-          DONE: {},
+          A: { OLD: [{ to: "LEGACY" }], DONE: [{ to: "Z" }] },
+          LEGACY: { DONE: [{ to: "LEGACY" }] },
+          Z: {},
         },
       });
-      expect(() =>
-        verifyMachine(reachableTrap, { allowUnreachable: ["TRAP", "DONE"] }),
-      ).toThrowError(MachineVerificationError);
+      expect(
+        verifyMachine(legacyExemptMachine, { allowUnreachable: ["LEGACY"] }).violations,
+      ).toEqual([]);
 
       // Unknown allowUnreachable state is rejected
       const simple = defineMachine({

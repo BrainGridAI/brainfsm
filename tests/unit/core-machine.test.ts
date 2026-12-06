@@ -122,6 +122,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         initial: "A",
         transitions: { A: { GO: [{ to: "B" }] }, B: {} },
       });
+      expect.unreachable("Expected InvalidMachineDefinitionError");
     } catch (err) {
       expect(err).toBeInstanceOf(InvalidMachineDefinitionError);
       expect((err as InvalidMachineDefinitionError).code).toBe("INVALID_MACHINE_DEFINITION");
