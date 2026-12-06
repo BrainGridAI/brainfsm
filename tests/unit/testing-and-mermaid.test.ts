@@ -616,5 +616,138 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const summary = await assertCorrelatedMachines({ rootDir: dir });
       expect(summary).toEqual({ checkedFiles: 0, checkedMachines: 0 });
     });
+
+    it("fails closed on lexer/scanner evasion vectors and escapes Mermaid special tokens", async () => {
+      const { scanCorrelatedMachinesInSource } = await import("../../src/testing/index.js");
+
+      const evasionCases: ReadonlyArray<readonly [string, string]> = [
+        [
+          "template-leading-interpolation",
+          `import { defineMachine } from "brainfsm";
+           const k = \`\${1}-\${2}\`;
+           export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void k;`,
+        ],
+        [
+          "jsx-nested-template",
+          `import { defineMachine } from "brainfsm";
+           const el = <p>{\`a\${1}b\`}</p>;
+           export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void el;`,
+        ],
+        [
+          "if-condition-regex-quotes",
+          `import { defineMachine } from "brainfsm";
+           const ok = true; const s = "x";
+           if (ok) /"/.test(s) || defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "`,
+        ],
+        [
+          "if-condition-regex-comment-token",
+          `import { defineMachine } from "brainfsm";
+           const c = true; const s = "x";
+           if (c) /a\\/*/.test(s);
+           export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /* end */`,
+        ],
+        [
+          "comma-operator-projection",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id }, { dump: JSON.stringify(c) });
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "logical-and-projection",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id }) && c;
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "block-comma-projection",
+          `import { defineMachine } from "brainfsm";
+           export function corr(c: { id: string }) { return ({ rowId: c.id }), c; }
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "cjs-require-member",
+          `const fsm = require("brainfsm");
+           export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "dynamic-import-destructure",
+          `const { defineMachine: dm } = await import("brainfsm");
+           export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "variable-alias-hop",
+          `import { defineMachine } from "./local-barrel.js";
+           const make = defineMachine;
+           export const m = make({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "indirect-comma-call",
+          `import { defineMachine } from "brainfsm";
+           export const m = (0, defineMachine)({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "computed-bracket-callee",
+          `import * as fsm from "brainfsm";
+           export const m = fsm["defineMachine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "unicode-escaped-identifier",
+          `import { defineMachine } from "brainfsm";
+           export const m = \\u0064efineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "unicode-escaped-protected-key",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; org: string }) => ({ "organiz\\u0061tionId": c.org });
+           export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+      ];
+
+      for (const [label, code] of evasionCases) {
+        const res = scanCorrelatedMachinesInSource(`${label}.tsx`, code);
+        expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
+      }
+
+      // Valid barrel alias with `$` in identifier succeeds when properly correlated
+      const validDollar = scanCorrelatedMachinesInSource(
+        "dollar.ts",
+        `import { defineMachine as $dm } from "./barrel.js";
+         export const corr = (c: { id: string }) => ({ rowId: c.id });
+         export const m = $dm({ name: "ok", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      );
+      expect(validDollar).toEqual({ checkedMachines: 1, offences: [] });
+
+      // Unknown allowUnreachable state is rejected
+      const simple = defineMachine({
+        name: "simple",
+        events: { GO: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      });
+      expect(() => verifyMachine(simple, { allowUnreachable: ["GHOST" as "A"] })).toThrow(
+        /allowUnreachable/,
+      );
+
+      // Mermaid escapes quotes, semicolons, hashes, and comment sequences
+      const special = defineMachine({
+        name: "specialMermaid",
+        events: { "EV; %% --> #1": null },
+        initial: 'say "hi"; #1',
+        transitions: {
+          'say "hi"; #1': {
+            "EV; %% --> #1": [{ to: "done", effects: ["EFF; #2"] }],
+          },
+          done: {},
+        },
+      });
+      const chart = toMermaid(special);
+      expect(chart).toContain('state "say #quot;hi#quot;#59; #35;1" as s0');
+      expect(chart).not.toContain('\\"');
+      expect(chart).toContain("#59;");
+      expect(chart).toContain("#37;#37;");
+    });
   });
 });

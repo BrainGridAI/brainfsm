@@ -367,7 +367,7 @@ function evaluateTsPattern(currentState, currentEvent, ctx) {
 }
 
 function runSyncBench(fn, warmupCount, iterations, opsPerIter = 1) {
-  const runGc = globalThis.gc;
+  const runGc = typeof globalThis.gc === "function" ? globalThis.gc : () => {};
   let sink = 0;
   for (let i = 0; i < warmupCount; i++) {
     if (fn()) sink++;
@@ -419,19 +419,20 @@ async function runWorkerMessageChannelBench(warmupCount, iterations) {
     });
 
   try {
+    const runGc = typeof globalThis.gc === "function" ? globalThis.gc : () => {};
     for (let i = 0; i < warmupCount; i++) {
       await sendRoundTrip();
     }
-    globalThis.gc();
-    globalThis.gc();
+    runGc();
+    runGc();
     const heapBefore = process.memoryUsage().heapUsed;
     const startNs = process.hrtime.bigint();
     for (let i = 0; i < iterations; i++) {
       await sendRoundTrip();
     }
     const elapsedNs = Number(process.hrtime.bigint() - startNs);
-    globalThis.gc();
-    globalThis.gc();
+    runGc();
+    runGc();
     const heapAfter = process.memoryUsage().heapUsed;
 
     const nsPerOp = Number((elapsedNs / iterations).toFixed(2));

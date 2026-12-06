@@ -48,7 +48,7 @@ Background workers, streaming LLM turns, and queue consumers often hold a genera
 1. **Stale load before write.** Turn `7` calls `load(key)` after Turn `8` has already taken over and moved the row to `ARCHIVED`. Without a pre-transition fence check, Turn `7` evaluates `machine.transition("ARCHIVED", "TURN_COMPLETED")`, logs a bogus `NoTransition` warning, and returns `NO_TRANSITION` instead of `OWNERSHIP_LOST`.
 2. **Mid-flight rotation on `maxAttempts: 1`.** Turn `7` loads at `turnFence: 7`, Turn `8` rotates the row to `turnFence: 8` before `compareAndSet`, and `compareAndSet` returns `{ applied: false }`. Without a post-conflict reload check, a single-attempt call misreports `CONFLICT` instead of `OWNERSHIP_LOST`.
 
-Pass `isOwned` in `DispatchOptions`:
+Pass `isOwned` in `DispatchOptions` **and** include the fence column in your SQL `WHERE` predicate (or increment `version` whenever a fence takeover rotates `turn_fence`):
 
 ```ts
 const result = await sessionRunner.dispatch(
@@ -64,7 +64,10 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 }
 ```
 
-`runner` evaluates `isOwned(snapshot)` before `machine.transition` on every attempt and after a failed CAS write (even at `attempt === maxAttempts`), returning `{ ok: false, reason: "OWNERSHIP_LOST" }` (`OwnershipLostError` on `dispatchOrThrow`) with `0` further writes and `0` effects.
+`isOwned` and the CAS `WHERE` predicate work as a pair:
+
+- **SQL `WHERE` predicate (`AND turn_fence = $expectedFence` or version bump on fence rotation)** guarantees atomic database-level fencing between `load` and `compareAndSet`.
+- **`isOwned(snapshot)`** runs before `machine.transition` on every attempt and after a failed CAS write (even at `attempt === maxAttempts`), stopping futile writes early and classifying a rotated fence as `{ ok: false, reason: "OWNERSHIP_LOST" }` (`OwnershipLostError` on `dispatchOrThrow`) rather than `NO_TRANSITION` or `CONFLICT`.
 
 ## Pattern 3: Mirror Columns and Outbox Rows via `input.effects`
 
@@ -77,30 +80,42 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 
 When one business operation transitions two related rows inside one SQL transaction (for example, `publishAttempt` `DEPLOY_TRIGGERED -> READY` and `workspace` `PUBLISHING -> BUILDING`), neither machine's `"Transition committed"` log nor post-commit effects may fire until the outer transaction commits.
 
-Collect deferred callbacks into an array and run them only after `COMMIT` succeeds:
+Scope `afterCommit` inside each transaction attempt (clearing it on transaction retries) and run every deferred callback after `COMMIT` settles so one machine's effect error never skips another committed machine's effects:
 
 ```ts
-const afterCommit: Array<() => Promise<void>> = [];
+let committedCallbacks: Array<() => Promise<void>> = [];
 
 await db.transaction(async (tx) => {
+  const attemptCallbacks: Array<() => Promise<void>> = [];
+
   await attemptRunner.dispatchOrThrow(
     { tx, tenantId, id: attemptId },
     "PROBE_OK",
-    { deferEffects: (run) => afterCommit.push(run) },
+    { deferEffects: (run) => attemptCallbacks.push(run) },
   );
   await workspaceRunner.dispatchOrThrow(
     { tx, tenantId, id: workspaceId },
     "ATTEMPT_READY",
-    { deferEffects: (run) => afterCommit.push(run) },
+    { deferEffects: (run) => attemptCallbacks.push(run) },
   );
+
+  committedCallbacks = attemptCallbacks;
 });
 
-for (const runDeferred of afterCommit) {
-  await runDeferred();
+const effectFailures: unknown[] = [];
+for (const runDeferred of committedCallbacks) {
+  try {
+    await runDeferred();
+  } catch (err) {
+    effectFailures.push(err);
+  }
+}
+if (effectFailures.length > 0) {
+  throw new AggregateError(effectFailures, "Post-commit deferred effects failed");
 }
 ```
 
-If `workspaceRunner.dispatchOrThrow` fails and rolls back `db.transaction`, `afterCommit` is discarded: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run.
+If `workspaceRunner.dispatchOrThrow` fails and rolls back `db.transaction`, `committedCallbacks` stays empty: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run.
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 

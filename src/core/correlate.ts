@@ -37,29 +37,18 @@ export function safeCorrelate<Ctx>(
     return {};
   }
 
-  let raw: unknown;
-  try {
-    raw = correlate(ctx);
-  } catch {
-    return {};
-  }
-
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    return {};
-  }
-
-  let proto: unknown;
-  try {
-    proto = Object.getPrototypeOf(raw);
-  } catch {
-    return {};
-  }
-  if (proto !== Object.prototype && proto !== null) {
-    return {};
-  }
-
+  let raw: Record<string, unknown>;
   let keys: string[];
   try {
+    const candidate = correlate(ctx);
+    if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) {
+      return {};
+    }
+    const proto = Object.getPrototypeOf(candidate);
+    if (proto !== Object.prototype && proto !== null) {
+      return {};
+    }
+    raw = candidate as Record<string, unknown>;
     keys = Object.keys(raw);
   } catch {
     return {};

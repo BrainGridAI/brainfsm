@@ -49,8 +49,9 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
   imports in `src/core/`, `src/runner/`, or `src/mermaid/`.
 - Pre-computed `TransitionSuccess` and `validEvents` arrays returned by `src/core/` are deeply
   `Object.freeze`d so callers cannot corrupt shared table entries.
-- Map state and event strings through `Map<string, number>`, never plain object indexing (`obj[k]`),
-  so `__proto__`, `constructor`, and `toString` never resolve prototype properties.
+- Map state, event, and effect handler strings through `Map<string, number>` or frozen
+  `Object.create(null)` records (or `Object.hasOwn`), never plain `{}` object indexing, so
+  `__proto__`, `constructor`, and `toString` never resolve prototype properties.
 
 ### Commit-only telemetry and post-commit effects
 - Pure `machine.transition`, `assert`, `can`, `validEvents`, and `isTerminal` never log and never

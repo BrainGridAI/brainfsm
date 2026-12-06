@@ -219,13 +219,12 @@ export function defineMachine<
   freeze(eventLookup);
   freeze(terminalLookup);
 
-  let lastGuardError: unknown;
-
   const transitionFast = <Ev extends Event>(
     state: State,
     event: Ev,
     ctx: Ctx,
     payloadVal: unknown,
+    onGuardErr?: (err: unknown) => void,
   ): TransitionResult<State, Ev, Effect> => {
     const sIdx = stateLookup[state];
     const eIdx = eventLookup[event];
@@ -246,7 +245,7 @@ export function defineMachine<
       try {
         if (b.guard(input)) return b.result as TransitionSuccess<State, Ev, Effect>;
       } catch (err) {
-        lastGuardError = err;
+        if (onGuardErr) onGuardErr(err);
         return guardBlockedSingletons[cellIdx] as TransitionFailure<State, Ev>;
       }
     }
@@ -259,14 +258,13 @@ export function defineMachine<
     ctx: Ctx,
     payloadVal: unknown,
   ): InternalEvaluation<State, Ev, Effect> => {
-    lastGuardError = undefined;
-    const result = transitionFast(state, event, ctx, payloadVal);
-    if (lastGuardError !== undefined) {
-      const err = lastGuardError;
-      lastGuardError = undefined;
-      return { result, guardError: err };
-    }
-    return { result };
+    let hasErr = false;
+    let guardError: unknown;
+    const result = transitionFast(state, event, ctx, payloadVal, (err) => {
+      hasErr = true;
+      guardError = err;
+    });
+    return hasErr ? { result, guardError } : { result };
   };
 
   const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {

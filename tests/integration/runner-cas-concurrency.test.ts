@@ -399,13 +399,11 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       await expect(
         runner.dispatchOrThrow({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED"),
       ).rejects.toThrowError(TransitionConflictError);
-
-      try {
-        await runner.dispatchOrThrow({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED");
-      } catch (err) {
-        expect(err).toBeInstanceOf(TransitionConflictError);
-        expect((err as TransitionConflictError).code).toBe("TRANSITION_CONFLICT");
-      }
+      await expect(
+        runner.dispatchOrThrow({ tenantId: "kernos", id: "r1" }, "STOP_REQUESTED"),
+      ).rejects.toMatchObject({
+        code: "TRANSITION_CONFLICT",
+      });
       expect(effectCalls).toBe(0);
       expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("RUNNING");
     });
@@ -1119,9 +1117,215 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       to: "STREAMING",
     });
 
-    expect(logger.warns).toHaveLength(3);
+    expect(logger.warns).toHaveLength(5);
+    expect(logger.warns.filter((w) => w.message.includes("Retryable CAS contention"))).toHaveLength(
+      2,
+    );
+    expect(logger.warns.some((w) => w.message.includes("Transition conflict exhausted"))).toBe(
+      true,
+    );
+    expect(logger.warns.some((w) => w.message.includes("NoTransition"))).toBe(true);
     expect(logger.warns.some((w) => w.meta?.guardError === "bad state")).toBe(true);
     expect(logger.errors).toHaveLength(0);
+  });
+
+  it("handles multi-attempt isOwned branches, deferred effect failures, null-prototype throws, throwing loggers, and prototype effect tags", async () => {
+    // 1. Prototype effect tag (`toString`) is rejected without explicit own handler
+    const protoEffMachine = defineMachine({
+      name: "protoEffect",
+      events: { GO: null },
+      initial: "A",
+      transitions: {
+        A: { GO: [{ to: "B", effects: ["toString"] }] },
+        B: {},
+      },
+    });
+    expect(() =>
+      createRunner(protoEffMachine, {
+        adapter: { load: async () => null, compareAndSet: async () => ({ applied: false }) },
+        effects: {} as never,
+      } as never),
+    ).toThrow(/missing effect handler for "toString"/);
+
+    // 2. Multi-attempt isOwned branches: non-null current rotation, reload rotation on attempt 2, final reload undefined -> NOT_FOUND, final reload owned -> CONFLICT
+    const fenceMachine = defineMachine({
+      name: "fenceMulti",
+      context: context<{ readonly id: string; readonly fence: number }>(),
+      events: { STEP: null },
+      initial: "A",
+      transitions: { A: { STEP: [{ to: "B" }] }, B: {} },
+    });
+
+    // 2a. Non-null `current` with rotated fence stops immediately as OWNERSHIP_LOST
+    const rCurrentFence = createRunner(fenceMachine, {
+      maxAttempts: 3,
+      adapter: {
+        async load() {
+          return { state: "A" as const, ctx: { id: "1", fence: 7 }, token: 1, row: {} };
+        },
+        async compareAndSet() {
+          return {
+            applied: false,
+            current: { state: "A" as const, ctx: { id: "1", fence: 8 }, token: 2, row: {} },
+          };
+        },
+      },
+    });
+    expect(
+      await rCurrentFence.dispatch("1", "STEP", { isOwned: (s) => s.ctx.fence === 7 }),
+    ).toEqual({ ok: false, reason: "OWNERSHIP_LOST", event: "STEP", attempts: 1 });
+
+    // 2b. Reload on attempt 2 sees rotated fence -> OWNERSHIP_LOST at top of loop
+    let loadCall = 0;
+    const rReloadFence = createRunner(fenceMachine, {
+      maxAttempts: 3,
+      adapter: {
+        async load() {
+          loadCall += 1;
+          const fence = loadCall === 1 ? 7 : 8;
+          return { state: "A" as const, ctx: { id: "1", fence }, token: loadCall, row: {} };
+        },
+        async compareAndSet() {
+          return { applied: false };
+        },
+      },
+    });
+    expect(await rReloadFence.dispatch("1", "STEP", { isOwned: (s) => s.ctx.fence === 7 })).toEqual(
+      { ok: false, reason: "OWNERSHIP_LOST", event: "STEP", attempts: 2 },
+    );
+
+    // 2c. Final-attempt reload returning `undefined` maps cleanly to NOT_FOUND
+    let seenLoad = 0;
+    const rDeletedMidFlight = createRunner(fenceMachine, {
+      maxAttempts: 1,
+      adapter: {
+        async load() {
+          seenLoad += 1;
+          return seenLoad === 1
+            ? { state: "A" as const, ctx: { id: "1", fence: 7 }, token: 1, row: {} }
+            : undefined;
+        },
+        async compareAndSet() {
+          return { applied: false };
+        },
+      },
+    });
+    expect(
+      await rDeletedMidFlight.dispatch("1", "STEP", { isOwned: (s) => s.ctx.fence === 7 }),
+    ).toEqual({ ok: false, reason: "NOT_FOUND", event: "STEP", attempts: 1 });
+
+    // 2d. Final-attempt reload where isOwned still passes classifies as CONFLICT
+    const spyLog = createSpyLogger();
+    const rStillOwnedConflict = createRunner(fenceMachine, {
+      maxAttempts: 1,
+      logger: spyLog,
+      adapter: {
+        async load() {
+          return { state: "A" as const, ctx: { id: "1", fence: 7 }, token: 1, row: {} };
+        },
+        async compareAndSet() {
+          return { applied: false };
+        },
+      },
+    });
+    expect(
+      await rStillOwnedConflict.dispatch("1", "STEP", { isOwned: (s) => s.ctx.fence === 7 }),
+    ).toEqual({ ok: false, reason: "CONFLICT", event: "STEP", attempts: 1 });
+    expect(spyLog.warns.some((w) => w.message.includes("Transition conflict exhausted"))).toBe(
+      true,
+    );
+
+    // 3. Null-prototype thrown object + throwing logger isolation + deferEffects once-guard and EffectsFailedError
+    const nullProtoBoom: Record<string, unknown> = Object.create(null);
+    nullProtoBoom.reason = "raw-null-proto";
+
+    const effectOrder: string[] = [];
+    const resilientMachine = defineMachine({
+      name: "resilient",
+      context: context<{ readonly id: string }>(),
+      events: { GO: null, GUARD_NULL: null, ADAPTER_NULL: null },
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [{ to: "B", effects: ["E1", "E2"] }],
+          GUARD_NULL: [
+            {
+              to: "B",
+              guard: () => {
+                throw nullProtoBoom;
+              },
+            },
+          ],
+          ADAPTER_NULL: [{ to: "B" }],
+        },
+        B: {},
+      },
+    });
+
+    const brokenLogger = {
+      info() {
+        throw new Error("log sink down");
+      },
+      warn() {
+        throw new Error("log sink down");
+      },
+      error() {
+        throw new Error("log sink down");
+      },
+    };
+
+    const resilientRunner = createRunner(resilientMachine, {
+      logger: brokenLogger,
+      adapter: {
+        async load() {
+          return { state: "A" as const, ctx: { id: "1" }, row: { ok: true } };
+        },
+        async compareAndSet({ event }) {
+          if (event === "ADAPTER_NULL") throw nullProtoBoom;
+          return { applied: true, row: { ok: true } };
+        },
+      },
+      effects: {
+        E1: () => {
+          effectOrder.push("E1");
+          throw nullProtoBoom;
+        },
+        E2: () => {
+          effectOrder.push("E2");
+        },
+      },
+    });
+
+    // Adapter rethrows exact null-prototype object unchanged
+    await expect(resilientRunner.dispatch("1", "ADAPTER_NULL")).rejects.toBe(nullProtoBoom);
+
+    // Guard throwing null-prototype object returns GUARD_BLOCKED cleanly
+    expect(await resilientRunner.dispatch("1", "GUARD_NULL")).toMatchObject({
+      ok: false,
+      reason: "GUARD_BLOCKED",
+    });
+
+    // Committed write with throwing logger still executes E1 and E2
+    const inlineRes = await resilientRunner.dispatch("1", "GO");
+    expect(inlineRes.ok).toBe(true);
+    expect(effectOrder).toEqual(["E1", "E2"]);
+
+    // Deferred execution returns immediately, throws EffectsFailedError on flush, and once-guards repeat calls
+    effectOrder.length = 0;
+    let capturedThunk: (() => Promise<void>) | undefined;
+    const deferredImmediate = await resilientRunner.dispatchOrThrow("1", "GO", {
+      deferEffects: (fn) => {
+        capturedThunk = fn;
+      },
+    });
+    expect(deferredImmediate.effectErrors).toEqual([]);
+    expect(effectOrder).toEqual([]);
+    expect(capturedThunk).toBeDefined();
+    await expect(capturedThunk?.()).rejects.toBeInstanceOf(EffectsFailedError);
+    expect(effectOrder).toEqual(["E1", "E2"]);
+    // Calling capturedThunk a second time is a safe no-op
+    await capturedThunk?.();
+    expect(effectOrder).toEqual(["E1", "E2"]);
   });
 
   describe("AC15: Cross-tenant dispatch attempts preserve key identity and cannot read, mutate, or trigger effects on another tenant's row", () => {

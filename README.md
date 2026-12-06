@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,003` B tree-shaken gzip (`2,924` B full core closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,055` B tree-shaken gzip (`3,004` B full core closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -209,7 +209,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Package `dist` Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,003`** | **`2,924`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,055`** | **`3,004`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `49.09` | `20,372,304` | `3.9x` | `1,232` | `1,495` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `346.06` | `2,889,690` | `27.2x` | `1,816` | `5,555` |
 | `robot3` (`interpret + send`) | `1.4.0` | `582.36` | `1,717,153` | `45.8x` | `1,024` | `1,879` |
@@ -262,7 +262,13 @@ interface PrismaTx {
   researchRun: {
     findFirst(args: { where: { id: string; tenantId: string } }): Promise<RunRow | null>;
     updateMany(args: {
-      where: { id: string; tenantId: string; status: RunRow["status"]; version: number };
+      where: {
+        id: string;
+        tenantId: string;
+        status: RunRow["status"];
+        version: number;
+        leaseToken: number;
+      };
       data: { status: RunRow["status"]; version: { increment: 1 } };
     }): Promise<{ count: number }>;
   };
@@ -272,10 +278,15 @@ interface PrismaClientLike extends PrismaTx {
   $transaction<T>(fn: (tx: PrismaTx) => Promise<T>): Promise<T>;
 }
 
+export const correlatePrismaRun = (row: RunRow) => ({
+  runId: row.id,
+  leaseToken: row.leaseToken,
+});
+
 export const runMachine = defineMachine({
   name: "prismaRun",
   context: context<RunRow>(),
-  correlate: (row) => ({ runId: row.id }),
+  correlate: correlatePrismaRun,
   events: { START: null, FINISH: null },
   initial: "QUEUED",
   terminal: ["COMPLETED"],
@@ -296,9 +307,15 @@ export function makePrismaAdapter(
       });
       return row ? { state: row.status, ctx: row, token: row.version, row } : null;
     },
-    async compareAndSet({ key, from, to, token }) {
+    async compareAndSet({ key, from, to, token, row }) {
       const { count } = await db.researchRun.updateMany({
-        where: { id: key.id, tenantId: key.tenantId, status: from, version: token ?? 0 },
+        where: {
+          id: key.id,
+          tenantId: key.tenantId,
+          status: from,
+          version: token ?? 0,
+          leaseToken: row.leaseToken,
+        },
         data: { status: to, version: { increment: 1 } },
       });
       if (count === 0) return { applied: false };
@@ -316,8 +333,9 @@ export async function runInPrismaTransaction(
   key: { tenantId: string; id: string },
   expectedLease: number,
 ): Promise<void> {
-  const afterCommit: Array<() => Promise<void>> = [];
+  let committedCallbacks: Array<() => Promise<void>> = [];
   await prisma.$transaction(async (tx) => {
+    const attemptCallbacks: Array<() => Promise<void>> = [];
     const runner = createRunner(runMachine, {
       adapter: makePrismaAdapter(tx),
       maxAttempts: 3,
@@ -328,11 +346,20 @@ export async function runInPrismaTransaction(
     });
     await runner.dispatchOrThrow(key, "START", {
       isOwned: (snap) => snap.ctx.leaseToken === expectedLease,
-      deferEffects: (thunk) => afterCommit.push(thunk),
+      deferEffects: (thunk) => attemptCallbacks.push(thunk),
     });
+    committedCallbacks = attemptCallbacks;
   });
-  for (const flush of afterCommit) {
-    await flush();
+  const effectFailures: unknown[] = [];
+  for (const flush of committedCallbacks) {
+    try {
+      await flush();
+    } catch (err) {
+      effectFailures.push(err);
+    }
+  }
+  if (effectFailures.length > 0) {
+    throw new AggregateError(effectFailures, "Post-commit deferred effects failed");
   }
 }
 ```
@@ -343,7 +370,7 @@ Because PostgREST `PATCH` responses do not distinguish `0` rows matched on CAS c
 
 ```sql
 CREATE OR REPLACE FUNCTION cas_research_run(
-  p_tenant_id uuid, p_id uuid, p_from text, p_to text, p_version int
+  p_tenant_id uuid, p_id uuid, p_from text, p_to text, p_version int, p_lease_token int
 ) RETURNS TABLE(applied boolean, status text, version int, lease_token int)
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -351,7 +378,7 @@ BEGIN
   UPDATE research_runs AS r
      SET status = p_to, version = r.version + 1
    WHERE r.tenant_id = p_tenant_id AND r.id = p_id
-     AND r.status = p_from AND r.version = p_version
+     AND r.status = p_from AND r.version = p_version AND r.lease_token = p_lease_token
   RETURNING true, r.status, r.version, r.lease_token;
 
   IF NOT FOUND THEN
@@ -403,14 +430,20 @@ interface SupabaseClientLike {
       p_from: RunState;
       p_to: RunState;
       p_version: number;
+      p_lease_token: number;
     },
   ): Promise<{ data: CasRpcRow[] | null; error: Error | null }>;
 }
 
-const supabaseRunMachine = defineMachine({
+export const correlateSupabaseRun = (row: SupabaseRunRow) => ({
+  runId: row.id,
+  leaseToken: row.lease_token,
+});
+
+export const supabaseRunMachine = defineMachine({
   name: "supabaseRun",
   context: context<SupabaseRunRow>(),
-  correlate: (row) => ({ runId: row.id }),
+  correlate: correlateSupabaseRun,
   events: { START: null, COMPLETE: null },
   initial: "QUEUED",
   terminal: ["COMPLETED"],
@@ -435,13 +468,14 @@ export function makeSupabaseAdapter(
       if (error) throw error;
       return data ? { state: data.status, ctx: data, token: data.version, row: data } : null;
     },
-    async compareAndSet({ key, from, to, token }) {
+    async compareAndSet({ key, from, to, token, row }) {
       const { data, error } = await supabase.rpc("cas_research_run", {
         p_tenant_id: key.tenantId,
         p_id: key.id,
         p_from: from,
         p_to: to,
         p_version: token ?? 0,
+        p_lease_token: row.lease_token,
       });
       if (error) throw error;
       const rpcRow = data?.[0];
@@ -496,10 +530,12 @@ interface DrizzleDbLike {
   }): Promise<OrderRow[]>;
 }
 
-const drizzleOrderMachine = defineMachine({
+export const correlateDrizzleOrder = (row: OrderRow) => ({ orderId: row.id });
+
+export const drizzleOrderMachine = defineMachine({
   name: "drizzleOrder",
   context: context<OrderRow>(),
-  correlate: (row) => ({ orderId: row.id }),
+  correlate: correlateDrizzleOrder,
   events: { PAY: null, CANCEL: null },
   initial: "PENDING",
   terminal: ["PAID", "CANCELLED"],
@@ -562,10 +598,15 @@ interface PgPoolLike {
   query<R>(sql: string, values: readonly unknown[]): Promise<{ rows: R[] }>;
 }
 
+export const correlatePgJob = (row: JobRow) => ({
+  jobId: row.id,
+  workerFence: row.worker_fence,
+});
+
 export const pgJobMachine = defineMachine({
   name: "pgJob",
   context: context<JobRow>(),
-  correlate: (row) => ({ jobId: row.id }),
+  correlate: correlatePgJob,
   events: { CLAIM: null, COMPLETE: null },
   initial: "QUEUED",
   terminal: ["DONE"],
@@ -588,17 +629,18 @@ export function makePgAdapter(
       const row = rows[0];
       return row ? { state: row.status, ctx: row, token: row.version, row } : null;
     },
-    async compareAndSet({ key, from, to, token }) {
+    async compareAndSet({ key, from, to, token, row }) {
       const { rows } = await pool.query<JobRow>(
         `UPDATE jobs
             SET status = $3, version = version + 1
-          WHERE tenant_id = $1 AND id = $2 AND status = $4 AND version = $5
+          WHERE tenant_id = $1 AND id = $2
+            AND status = $4 AND version = $5 AND worker_fence = $6
           RETURNING id, tenant_id, status, version, worker_fence`,
-        [key.tenantId, key.id, to, from, token ?? 0],
+        [key.tenantId, key.id, to, from, token ?? 0, row.worker_fence],
       );
-      const row = rows[0];
-      if (!row) return { applied: false };
-      return { applied: true, row };
+      const updated = rows[0];
+      if (!updated) return { applied: false };
+      return { applied: true, row: updated };
     },
   };
 }
@@ -648,10 +690,12 @@ interface SqliteDbLike {
   prepare(sql: string): SqliteStatementLike;
 }
 
-const sqliteTaskMachine = defineMachine({
+export const correlateSqliteTask = (row: SqliteTaskRow) => ({ taskId: row.id });
+
+export const sqliteTaskMachine = defineMachine({
   name: "sqliteTask",
   context: context<SqliteTaskRow>(),
-  correlate: (row) => ({ taskId: row.id }),
+  correlate: correlateSqliteTask,
   events: { START: null, CLOSE: null },
   initial: "OPEN",
   terminal: ["CLOSED"],
@@ -717,10 +761,15 @@ interface WorkflowStepTools {
   run<T>(stepId: string, fn: () => Promise<T>): Promise<T>;
 }
 
-const workflowEntityMachine = defineMachine({
+export const correlateWorkflowRun = (row: WorkflowRunRow) => ({
+  runId: row.id,
+  leaseToken: row.leaseToken,
+});
+
+export const workflowEntityMachine = defineMachine({
   name: "workflowEntity",
   context: context<WorkflowRunRow>(),
-  correlate: (row) => ({ runId: row.id }),
+  correlate: correlateWorkflowRun,
   events: { START: null, COMPLETE: null },
   initial: "QUEUED",
   terminal: ["COMPLETED"],
@@ -742,6 +791,7 @@ export async function executeWorkflowSteps(
   key: { tenantId: string; id: string },
   leaseToken: number,
 ): Promise<void> {
+  // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`.
   // Stage effects out of CAS into dedicated durable workflow steps so crash
   // recovery replays each external call at most once per step ID.
   const runner = createRunner(workflowEntityMachine, {
@@ -778,7 +828,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`12.71`** | `2,546.65` to `7,711.34` | `582.36` | `708.49` | `695.34` | `49.09` | `346.06` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,003` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **3. Tree-shaken gzip** | **`2,055` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
@@ -806,8 +856,8 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 
 | Subpath | Exports |
 | --- | --- |
-| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `NoTransitionError`, `GuardBlockedError` |
-| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `AdapterFor`, `BrainFsmAdapter`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError` |
+| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError` |
+| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `AdapterFor`, `BrainFsmAdapter`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError` |
 | `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `MachineVerificationError`, `MachineCorrelationError` |
 | `brainfsm/mermaid` | `inspectGraph`, `toMermaid` |
 

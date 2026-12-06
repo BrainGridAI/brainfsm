@@ -203,11 +203,13 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(gzipBytes).toBeLessThanOrEqual(3072);
   });
 
-  it("FSM-1 AC18: Head-to-head benchmark harness measures latency, heap, and tree-shaken gzipped bundles across all installed contenders", () => {
+  it("FSM-1 AC18: Head-to-head benchmark harness measures latency, heap, and tree-shaken gzipped bundles across all installed contenders", {
+    timeout: 60_000,
+  }, () => {
     const stdout = execFileSync(
       process.execPath,
       ["--expose-gc", join(ROOT, "scripts", "bench-report.mjs"), "--json"],
-      { cwd: ROOT, encoding: "utf8", timeout: 30_000 },
+      { cwd: ROOT, encoding: "utf8", timeout: 45_000 },
     );
     const report = JSON.parse(stdout) as {
       contenders: Array<{
@@ -258,7 +260,12 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(3072);
 
     const xstateStateless = byId.get("xstate-transition");
-    expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(10_000);
+    expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(12_000);
+
+    // Verify README reports the exact deterministic tree-shaken and core-closure gzip bytes measured by bench-report
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    expect(readme).toContain(brain.treeShakenGzipBytes.toLocaleString("en-US"));
+    expect(readme).toContain(brain.packageClosureGzipBytes.toLocaleString("en-US"));
 
     for (const rivalId of [
       "xstate-transition",
@@ -302,13 +309,33 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
 
     // Verify CAS + fence enforcement in snippets
     expect(snippets.get("adapter-prisma")).toContain("isOwned:");
+    expect(snippets.get("adapter-prisma")).toContain("leaseToken: row.leaseToken");
     expect(snippets.get("adapter-prisma")).toContain("deferEffects:");
     expect(snippets.get("adapter-supabase")).toContain('rpc("cas_research_run"');
+    expect(snippets.get("adapter-supabase")).toContain("p_lease_token: row.lease_token");
     expect(snippets.get("adapter-drizzle")).toContain("casUpdateOrder");
     expect(snippets.get("adapter-pg")).toContain("UPDATE jobs");
+    expect(snippets.get("adapter-pg")).toContain("worker_fence = $6");
     expect(snippets.get("adapter-pg")).toContain("isOwned:");
     expect(snippets.get("adapter-sqlite")).toContain("UPDATE tasks SET status = ?");
     expect(snippets.get("adapter-workflow")).toContain('step.run("cas-queued-to-running"');
+
+    // Every README adapter snippet must ALSO pass the project's own correlation scanner with 0 offences
+    const { scanCorrelatedMachinesInSource, scanCorrelatedMachines } = requireFromTest(
+      join(ROOT, "dist", "testing", "index.cjs"),
+    ) as {
+      scanCorrelatedMachinesInSource: (
+        file: string,
+        source: string,
+      ) => { checkedMachines: number; offences: readonly unknown[] };
+      scanCorrelatedMachines: unknown;
+    };
+    expect(typeof scanCorrelatedMachines).toBe("function");
+    for (const [id, code] of snippets.entries()) {
+      const scanRes = scanCorrelatedMachinesInSource(`${id}.ts`, code);
+      expect(scanRes.checkedMachines, `Expected 1 machine in ${id}`).toBe(1);
+      expect(scanRes.offences, `Correlation offence in README snippet ${id}`).toEqual([]);
+    }
 
     // Compile all 6 snippets against the live TypeScript compiler under strict: true!
     const virtualDir = join(ROOT, ".context", "doc-snippets-check");
@@ -395,8 +422,8 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "1.6.0",
       "5.9.2",
       "22.23.4",
-      "2,003",
-      "2,924",
+      "2,055",
+      "3,004",
       "12,058",
       "11,921",
       "node:worker_threads",

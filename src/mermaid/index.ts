@@ -1,14 +1,14 @@
 import { InvalidMachineDefinitionError } from "../core/errors.js";
-import type {
-  AnyMachine,
-  MachineCtx,
-  MachineEffect,
-  MachineEvent,
-  MachineInternal,
-  MachineState,
+import {
+  type AnyMachine,
+  INTERNAL_SYMBOL,
+  type MachineCtx,
+  type MachineEffect,
+  type MachineEvent,
+  type MachineInternal,
+  type MachineState,
 } from "../core/types.js";
 
-const INTERNAL_KEY = Symbol.for("brainfsm.internal");
 const freeze = Object.freeze;
 
 export interface GraphEdge<State extends string, Event extends string, Effect extends string> {
@@ -37,32 +37,35 @@ export interface MermaidOptions {
 // biome-ignore lint/complexity/noBannedTypes: internal guard function reference
 function sanitizeGuardLabel(guard: Function | null): string | null {
   if (guard === null) return null;
-  const rawName = typeof guard.name === "string" ? guard.name : "";
-  if (rawName.length === 0 || rawName === "guard" || /[\r\n[\]]/.test(rawName)) {
+  const trimmed = typeof guard.name === "string" ? guard.name.trim() : "";
+  if (trimmed.length === 0 || trimmed === "guard") {
     return "guard";
   }
-  const source = Function.prototype.toString.call(guard);
-  // Inline arrow or anonymous function assigned to property has no standalone declaration name
-  const trimmed = rawName.trim();
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(trimmed)) {
-    return "guard";
-  }
-  // If someone wrote an inline function whose body contains ']' or newline and V8 inferred property name
-  if (trimmed === "guard" || (source.startsWith("(") && trimmed === "")) {
     return "guard";
   }
   return trimmed;
 }
 
 function escapeMermaidQuotedLabel(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/[\r\n]+/g, " ");
+  return value.replace(/[#";]|[\r\n\u2028\u2029]+/g, (match) => {
+    if (match === "#") return "#35;";
+    if (match === '"') return "#quot;";
+    if (match === ";") return "#59;";
+    return " ";
+  });
 }
 
 function sanitizeInlineSegment(value: string): string {
-  return value.replace(/[\r\n]+/g, " ").trim();
+  return value
+    .replace(/%%|-->|[#;]|[\r\n\u2028\u2029]+/g, (match) => {
+      if (match === "%%") return "#37;#37;";
+      if (match === "-->") return "--#62;";
+      if (match === "#") return "#35;";
+      if (match === ";") return "#59;";
+      return " ";
+    })
+    .trim();
 }
 
 export function inspectGraph<M extends AnyMachine>(
@@ -73,7 +76,7 @@ export function inspectGraph<M extends AnyMachine>(
   type Ctx = MachineCtx<M>;
   type Effect = MachineEffect<M>;
 
-  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_KEY] as
+  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
     | MachineInternal<State, Event, Ctx, Effect>
     | undefined;
   if (!internal || !Array.isArray(internal.edges)) {

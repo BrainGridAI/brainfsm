@@ -1,5 +1,6 @@
 import { safeCorrelate } from "../core/correlate.js";
 import {
+  type EffectFailureRecord,
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
@@ -8,31 +9,33 @@ import {
   OwnershipLostError,
   TransitionConflictError,
 } from "../core/errors.js";
-import type {
-  AnyMachine,
-  EventPayload,
-  MachineCtx,
-  MachineEffect,
-  MachineEvent,
-  MachineEventsMap,
-  MachineInternal,
-  MachineState,
-  PayloadMarker,
+import {
+  type AnyMachine,
+  type EventPayload,
+  INTERNAL_SYMBOL,
+  type MachineCtx,
+  type MachineEffect,
+  type MachineEvent,
+  type MachineEventsMap,
+  type MachineInternal,
+  type MachineState,
+  type PayloadMarker,
 } from "../core/types.js";
 
 export {
+  type EffectFailureRecord,
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
   InvalidRunnerConfigError,
   NoTransitionError,
   OwnershipLostError,
+  RunnerAttemptError,
   TransitionConflictError,
 } from "../core/errors.js";
 
 export const MAX_RUNNER_ATTEMPTS = 16;
 
-const INTERNAL_KEY = Symbol.for("brainfsm.internal");
 const freeze = Object.freeze;
 const EMPTY_FAILURES: readonly never[] = freeze([]);
 
@@ -63,7 +66,7 @@ export interface BrainFsmAdapter<
   Row,
   EventsMap,
 > {
-  load(key: Key): Promise<LoadedSnapshot<State, Ctx, Token, Row> | null>;
+  load(key: Key): Promise<LoadedSnapshot<State, Ctx, Token, Row> | null | undefined>;
   compareAndSet<E extends Event>(input: {
     readonly key: Key;
     readonly from: State;
@@ -94,10 +97,7 @@ export type AdapterFor<
   MachineEventsMap<M>
 >;
 
-export interface EffectFailure<Effect extends string> {
-  readonly effect: Effect;
-  readonly error: unknown;
-}
+export type EffectFailure<Effect extends string = string> = EffectFailureRecord<Effect>;
 
 export type EffectHandler<
   State extends string,
@@ -221,7 +221,12 @@ export interface Runner<M extends AnyMachine, Key, Token, Row> {
 }
 
 function formatErr(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  if (err instanceof Error) return err.message;
+  try {
+    return String(err);
+  } catch {
+    return "[unprintable thrown value]";
+  }
 }
 
 export function createRunner<M extends AnyMachine, Key, Token = undefined, Row = unknown>(
@@ -234,7 +239,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   type Effect = MachineEffect<M>;
   type EventsMap = MachineEventsMap<M>;
 
-  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_KEY] as
+  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
     | MachineInternal<State, Event, Ctx, Effect>
     | undefined;
   if (!internal || typeof internal.evaluate !== "function") {
@@ -257,20 +262,71 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     maxAttempts > MAX_RUNNER_ATTEMPTS
   ) {
     throw new InvalidRunnerConfigError(
-      `maxAttempts must be an integer between 1 and ${MAX_RUNNER_ATTEMPTS} (got ${String(config.maxAttempts)})`,
+      `maxAttempts must be an integer between 1 and ${MAX_RUNNER_ATTEMPTS} (got ${formatErr(config.maxAttempts)})`,
     );
   }
 
-  const effectHandlers = (config as { readonly effects?: Record<string, unknown> }).effects;
+  const rawEffects = (config as { readonly effects?: Record<string, unknown> }).effects;
+  const handlerTable: Record<
+    string,
+    EffectHandler<State, Event, Ctx, Key, Row, EventsMap> | undefined
+  > = Object.create(null);
+
   for (const edge of internal.edges) {
     for (const ef of edge.effects) {
-      if (typeof effectHandlers?.[ef] !== "function") {
+      const candidate =
+        rawEffects !== null && typeof rawEffects === "object" && Object.hasOwn(rawEffects, ef)
+          ? rawEffects[ef]
+          : undefined;
+      if (typeof candidate !== "function") {
         throw new InvalidRunnerConfigError(`[${machine.name}] missing effect handler for "${ef}"`);
       }
+      handlerTable[ef] = candidate as EffectHandler<State, Event, Ctx, Key, Row, EventsMap>;
     }
   }
+  freeze(handlerTable);
 
   const { adapter, logger } = config;
+
+  const safeLog = (
+    level: "info" | "warn" | "error",
+    message: string,
+    meta: Record<string, unknown>,
+  ): void => {
+    if (!logger) return;
+    try {
+      logger[level](message, meta);
+    } catch {
+      // Never allow a throwing log sink to abort CAS retries, adapter rethrows, or committed effects.
+    }
+  };
+
+  const logCorrelated = (
+    level: "info" | "warn" | "error",
+    message: string,
+    ctx: Ctx,
+    fields: Record<string, unknown>,
+  ): void => {
+    if (!logger) return;
+    const corr = safeCorrelate(internal.correlate, ctx);
+    safeLog(level, message, {
+      ...corr,
+      machineName: machine.name,
+      ...fields,
+    });
+  };
+
+  const failSimple = <Ev extends Event>(
+    reason: "NOT_FOUND" | "CONFLICT" | "OWNERSHIP_LOST",
+    event: Ev,
+    attempts: number,
+  ): DispatchFailure<State, Ev> =>
+    freeze({
+      ok: false as const,
+      reason,
+      event,
+      attempts,
+    });
 
   const loadSafe = async <Ev extends Event>(
     key: Key,
@@ -278,9 +334,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     attempt: number,
   ): Promise<LoadedSnapshot<State, Ctx, Token, Row> | null> => {
     try {
-      return await adapter.load(key);
+      const loaded = await adapter.load(key);
+      return loaded ?? null;
     } catch (err) {
-      logger?.error(`[${machine.name}] Adapter failed`, {
+      safeLog("error", `[${machine.name}] Adapter failed`, {
         machineName: machine.name,
         event,
         attempts: attempt,
@@ -298,73 +355,56 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     const opts = optionArgs[0];
     const isOwned = opts?.isOwned;
     const deferEffects = opts?.deferEffects;
+    if (isOwned !== undefined && typeof isOwned !== "function") {
+      throw new InvalidRunnerConfigError("isOwned must be a function when provided");
+    }
+    if (deferEffects !== undefined && typeof deferEffects !== "function") {
+      throw new InvalidRunnerConfigError("deferEffects must be a function when provided");
+    }
     const payloadVal = opts?.payload as EventPayload<EventsMap, Ev>;
 
     let attempt = 1;
-    const initialSnapshot: LoadedSnapshot<State, Ctx, Token, Row> | null = await loadSafe(
-      key,
-      event,
-      attempt,
-    );
+    const initialSnapshot = await loadSafe(key, event, attempt);
     if (initialSnapshot === null) {
-      return freeze({
-        ok: false as const,
-        reason: "NOT_FOUND" as const,
-        event,
-        attempts: 1,
-      });
+      return failSimple("NOT_FOUND", event, 1);
     }
     let snapshot: LoadedSnapshot<State, Ctx, Token, Row> = initialSnapshot;
 
     while (true) {
       if (isOwned && !isOwned(snapshot)) {
-        if (logger) {
-          const corr = safeCorrelate(internal.correlate, snapshot.ctx);
-          logger.warn(`[${machine.name}] Ownership lost on "${event}"`, {
-            ...corr,
-            machineName: machine.name,
-            from: snapshot.state,
-            event,
-            attempts: attempt,
-          });
-        }
-        return freeze({
-          ok: false as const,
-          reason: "OWNERSHIP_LOST" as const,
+        logCorrelated("warn", `[${machine.name}] Ownership lost on "${event}"`, snapshot.ctx, {
+          from: snapshot.state,
           event,
           attempts: attempt,
         });
+        return failSimple("OWNERSHIP_LOST", event, attempt);
       }
 
-      const { result: evalRes, guardError } = internal.evaluate(
-        snapshot.state,
-        event,
-        snapshot.ctx,
-        payloadVal,
-      );
+      const evalOutcome = internal.evaluate(snapshot.state, event, snapshot.ctx, payloadVal);
+      const evalRes = evalOutcome.result;
 
       if (!evalRes.ok) {
-        if (logger) {
-          const corr = safeCorrelate(internal.correlate, snapshot.ctx);
-          if (evalRes.reason === "NO_TRANSITION") {
-            const logFn = attempt > 1 ? logger.info.bind(logger) : logger.warn.bind(logger);
-            logFn(`[${machine.name}] NoTransition from "${snapshot.state}" on "${event}"`, {
-              ...corr,
-              machineName: machine.name,
+        if (evalRes.reason === "NO_TRANSITION") {
+          logCorrelated(
+            attempt > 1 ? "info" : "warn",
+            `[${machine.name}] NoTransition from "${snapshot.state}" on "${event}"`,
+            snapshot.ctx,
+            { from: snapshot.state, event, attempts: attempt },
+          );
+        } else {
+          logCorrelated(
+            "warn",
+            `[${machine.name}] Guard blocked from "${snapshot.state}" on "${event}"`,
+            snapshot.ctx,
+            {
               from: snapshot.state,
               event,
               attempts: attempt,
-            });
-          } else {
-            logger.warn(`[${machine.name}] Guard blocked from "${snapshot.state}" on "${event}"`, {
-              ...corr,
-              machineName: machine.name,
-              from: snapshot.state,
-              event,
-              attempts: attempt,
-              ...(guardError !== undefined ? { guardError: formatErr(guardError) } : {}),
-            });
-          }
+              ...("guardError" in evalOutcome
+                ? { guardError: formatErr(evalOutcome.guardError) }
+                : {}),
+            },
+          );
         }
         return freeze({
           ok: false as const,
@@ -390,7 +430,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           attempt,
         });
       } catch (err) {
-        logger?.error(`[${machine.name}] Adapter failed`, {
+        safeLog("error", `[${machine.name}] Adapter failed`, {
           machineName: machine.name,
           from: evalRes.from,
           to: evalRes.to,
@@ -410,13 +450,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         const committedEffects = evalRes.effects;
 
         const emitCommittedLog = (): void => {
-          if (!logger) return;
-          const corr = safeCorrelate(internal.correlate, committedCtx);
-          logger.info(
+          logCorrelated(
+            "info",
             `[${machine.name}] Transition committed: ${committedFrom} ->(${event})-> ${committedTo}`,
+            committedCtx,
             {
-              ...corr,
-              machineName: machine.name,
               from: committedFrom,
               to: committedTo,
               event,
@@ -428,12 +466,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
         const runHandlers = async (): Promise<EffectFailure<Effect>[]> => {
           const failures: EffectFailure<Effect>[] = [];
-          const typedHandlers = effectHandlers as
-            | Record<string, EffectHandler<State, Event, Ctx, Key, Row, EventsMap>>
-            | undefined;
 
           for (const effectTag of committedEffects) {
-            const handler = typedHandlers?.[effectTag];
+            const handler = handlerTable[effectTag];
             if (!handler) continue;
             try {
               await handler({
@@ -447,19 +482,19 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
                 attempts: committedAttempts,
               });
             } catch (err) {
-              if (logger) {
-                const corr = safeCorrelate(internal.correlate, committedCtx);
-                logger.error(`[${machine.name}] Effect failed: ${effectTag}`, {
-                  ...corr,
-                  machineName: machine.name,
+              logCorrelated(
+                "error",
+                `[${machine.name}] Effect failed: ${effectTag}`,
+                committedCtx,
+                {
                   from: committedFrom,
                   to: committedTo,
                   event,
                   effect: effectTag,
                   attempts: committedAttempts,
                   error: formatErr(err),
-                });
-              }
+                },
+              );
               failures.push(freeze({ effect: effectTag, error: err }));
             }
           }
@@ -478,17 +513,36 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             effectErrors: EMPTY_FAILURES,
           });
 
-          deferEffects(async () => {
-            emitCommittedLog();
-            const failures = await runHandlers();
-            if (failures.length > 0) {
-              const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
-                ...immediateResult,
-                effectErrors: freeze(failures),
-              });
-              throw new EffectsFailedError(machine.name, failedResult, failures);
-            }
-          });
+          let alreadyRan = false;
+          try {
+            deferEffects(async () => {
+              if (alreadyRan) return;
+              alreadyRan = true;
+              emitCommittedLog();
+              const failures = await runHandlers();
+              if (failures.length > 0) {
+                const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
+                  ...immediateResult,
+                  effectErrors: freeze(failures),
+                });
+                throw new EffectsFailedError(machine.name, failedResult, failures);
+              }
+            });
+          } catch (deferErr) {
+            logCorrelated(
+              "error",
+              `[${machine.name}] deferEffects registration threw after CAS write`,
+              committedCtx,
+              {
+                from: committedFrom,
+                to: committedTo,
+                event,
+                attempts: committedAttempts,
+                error: formatErr(deferErr),
+              },
+            );
+            throw deferErr;
+          }
 
           return immediateResult;
         }
@@ -508,66 +562,50 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
 
       if (casRes.current === null) {
-        return freeze({
-          ok: false as const,
-          reason: "NOT_FOUND" as const,
-          event,
-          attempts: attempt,
-        });
+        return failSimple("NOT_FOUND", event, attempt);
       }
 
       if (casRes.current !== undefined) {
         if (isOwned && !isOwned(casRes.current)) {
-          if (logger) {
-            const corr = safeCorrelate(internal.correlate, casRes.current.ctx);
-            logger.warn(`[${machine.name}] Ownership lost on "${event}"`, {
-              ...corr,
-              machineName: machine.name,
-              from: casRes.current.state,
-              event,
-              attempts: attempt,
-            });
-          }
-          return freeze({
-            ok: false as const,
-            reason: "OWNERSHIP_LOST" as const,
-            event,
-            attempts: attempt,
-          });
+          logCorrelated(
+            "warn",
+            `[${machine.name}] Ownership lost on "${event}"`,
+            casRes.current.ctx,
+            { from: casRes.current.state, event, attempts: attempt },
+          );
+          return failSimple("OWNERSHIP_LOST", event, attempt);
         }
         if (attempt >= maxAttempts) {
-          if (logger) {
-            const corr = safeCorrelate(internal.correlate, casRes.current.ctx);
-            logger.warn(`[${machine.name}] Transition conflict exhausted`, {
-              ...corr,
-              machineName: machine.name,
-              from: casRes.current.state,
-              event,
-              attempts: attempt,
-            });
-          }
-          return freeze({
-            ok: false as const,
-            reason: "CONFLICT" as const,
-            event,
-            attempts: attempt,
-          });
+          logCorrelated(
+            "warn",
+            `[${machine.name}] Transition conflict exhausted`,
+            casRes.current.ctx,
+            { from: casRes.current.state, event, attempts: attempt },
+          );
+          return failSimple("CONFLICT", event, attempt);
         }
+        logCorrelated(
+          "warn",
+          `[${machine.name}] Retryable CAS contention on "${event}"`,
+          casRes.current.ctx,
+          { from: casRes.current.state, event, attempts: attempt },
+        );
         snapshot = casRes.current;
         attempt += 1;
         continue;
       }
 
       if (attempt < maxAttempts) {
+        logCorrelated(
+          "warn",
+          `[${machine.name}] Retryable CAS contention on "${event}"`,
+          snapshot.ctx,
+          { from: snapshot.state, event, attempts: attempt },
+        );
         attempt += 1;
         const reloaded = await loadSafe(key, event, attempt);
         if (reloaded === null) {
-          return freeze({
-            ok: false as const,
-            reason: "NOT_FOUND" as const,
-            event,
-            attempts: attempt,
-          });
+          return failSimple("NOT_FOUND", event, attempt);
         }
         snapshot = reloaded;
         continue;
@@ -576,49 +614,24 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (isOwned) {
         const reloaded = await loadSafe(key, event, attempt);
         if (reloaded === null) {
-          return freeze({
-            ok: false as const,
-            reason: "NOT_FOUND" as const,
-            event,
-            attempts: attempt,
-          });
+          return failSimple("NOT_FOUND", event, attempt);
         }
         if (!isOwned(reloaded)) {
-          if (logger) {
-            const corr = safeCorrelate(internal.correlate, reloaded.ctx);
-            logger.warn(`[${machine.name}] Ownership lost on "${event}"`, {
-              ...corr,
-              machineName: machine.name,
-              from: reloaded.state,
-              event,
-              attempts: attempt,
-            });
-          }
-          return freeze({
-            ok: false as const,
-            reason: "OWNERSHIP_LOST" as const,
+          logCorrelated("warn", `[${machine.name}] Ownership lost on "${event}"`, reloaded.ctx, {
+            from: reloaded.state,
             event,
             attempts: attempt,
           });
+          return failSimple("OWNERSHIP_LOST", event, attempt);
         }
       }
 
-      if (logger) {
-        const corr = safeCorrelate(internal.correlate, snapshot.ctx);
-        logger.warn(`[${machine.name}] Transition conflict exhausted`, {
-          ...corr,
-          machineName: machine.name,
-          from: snapshot.state,
-          event,
-          attempts: attempt,
-        });
-      }
-      return freeze({
-        ok: false as const,
-        reason: "CONFLICT" as const,
+      logCorrelated("warn", `[${machine.name}] Transition conflict exhausted`, snapshot.ctx, {
+        from: snapshot.state,
         event,
         attempts: attempt,
       });
+      return failSimple("CONFLICT", event, attempt);
     }
   };
 

@@ -41,9 +41,9 @@ When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard(ct
 
 ## Cross-Module Symbol Boundary
 
-`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across module realms can fail when duplicated.
+`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
 
-`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate` and `edges`) and raw `guardError` values onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS realms inside the same V8 isolate.
+`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate` and `edges`) and raw `guardError` values onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS module graphs inside the same V8 isolate.
 
 ## Commit-Only Telemetry
 

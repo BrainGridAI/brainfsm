@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -18,6 +19,13 @@ const ROOT = process.cwd();
 const SRC_DIR = join(ROOT, "src");
 const DIST_DIR = join(ROOT, "dist");
 const K1_MAX_GZIP_BYTES = 3072;
+
+const NODE_BUILTIN_SET = new Set(
+  builtinModules.flatMap((mod) =>
+    mod.startsWith("node:") ? [mod, mod.slice(5)] : [mod, `node:${mod}`],
+  ),
+);
+const FORBIDDEN_GLOBALS = new Set(["process", "Buffer", "__dirname", "__filename"]);
 
 const ISOMORPHIC_DIRS = ["core", "runner", "mermaid"]
   .map((sub) => join(SRC_DIR, sub))
@@ -50,62 +58,66 @@ function formatDiagnostics(diagnostics) {
   });
 }
 
+function isForbiddenModuleSpec(spec) {
+  return spec.startsWith("node:") || NODE_BUILTIN_SET.has(spec);
+}
+
+function isPropertyNameIdentifier(node) {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
+  if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
+  if (ts.isPropertySignature(parent) && parent.name === node) return true;
+  if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
+  if (ts.isMethodSignature(parent) && parent.name === node) return true;
+  return false;
+}
+
 function assertIsomorphicPurity(files) {
   if (files.length === 0) return;
-
-  const forbiddenPatterns = [
-    { re: /\bfrom\s+["']node:[^"']+["']/, label: "node:* import" },
-    { re: /\bimport\s*\(\s*["']node:[^"']+["']\s*\)/, label: "dynamic node:* import" },
-    {
-      re: /\bfrom\s+["'](?:fs|path|os|crypto|url|worker_threads|child_process)["']/,
-      label: "Node builtin import",
-    },
-    { re: /\b(?:process|Buffer|__dirname|__filename)\b/, label: "Node global identifier" },
-  ];
 
   for (const file of files) {
     const src = readFileSync(file, "utf8");
     const sf = ts.createSourceFile(file, src, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+    const relPath = relative(ROOT, file);
+
     const checkNode = (node) => {
-      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteralLike(node.moduleSpecifier)
+      ) {
         const spec = node.moduleSpecifier.text;
-        if (
-          spec.startsWith("node:") ||
-          ["fs", "path", "os", "crypto", "url", "worker_threads"].includes(spec)
-        ) {
-          throw new Error(`Forbidden isomorphic import "${spec}" in ${relative(ROOT, file)}`);
+        if (isForbiddenModuleSpec(spec)) {
+          throw new Error(`Forbidden isomorphic module specifier "${spec}" in ${relPath}`);
         }
+      } else if (ts.isCallExpression(node)) {
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        const isRequireCall =
+          ts.isIdentifier(node.expression) && node.expression.text === "require";
+        if (isDynamicImport || isRequireCall) {
+          const arg0 = node.arguments[0];
+          if (arg0 && ts.isStringLiteralLike(arg0) && isForbiddenModuleSpec(arg0.text)) {
+            throw new Error(`Forbidden dynamic Node import "${arg0.text}" in ${relPath}`);
+          }
+        }
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteralLike(node.argument.literal) &&
+        isForbiddenModuleSpec(node.argument.literal.text)
+      ) {
+        throw new Error(`Forbidden Node import type "${node.argument.literal.text}" in ${relPath}`);
+      } else if (
+        ts.isIdentifier(node) &&
+        FORBIDDEN_GLOBALS.has(node.text) &&
+        !isPropertyNameIdentifier(node)
+      ) {
+        throw new Error(`Forbidden Node global identifier "${node.text}" in ${relPath}`);
       }
       ts.forEachChild(node, checkNode);
     };
     checkNode(sf);
-
-    for (const { re, label } of forbiddenPatterns) {
-      if (re.test(src)) {
-        // Double-check with TS token scan so comments/strings do not false-positive
-        const scanner = ts.createScanner(
-          ts.ScriptTarget.ES2022,
-          true,
-          ts.LanguageVariant.Standard,
-          src,
-        );
-        let tok = scanner.scan();
-        while (tok !== ts.SyntaxKind.EndOfFileToken) {
-          if (tok === ts.SyntaxKind.Identifier) {
-            const text = scanner.getTokenValue();
-            if (
-              text === "process" ||
-              text === "Buffer" ||
-              text === "__dirname" ||
-              text === "__filename"
-            ) {
-              throw new Error(`Forbidden ${label} "${text}" in ${relative(ROOT, file)}`);
-            }
-          }
-          tok = scanner.scan();
-        }
-      }
-    }
   }
 
   const program = ts.createProgram(files, {

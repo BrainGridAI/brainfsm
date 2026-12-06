@@ -13,6 +13,7 @@ import {
   NoTransitionError,
   OwnershipLostError,
   payload,
+  safeCorrelate,
   TransitionConflictError,
 } from "../../src/index.js";
 
@@ -538,5 +539,63 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     expect(() => {
       (researchRunMachine.events as string[]).reverse();
     }).toThrow(TypeError);
+  });
+
+  it("isolates revoked Proxy returns in safeCorrelate, keeps re-entrant guard errors uncoupled, and formats descriptive errors", () => {
+    const { proxy, revoke } = Proxy.revocable({ runId: "r-1" }, {});
+    revoke();
+    expect(safeCorrelate(() => proxy, {})).toEqual({});
+
+    let checkInner = true;
+    const reentrantMachine = defineMachine({
+      name: "reentrant",
+      context: context<{ readonly depth: number }>(),
+      events: { STEP: null, THROW_UNDEF: null },
+      initial: "A",
+      transitions: {
+        A: {
+          STEP: [
+            {
+              to: "B",
+              guard: ({ ctx }) => {
+                if (checkInner && ctx.depth === 0) {
+                  checkInner = false;
+                  reentrantMachine.transition("A", "THROW_UNDEF", { depth: 1 });
+                }
+                return false;
+              },
+            },
+          ],
+          THROW_UNDEF: [
+            {
+              to: "B",
+              guard: () => {
+                throw undefined;
+              },
+            },
+          ],
+        },
+        B: {},
+      },
+    });
+
+    try {
+      reentrantMachine.assert("A", "STEP", { depth: 0 });
+      expect.unreachable("Expected GuardBlockedError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(GuardBlockedError);
+      expect((err as GuardBlockedError).cause).toBeUndefined();
+      expect((err as GuardBlockedError).message).toContain("Guard blocked");
+    }
+
+    const noTrans = new NoTransitionError("m", "IDLE", "STOP", ["START"]);
+    expect(noTrans.message).toContain("No transition");
+    expect(noTrans.message).toContain("START");
+
+    const effErr = new EffectsFailedError("m", { to: "B" }, [
+      { effect: "SEND_MAIL", error: new Error("smtp down") },
+    ]);
+    expect(effErr.message).toContain("Committed");
+    expect(effErr.message).toContain("SEND_MAIL");
   });
 });

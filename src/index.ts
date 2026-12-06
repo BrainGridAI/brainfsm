@@ -20,6 +20,7 @@ export {
   MachineVerificationError,
   NoTransitionError,
   OwnershipLostError,
+  RunnerAttemptError,
   TransitionConflictError,
 } from "./core/errors.js";
 export { context, defineMachine, payload } from "./core/machine.js";

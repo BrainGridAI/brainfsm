@@ -67,7 +67,11 @@ export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
     event: string,
     validEvents: readonly string[] = [],
   ) {
-    super("NO_TRANSITION", "NoTransitionError", `[${machineName}] ${from} -> ${event}`);
+    super(
+      "NO_TRANSITION",
+      "NoTransitionError",
+      `[${machineName}] No transition from "${from}" on "${event}" (valid: ${validEvents.join(", ") || "none"})`,
+    );
     this.machineName = machineName;
     this.from = from;
     this.event = event;
@@ -80,42 +84,47 @@ export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
   readonly from: string;
   readonly event: string;
   constructor(machineName: string, from: string, event: string, cause?: unknown) {
-    super("GUARD_BLOCKED", "GuardBlockedError", `[${machineName}] ${from} -> ${event}`, cause);
+    super(
+      "GUARD_BLOCKED",
+      "GuardBlockedError",
+      `[${machineName}] Guard blocked "${from}" -> "${event}"`,
+      cause,
+    );
     this.machineName = machineName;
     this.from = from;
     this.event = event;
   }
 }
 
-class AttemptErr<
-  C extends "ENTITY_NOT_FOUND" | "TRANSITION_CONFLICT" | "OWNERSHIP_LOST",
-> extends BrainFsmError<C> {
+export class RunnerAttemptError<
+  Code extends "ENTITY_NOT_FOUND" | "TRANSITION_CONFLICT" | "OWNERSHIP_LOST",
+> extends BrainFsmError<Code> {
   readonly machineName: string;
   readonly event: string;
   readonly attempts: number;
-  constructor(code: C, name: string, machineName: string, event: string, attempts = 1) {
-    super(code, name, `[${machineName}] ${code} on ${event} (${attempts})`);
+  constructor(code: Code, name: string, machineName: string, event: string, attempts = 1) {
+    super(code, name, `[${machineName}] ${code} on "${event}" after ${attempts} attempt(s)`);
     this.machineName = machineName;
     this.event = event;
     this.attempts = attempts;
   }
 }
 
-export class EntityNotFoundError extends AttemptErr<"ENTITY_NOT_FOUND"> {
-  constructor(m: string, e: string, a = 1) {
-    super("ENTITY_NOT_FOUND", "EntityNotFoundError", m, e, a);
+export class EntityNotFoundError extends RunnerAttemptError<"ENTITY_NOT_FOUND"> {
+  constructor(machineName: string, event: string, attempts = 1) {
+    super("ENTITY_NOT_FOUND", "EntityNotFoundError", machineName, event, attempts);
   }
 }
 
-export class TransitionConflictError extends AttemptErr<"TRANSITION_CONFLICT"> {
-  constructor(m: string, e: string, a = 1) {
-    super("TRANSITION_CONFLICT", "TransitionConflictError", m, e, a);
+export class TransitionConflictError extends RunnerAttemptError<"TRANSITION_CONFLICT"> {
+  constructor(machineName: string, event: string, attempts = 1) {
+    super("TRANSITION_CONFLICT", "TransitionConflictError", machineName, event, attempts);
   }
 }
 
-export class OwnershipLostError extends AttemptErr<"OWNERSHIP_LOST"> {
-  constructor(m: string, e: string, a = 1) {
-    super("OWNERSHIP_LOST", "OwnershipLostError", m, e, a);
+export class OwnershipLostError extends RunnerAttemptError<"OWNERSHIP_LOST"> {
+  constructor(machineName: string, event: string, attempts = 1) {
+    super("OWNERSHIP_LOST", "OwnershipLostError", machineName, event, attempts);
   }
 }
 
@@ -127,7 +136,7 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
     super(
       "EFFECTS_FAILED",
       "EffectsFailedError",
-      `[${machineName}] ${errors.map((e) => e.effect).join(",")}`,
+      `[${machineName}] Committed, post-commit effect(s) failed: ${errors.map((e) => e.effect).join(", ")}`,
     );
     this.machineName = machineName;
     this.result = result;
