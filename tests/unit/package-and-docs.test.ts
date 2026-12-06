@@ -11,12 +11,10 @@ const ROOT = resolve(import.meta.dirname, "..", "..");
 const requireFromTest = createRequire(import.meta.url);
 
 beforeAll(() => {
-  if (!existsSync(join(ROOT, "dist", "index.mjs"))) {
-    execFileSync(process.execPath, [join(ROOT, "scripts", "build.mjs")], {
-      cwd: ROOT,
-      stdio: "pipe",
-    });
-  }
+  execFileSync(process.execPath, [join(ROOT, "scripts", "build.mjs")], {
+    cwd: ROOT,
+    stdio: "pipe",
+  });
 });
 
 function walkFiles(dir: string): string[] {
@@ -236,15 +234,19 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(report.contenders).toHaveLength(9);
     const byId = new Map(report.contenders.map((c) => [c.id, c]));
 
+    const readPkgVersion = (pkgDir: string) =>
+      (JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { version: string })
+        .version;
+
     const expectedVersions: Record<string, string> = {
-      "brainfsm-transition": "0.1.0",
-      "xstate-transition": "5.33.5",
-      "xstate-actor": "5.33.5",
-      robot3: "1.4.0",
-      "zag-core": "1.49.0",
-      "xstate-store": "4.3.0",
-      "typescript-fsm": "1.6.0",
-      "ts-pattern": "5.9.2",
+      "brainfsm-transition": readPkgVersion(ROOT),
+      "xstate-transition": readPkgVersion(join(ROOT, "node_modules", "xstate")),
+      "xstate-actor": readPkgVersion(join(ROOT, "node_modules", "xstate")),
+      robot3: readPkgVersion(join(ROOT, "node_modules", "robot3")),
+      "zag-core": readPkgVersion(join(ROOT, "node_modules", "@zag-js", "core")),
+      "xstate-store": readPkgVersion(join(ROOT, "node_modules", "@xstate", "store")),
+      "typescript-fsm": readPkgVersion(join(ROOT, "node_modules", "typescript-fsm")),
+      "ts-pattern": readPkgVersion(join(ROOT, "node_modules", "ts-pattern")),
       "worker-threads": process.versions.node,
     };
 
@@ -271,10 +273,16 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const xstateStateless = byId.get("xstate-transition");
     expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(12_000);
 
-    // Verify README reports the exact deterministic tree-shaken and core-closure gzip bytes measured by bench-report
+    // Verify README anchors the exact deterministic tree-shaken and core-closure gzip bytes to the brainfsm row
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
-    expect(readme).toContain(brain.treeShakenGzipBytes.toLocaleString("en-US"));
-    expect(readme).toContain(brain.packageClosureGzipBytes.toLocaleString("en-US"));
+    const brainTreeFmt = brain.treeShakenGzipBytes.toLocaleString("en-US");
+    const brainClosureFmt = brain.packageClosureGzipBytes.toLocaleString("en-US");
+    const brainRowLine = readme
+      .split("\n")
+      .find((line) => line.startsWith("| **`brainfsm` (`transition`, unguarded)** |"));
+    expect(brainRowLine).toBeDefined();
+    expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
+    expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
 
     for (const rivalId of [
       "xstate-transition",
@@ -432,7 +440,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "5.9.2",
       "22.23.4",
       "2,125",
-      "3,064",
+      "3,048",
       "12,058",
       "11,921",
       "node:worker_threads",

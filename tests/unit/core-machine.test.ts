@@ -598,22 +598,59 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     expect(effErr.message).toContain("Committed");
     expect(effErr.message).toContain("SEND_MAIL");
 
-    // Snapshot config getters once (no TOCTOU drift) and reject non-string effect elements
+    // Snapshot config getters once (no TOCTOU drift), freeze guard input, and snapshot effect elements once
+    let nameReads = 0;
     let initialReads = 0;
+    let effectElemReads = 0;
+    let guardInputFrozen = false;
+    const singleReadEffects: string[] = [];
+    Object.defineProperty(singleReadEffects, "0", {
+      enumerable: true,
+      get() {
+        effectElemReads += 1;
+        return effectElemReads === 1 ? "EFF_OK" : (123 as unknown as string);
+      },
+    });
     const getterMachine = defineMachine({
-      name: "getterOnce",
+      get name(): string {
+        nameReads += 1;
+        return nameReads === 1 ? "getterOnce" : "";
+      },
       events: { GO: null },
       get initial(): "A" {
         initialReads += 1;
         return (initialReads === 1 ? "A" : "GHOST") as "A";
       },
       transitions: {
-        A: { GO: [{ to: "B" }] },
+        A: {
+          GO: [
+            {
+              to: "B",
+              guard: (inp) => {
+                guardInputFrozen = Object.isFrozen(inp);
+                return true;
+              },
+              effects: singleReadEffects,
+            },
+          ],
+        },
         B: {},
       },
     });
+    expect(getterMachine.name).toBe("getterOnce");
     expect(getterMachine.initial).toBe("A");
+    expect(nameReads).toBe(1);
     expect(initialReads).toBe(1);
+    expect(effectElemReads).toBe(1);
+    const getterRes = getterMachine.transition("A", "GO", {});
+    expect(getterRes).toEqual({
+      ok: true,
+      from: "A",
+      to: "B",
+      event: "GO",
+      effects: ["EFF_OK"],
+    });
+    expect(guardInputFrozen).toBe(true);
 
     expect(() =>
       defineMachine({

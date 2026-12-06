@@ -83,9 +83,7 @@ When one business operation transitions two related rows inside one SQL transact
 Scope `afterCommit` inside each transaction attempt (clearing it on transaction retries) and run every deferred callback after `COMMIT` settles so one machine's effect error never skips another committed machine's effects:
 
 ```ts
-let committedCallbacks: Array<() => Promise<void>> = [];
-
-await db.transaction(async (tx) => {
+const committedCallbacks = await db.transaction(async (tx) => {
   const attemptCallbacks: Array<() => Promise<void>> = [];
 
   await attemptRunner.dispatchOrThrow(
@@ -99,7 +97,7 @@ await db.transaction(async (tx) => {
     { deferEffects: (run) => attemptCallbacks.push(run) },
   );
 
-  committedCallbacks = attemptCallbacks;
+  return attemptCallbacks;
 });
 
 const effectFailures: unknown[] = [];
@@ -115,7 +113,7 @@ if (effectFailures.length > 0) {
 }
 ```
 
-If `workspaceRunner.dispatchOrThrow` fails and rolls back `db.transaction`, `committedCallbacks` stays empty: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run.
+If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run.
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 

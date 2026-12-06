@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,125` B tree-shaken gzip (`3,064` B full core closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,125` B tree-shaken gzip (`3,048` B full core closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -208,17 +208,19 @@ Unguarded `machine.transition(state, event, ctx)` executes two frozen `Object.cr
 
 Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm bench:report`) on Node.js `22.23.4` (`darwin/arm64`, `--expose-gc`), executing the identical `5`-step `researchRun` lifecycle (`DRAFT -> QUEUED -> DISPATCHING -> RUNNING -> SYNTHESIZING -> COMPLETED`, normalized per transition) and bundling each contender's minimal browser machine entrypoint with `esbuild@0.28.2` + `zlib.gzipSync(..., { level: 9 })`:
 
-| Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Package `dist` Closure Gzip (`B`) |
+| Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,125`** | **`3,064`** |
-| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `49.09` | `20,372,304` | `3.9x` | `1,232` | `1,495` |
-| `ts-pattern` (`match([state, event])`) | `5.9.2` | `346.06` | `2,889,690` | `27.2x` | `1,816` | `5,555` |
-| `robot3` (`interpret + send`) | `1.4.0` | `582.36` | `1,717,153` | `45.8x` | `1,024` | `1,879` |
-| `@xstate/store` (`createStore + send`) | `4.3.0` | `695.34` | `1,438,145` | `54.7x` | `2,994` | `16,313` |
-| `@zag-js/core` (`findTransition`) | `1.49.0` | `708.49` | `1,411,459` | `55.7x` | `747` | `3,947` |
-| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,546.65` | `392,673` | `200.4x` | `11,921` | `157,292` |
-| `xstate` v5 (stateless `transition`) | `5.33.5` | `7,711.34` | `129,679` | `606.7x` | `12,058` | `157,292` |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,125`** | **`3,048`** |
+| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `49.09` | `20,372,304` | `3.9x` | `1,232` | `1,207` |
+| `ts-pattern` (`match([state, event])`) | `5.9.2` | `346.06` | `2,889,690` | `27.2x` | `1,816` | `2,680` |
+| `robot3` (`interpret + send`) | `1.4.0` | `582.36` | `1,717,153` | `45.8x` | `1,024` | `1,259` |
+| `@xstate/store` (`createStore + send`) | `4.3.0` | `695.34` | `1,438,145` | `54.7x` | `2,994` | `4,373` |
+| `@zag-js/core` (`findTransition`) | `1.49.0` | `708.49` | `1,411,459` | `55.7x` | `747` | `16,456` |
+| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,546.65` | `392,673` | `200.4x` | `11,921` | `15,018` |
+| `xstate` v5 (stateless `transition`) | `5.33.5` | `7,711.34` | `129,679` | `606.7x` | `12,058` | `15,018` |
 | `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `147,152.92` | `6,796` | `11,577.7x` | `0` | `0` |
+
+*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step). `Entry Closure Gzip` measures each package's single root ESM entrypoint transitive closure (`dist/index.mjs` for `brainfsm`, `esbuild` root ESM bundle with `treeShaking: false` for npm rivals) so dual ESM/CJS `dist/` directories are never double-counted.
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
@@ -855,12 +857,12 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 
 ## API Summary
 
-| Subpath | Exports |
+| Subpath | Runtime Exports & Key Types |
 | --- | --- |
-| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError` |
-| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `AdapterFor`, `BrainFsmAdapter`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError` |
-| `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `MachineVerificationError`, `MachineCorrelationError` |
-| `brainfsm/mermaid` | `inspectGraph`, `toMermaid` |
+| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineConfig`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `BrainFsmErrorCode` |
+| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `BrainFsmAdapter`, `Runner`, `RunnerConfig`, `DispatchSuccess`, `DispatchFailure`, `EffectHandler`, `FsmLogger` |
+| `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation` |
+| `brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions` |
 
 ## License
 

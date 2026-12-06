@@ -647,11 +647,14 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(effectCalls).toBe(0);
       expect(logger.warns.filter((w) => w.message.includes("NoTransition"))).toHaveLength(0);
 
+      // Reset session to STREAMING with fence 7 so dispatchOrThrow exercises the mid-flight rotation path too
+      db.prepare("UPDATE sessions SET status = 'STREAMING', turn_fence = 7 WHERE id = 's1'").run();
       await expect(
         runner.dispatchOrThrow({ tenantId: "kernos", id: "s1" }, "TURN_COMPLETED", {
           isOwned: (snap) => snap.token === 7,
         }),
       ).rejects.toThrowError(OwnershipLostError);
+      expect(casCalls).toBe(2);
     });
   });
 
@@ -918,6 +921,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       });
 
       let midTransactionAttemptStatus: string | undefined;
+      let midTransactionEffectsCount = -1;
+      let midTransactionCommitLogsCount = -1;
       async function runCoordinatedTransaction(): Promise<void> {
         const staged: Array<() => Promise<void>> = [];
         const deferEffects = (fn: () => Promise<void>) => {
@@ -939,6 +944,10 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           await wsRunner.dispatchOrThrow({ tenantId: "kernos", id: "ws-1" }, "DEPLOY_READY", {
             deferEffects,
           });
+          midTransactionEffectsCount = executedEffects.length;
+          midTransactionCommitLogsCount = logger.infos.filter((entry) =>
+            entry.message.includes("Transition committed"),
+          ).length;
           db.exec("COMMIT");
         } catch (err) {
           db.exec("ROLLBACK");
@@ -956,6 +965,10 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         executedEffects,
         runCoordinatedTransaction,
         getMidTransactionAttemptStatus: () => midTransactionAttemptStatus,
+        getMidTransactionCounts: () => ({
+          effects: midTransactionEffectsCount,
+          commitLogs: midTransactionCommitLogsCount,
+        }),
       };
     }
 
@@ -966,10 +979,12 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         executedEffects,
         runCoordinatedTransaction,
         getMidTransactionAttemptStatus,
+        getMidTransactionCounts,
       } = setupMultiMachineDb("PUBLISHING");
 
       await runCoordinatedTransaction();
       expect(getMidTransactionAttemptStatus()).toBe("READY");
+      expect(getMidTransactionCounts()).toEqual({ effects: 0, commitLogs: 0 });
 
       const attemptRow = db
         .prepare("SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'")
@@ -1528,14 +1543,22 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
 
       const logger = createSpyLogger();
       const fired: string[] = [];
+      let badAdapterErr: Error | undefined;
       let shouldThrowHostileAdapter = false;
 
       const runner = createRunner(hostileMachine, {
-        logger,
+        logger: {
+          info(msg, meta) {
+            logger.info(msg, meta);
+            return Promise.reject(new Error("async-log-rejected")) as unknown as undefined;
+          },
+          warn: logger.warn,
+          error: logger.error,
+        },
         adapter: {
           async load(key: TenantKey) {
             if (shouldThrowHostileAdapter) {
-              const badAdapterErr = new Error("orig");
+              badAdapterErr = new Error("orig");
               Object.defineProperty(badAdapterErr, "message", {
                 get() {
                   throw new Error("getter-explosion");
@@ -1591,14 +1614,29 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       }
       expect(fired).toEqual(["E1", "E2"]);
 
-      // 3. Hostile Error.message getter on adapter error still rethrows original adapter error
+      // 3. Hostile Error.message getter on adapter error rethrows the exact original adapter error instance
       shouldThrowHostileAdapter = true;
-      await expect(runner.dispatch({ tenantId: "kernos", id: "1" }, "GO")).rejects.toBeInstanceOf(
-        Error,
-      );
+      let rethrownAdapterErr: unknown;
+      try {
+        await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
+      } catch (err) {
+        rethrownAdapterErr = err;
+      }
+      expect(rethrownAdapterErr).toBe(badAdapterErr);
       shouldThrowHostileAdapter = false;
 
-      // 4. dispatchOrThrow GuardBlockedError preserves thrown guard error on .cause
+      // 4. Async/Promise-returning isOwned passed via cast fails closed as OWNERSHIP_LOST (never truthy-passes)
+      const asyncOwnedRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+        isOwned: (async () => true) as unknown as () => boolean,
+      });
+      expect(asyncOwnedRes).toEqual({
+        ok: false,
+        reason: "OWNERSHIP_LOST",
+        event: "GO",
+        attempts: 1,
+      });
+
+      // 5. dispatchOrThrow GuardBlockedError preserves thrown guard error on .cause
       try {
         await runner.dispatchOrThrow({ tenantId: "kernos", id: "1" }, "GUARD_THROW");
         expect.unreachable("Expected GuardBlockedError");

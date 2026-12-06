@@ -31,28 +31,24 @@ export interface CorrelationOffenceRecord {
 
 export class BrainFsmError<Code extends BrainFsmErrorCode = BrainFsmErrorCode> extends Error {
   readonly code: Code;
-  constructor(code: Code, name: string, message: string, cause?: unknown) {
+  constructor(code: Code, message: string, cause?: unknown) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.code = code;
-    this.name = name;
+    this.name = new.target.name;
   }
 }
 
 export class InvalidMachineDefinitionError extends BrainFsmError<"INVALID_MACHINE_DEFINITION"> {
   readonly machineName: string;
   constructor(machineName: string, detail: string) {
-    super(
-      "INVALID_MACHINE_DEFINITION",
-      "InvalidMachineDefinitionError",
-      `[${machineName}] ${detail}`,
-    );
+    super("INVALID_MACHINE_DEFINITION", `[${machineName}] ${detail}`);
     this.machineName = machineName;
   }
 }
 
 export class InvalidRunnerConfigError extends BrainFsmError<"INVALID_RUNNER_CONFIG"> {
   constructor(detail: string) {
-    super("INVALID_RUNNER_CONFIG", "InvalidRunnerConfigError", detail);
+    super("INVALID_RUNNER_CONFIG", detail);
   }
 }
 
@@ -69,7 +65,6 @@ export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
   ) {
     super(
       "NO_TRANSITION",
-      "NoTransitionError",
       `[${machineName}] No transition from "${from}" on "${event}" (valid: ${validEvents.join(", ") || "none"})`,
     );
     this.machineName = machineName;
@@ -84,12 +79,7 @@ export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
   readonly from: string;
   readonly event: string;
   constructor(machineName: string, from: string, event: string, cause?: unknown) {
-    super(
-      "GUARD_BLOCKED",
-      "GuardBlockedError",
-      `[${machineName}] Guard blocked "${from}" -> "${event}"`,
-      cause,
-    );
+    super("GUARD_BLOCKED", `[${machineName}] Guard blocked "${from}" -> "${event}"`, cause);
     this.machineName = machineName;
     this.from = from;
     this.event = event;
@@ -102,8 +92,8 @@ export class RunnerAttemptError<
   readonly machineName: string;
   readonly event: string;
   readonly attempts: number;
-  constructor(code: Code, name: string, machineName: string, event: string, attempts = 1) {
-    super(code, name, `[${machineName}] ${code} on "${event}" after ${attempts} attempt(s)`);
+  constructor(code: Code, machineName: string, event: string, attempts = 1) {
+    super(code, `[${machineName}] ${code} on "${event}" after ${attempts} attempt(s)`);
     this.machineName = machineName;
     this.event = event;
     this.attempts = attempts;
@@ -112,19 +102,19 @@ export class RunnerAttemptError<
 
 export class EntityNotFoundError extends RunnerAttemptError<"ENTITY_NOT_FOUND"> {
   constructor(machineName: string, event: string, attempts = 1) {
-    super("ENTITY_NOT_FOUND", "EntityNotFoundError", machineName, event, attempts);
+    super("ENTITY_NOT_FOUND", machineName, event, attempts);
   }
 }
 
 export class TransitionConflictError extends RunnerAttemptError<"TRANSITION_CONFLICT"> {
   constructor(machineName: string, event: string, attempts = 1) {
-    super("TRANSITION_CONFLICT", "TransitionConflictError", machineName, event, attempts);
+    super("TRANSITION_CONFLICT", machineName, event, attempts);
   }
 }
 
 export class OwnershipLostError extends RunnerAttemptError<"OWNERSHIP_LOST"> {
   constructor(machineName: string, event: string, attempts = 1) {
-    super("OWNERSHIP_LOST", "OwnershipLostError", machineName, event, attempts);
+    super("OWNERSHIP_LOST", machineName, event, attempts);
   }
 }
 
@@ -135,7 +125,6 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
   constructor(machineName: string, result: Result, errors: readonly EffectFailureRecord[] = []) {
     super(
       "EFFECTS_FAILED",
-      "EffectsFailedError",
       `[${machineName}] Committed, post-commit effect(s) failed: ${errors.map((e) => e.effect).join(", ")}`,
     );
     this.machineName = machineName;
@@ -150,7 +139,6 @@ export class MachineVerificationError extends BrainFsmError<"MACHINE_VERIFICATIO
   constructor(machineName: string, violations: readonly GraphViolationRecord[]) {
     super(
       "MACHINE_VERIFICATION_FAILED",
-      "MachineVerificationError",
       `[${machineName}] ${violations.map((v) => v.message).join("; ")}`,
     );
     this.machineName = machineName;
@@ -163,7 +151,6 @@ export class MachineCorrelationError extends BrainFsmError<"MACHINE_CORRELATION_
   constructor(offences: readonly CorrelationOffenceRecord[]) {
     super(
       "MACHINE_CORRELATION_FAILED",
-      "MachineCorrelationError",
       offences.map((o) => `${o.file} [${o.machineName}]: ${o.reason}`).join("; "),
     );
     this.offences = offences;

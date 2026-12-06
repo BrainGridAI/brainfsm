@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
@@ -33,7 +32,6 @@ if (typeof globalThis.gc !== "function") {
 }
 
 const ROOT = process.cwd();
-const requireFromRoot = createRequire(join(ROOT, "package.json"));
 const { context, defineMachine } = await import(join(ROOT, "dist", "index.mjs"));
 
 function readInstalledVersion(pkgName) {
@@ -47,24 +45,23 @@ function readInstalledVersion(pkgName) {
   return JSON.parse(readFileSync(pkgJsonPath, "utf8")).version;
 }
 
-function measureDirJsGzipBytes(dirPath) {
-  const chunks = [];
-  function walk(cur) {
-    for (const entry of readdirSync(cur, { withFileTypes: true })) {
-      const full = join(cur, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (
-        entry.isFile() &&
-        (entry.name.endsWith(".mjs") || entry.name.endsWith(".js")) &&
-        !entry.name.endsWith(".map")
-      ) {
-        chunks.push(readFileSync(full, "utf8"));
-      }
-    }
-  }
-  walk(dirPath);
-  return gzipSync(Buffer.from(chunks.join("\n"), "utf8"), { level: 9 }).byteLength;
+function measurePackageEntryClosureGzipBytes(packageName) {
+  const res = buildSync({
+    stdin: {
+      contents: `export * from ${JSON.stringify(packageName)};`,
+      resolveDir: ROOT,
+      sourcefile: "closure-entry.ts",
+      loader: "ts",
+    },
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: "es2022",
+    minify: true,
+    treeShaking: false,
+    write: false,
+  });
+  return gzipSync(res.outputFiles[0].contents, { level: 9 }).byteLength;
 }
 
 function measureTransitiveClosureGzipBytes(entryFile) {
@@ -597,45 +594,39 @@ const xstateActorBundle = measureTreeShakenBundle(`
   const m = createMachine({ id: "r", initial: "A", states: { A: { on: { GO: "B" } }, B: {} } });
   export default () => createActor(m).start();
 `);
-const xstateClosureGzip = measureDirJsGzipBytes(join(ROOT, "node_modules", "xstate", "dist"));
+const xstateClosureGzip = measurePackageEntryClosureGzipBytes("xstate");
 
 const robotBundle = measureTreeShakenBundle(`
   import { createMachine, interpret, state, transition } from "robot3";
   const m = createMachine("A", { A: state(transition("GO", "B")), B: state() });
   export default () => interpret(m, () => {});
 `);
-const robotClosureGzip = gzipSync(readFileSync(requireFromRoot.resolve("robot3")), {
-  level: 9,
-}).byteLength;
+const robotClosureGzip = measurePackageEntryClosureGzipBytes("robot3");
 
 const zagBundle = measureTreeShakenBundle(`
   import { createMachine, findTransition } from "@zag-js/core";
   const m = createMachine({ initialState: () => "A", states: { A: { on: { GO: { target: "B" } } }, B: {} } });
   export default () => findTransition(m, "A", "GO");
 `);
-const zagClosureGzip = measureDirJsGzipBytes(join(ROOT, "node_modules", "@zag-js", "core", "dist"));
+const zagClosureGzip = measurePackageEntryClosureGzipBytes("@zag-js/core");
 
 const xstateStoreBundle = measureTreeShakenBundle(`
   import { createStore } from "@xstate/store";
   export default () => createStore({ context: { s: "A" }, on: { GO: (c) => ({ ...c, s: "B" }) } });
 `);
-const xstateStoreClosureGzip = measureDirJsGzipBytes(
-  join(ROOT, "node_modules", "@xstate", "store", "dist"),
-);
+const xstateStoreClosureGzip = measurePackageEntryClosureGzipBytes("@xstate/store");
 
 const tfsmBundle = measureTreeShakenBundle(`
   import { SyncStateMachine, t } from "typescript-fsm";
   export default () => new SyncStateMachine("A", [t("A", "GO", "B")]);
 `);
-const tfsmClosureGzip = measureDirJsGzipBytes(join(ROOT, "node_modules", "typescript-fsm", "dist"));
+const tfsmClosureGzip = measurePackageEntryClosureGzipBytes("typescript-fsm");
 
 const tsPatternBundle = measureTreeShakenBundle(`
   import { match } from "ts-pattern";
   export default (s: string, e: string) => match([s, e]).with(["A", "GO"], () => "B").otherwise(() => s);
 `);
-const tsPatternClosureGzip = measureDirJsGzipBytes(
-  join(ROOT, "node_modules", "ts-pattern", "dist"),
-);
+const tsPatternClosureGzip = measurePackageEntryClosureGzipBytes("ts-pattern");
 
 const contenders = [
   {

@@ -624,6 +624,65 @@ function parseExportedProjections(
   return projections;
 }
 
+const METHOD_MODIFIERS = new Set([
+  "public",
+  "private",
+  "protected",
+  "readonly",
+  "static",
+  "async",
+  "override",
+  "abstract",
+  "get",
+  "set",
+  "*",
+]);
+
+function isClassOrObjectMethodHeader(tokens: readonly CodeToken[], openParenIdx: number): boolean {
+  let k = openParenIdx - 1;
+  // Optional `<TypeParams>` before `(`
+  if (tokens[k]?.text === ">") {
+    let ad = 1;
+    k--;
+    while (k >= 0 && ad > 0) {
+      if (tokens[k]?.text === ">") ad++;
+      else if (tokens[k]?.text === "<") ad--;
+      k--;
+    }
+  }
+  // Method name: identifier, string literal, or `[computed]`
+  if (tokens[k]?.text === "]") {
+    let kd = 1;
+    k--;
+    while (k >= 0 && kd > 0) {
+      if (tokens[k]?.text === "]") kd++;
+      else if (tokens[k]?.text === "[") kd--;
+      k--;
+    }
+  } else if (tokens[k]?.kind === "id" || tokens[k]?.kind === "str") {
+    const nameTok = tokens[k]?.text ?? "";
+    if (
+      nameTok === "if" ||
+      nameTok === "for" ||
+      nameTok === "while" ||
+      nameTok === "switch" ||
+      nameTok === "catch" ||
+      nameTok === "with"
+    ) {
+      return false;
+    }
+    k--;
+  } else {
+    return false;
+  }
+
+  while (k >= 0 && METHOD_MODIFIERS.has(tokens[k]?.text ?? "")) {
+    k--;
+  }
+  const prev = tokens[k]?.text ?? "";
+  return prev === "{" || prev === ";" || prev === "}" || prev === ",";
+}
+
 function collectParamListSpans(tokens: readonly CodeToken[]): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -647,17 +706,29 @@ function collectParamListSpans(tokens: readonly CodeToken[]): Array<[number, num
     if (t === "(") {
       const closeParen = findMatchingIndex(tokens, i, "(", ")");
       if (closeParen !== -1) {
+        const isMethod = isClassOrObjectMethodHeader(tokens, i);
         let scan = closeParen + 1;
         let ad = 0;
         let bd = 0;
         let pd = 0;
+        let kd = 0;
         while (scan < tokens.length) {
           const st = tokens[scan]?.text ?? "";
-          if (st === "=>" && ad === 0 && bd === 0 && pd === 0) {
+          if (st === "=>" && ad === 0 && bd === 0 && pd === 0 && kd === 0) {
             spans.push([i, closeParen]);
             break;
           }
-          if ((st === ";" || st === "," || st === "{") && ad === 0 && bd === 0 && pd === 0) {
+          if (st === "{" && ad === 0 && bd === 0 && pd === 0 && kd === 0) {
+            if (isMethod) spans.push([i, closeParen]);
+            break;
+          }
+          if (
+            (st === ";" || st === "," || st === "=") &&
+            ad === 0 &&
+            bd === 0 &&
+            pd === 0 &&
+            kd === 0
+          ) {
             break;
           }
           if (st === "<") ad++;
@@ -666,6 +737,8 @@ function collectParamListSpans(tokens: readonly CodeToken[]): Array<[number, num
           else if (st === "}") bd--;
           else if (st === "(") pd++;
           else if (st === ")") pd--;
+          else if (st === "[") kd++;
+          else if (st === "]") kd--;
           scan++;
         }
       }
@@ -904,6 +977,8 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
 
   const accountedModuleCalls = new Set<number>();
 
+  const exportedAliasNames = new Set<string>();
+
   // Pass 2: Variable aliases, namespace copies, `require(...)`/`await import(...)`, and destructuring
   let changed = true;
   while (changed) {
@@ -911,6 +986,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i]?.text;
       if (t !== "const" && t !== "let" && t !== "var") continue;
+      const isExported = tokens[i - 1]?.text === "export";
 
       if (tokens[i + 1]?.kind === "id" && tokens[i + 2]?.text === "=") {
         const lhsIdx = i + 1;
@@ -925,6 +1001,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
           accountedModuleCalls.add(modCall.callOpenIdx);
           if (isPotentialMachineModuleSpecifier(modCall.spec)) {
             accounted.add(lhsIdx);
+            if (isExported) exportedAliasNames.add(lhsName);
             if (!namespaces.has(lhsName)) {
               namespaces.add(lhsName);
               changed = true;
@@ -937,6 +1014,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
         if (rhs1?.kind === "id" && namespaces.has(rhs1.text) && isArrowStatementEndToken(rhs2)) {
           accounted.add(lhsIdx);
           accounted.add(i + 3);
+          if (isExported) exportedAliasNames.add(lhsName);
           if (!namespaces.has(lhsName)) {
             namespaces.add(lhsName);
             changed = true;
@@ -948,6 +1026,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
         if (rhs1?.kind === "id" && direct.has(rhs1.text) && isArrowStatementEndToken(rhs2)) {
           accounted.add(lhsIdx);
           accounted.add(i + 3);
+          if (isExported) exportedAliasNames.add(lhsName);
           if (!direct.has(lhsName)) {
             direct.add(lhsName);
             changed = true;
@@ -966,6 +1045,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
           accounted.add(lhsIdx);
           accounted.add(i + 3);
           accounted.add(i + 5);
+          if (isExported) exportedAliasNames.add(lhsName);
           if (!direct.has(lhsName)) {
             direct.add(lhsName);
             changed = true;
@@ -998,6 +1078,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
                 const aliasName = tokens[k + 2]?.text ?? "";
                 accounted.add(k);
                 accounted.add(k + 2);
+                if (isExported) exportedAliasNames.add(aliasName);
                 if (!direct.has(aliasName)) {
                   direct.add(aliasName);
                   changed = true;
@@ -1007,6 +1088,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
               }
               if (tokens[k + 1]?.text === "," || k + 1 === closeBrace) {
                 accounted.add(k);
+                if (isExported && propTok.kind === "id") exportedAliasNames.add(propTok.text);
                 k += 1;
                 continue;
               }
@@ -1018,7 +1100,13 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
     }
   }
 
-  // Flag inline `require("brainfsm")` / `import("brainfsm")` used outside `.defineMachine` or accounted bindings
+  for (const expName of exportedAliasNames) {
+    moduleCallOffences.push(
+      `exported defineMachine or module alias "${expName}" refused (import defineMachine directly in each machine file)`,
+    );
+  }
+
+  // Flag inline `require("brainfsm")` / `import("brainfsm")` used outside direct `.defineMachine(...)` or accounted bindings
   for (let i = 0; i < tokens.length; i++) {
     const callee = tokens[i]?.text;
     if ((callee === "require" || callee === "import") && tokens[i + 1]?.text === "(") {
@@ -1028,10 +1116,20 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       if (arg?.kind === "str" && closeP?.text === ")") {
         if (!isPotentialMachineModuleSpecifier(arg.text)) continue;
         if (accountedModuleCalls.has(i)) continue;
-        // Allow `(require("brainfsm")).defineMachine(...)` or `require("brainfsm").defineMachine(...)`
+        // Allow ONLY `require("brainfsm").defineMachine(...)` or `(await import("brainfsm")).defineMachine(...)`
         let afterIdx = i + 4;
-        while (tokens[afterIdx]?.text === ")") afterIdx++;
-        if (tokens[afterIdx]?.text === "." && tokens[afterIdx + 1]?.kind === "id") {
+        if (tokens[afterIdx]?.text === ")") {
+          const wrappedDirect =
+            tokens[i - 1]?.text === "(" ||
+            (tokens[i - 1]?.text === "await" && tokens[i - 2]?.text === "(");
+          if (wrappedDirect) afterIdx++;
+        }
+        if (
+          tokens[afterIdx]?.text === "." &&
+          tokens[afterIdx + 1]?.kind === "id" &&
+          tokens[afterIdx + 1]?.text === "defineMachine" &&
+          tokens[skipBalancedAngleBrackets(tokens, afterIdx + 2)]?.text === "("
+        ) {
           continue;
         }
         moduleCallOffences.push(
@@ -1067,7 +1165,7 @@ export function scanCorrelatedMachinesInSource(
   file: string,
   source: string,
 ): { readonly checkedMachines: number; readonly offences: readonly CorrelationOffenceRecord[] } {
-  const lex = lexTypeScriptNonCode(source);
+  const lex = lexTypeScriptNonCode(source, { jsx: /\.[jt]sx$/i.test(file) });
   if (!lex.ok) {
     return {
       checkedMachines: 0,
@@ -1102,7 +1200,10 @@ export function scanCorrelatedMachinesInSource(
       const decodedSlice = lex.stringLiterals.get(span.start) ?? "";
       for (const fnName of directNames) {
         const escaped = escapeRegExp(fnName);
-        const callRe = new RegExp(`(?<![\\p{ID_Continue}$])${escaped}\\s*(?:<[^>]*>)?\\s*\\(`, "u");
+        const callRe = new RegExp(
+          `(?<![\\p{ID_Continue}$])${escaped}(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*(?:<[^>]*>(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*\\n)*)?\\(`,
+          "u",
+        );
         if (callRe.test(rawSlice) || (decodedSlice.length > 0 && callRe.test(decodedSlice))) {
           return {
             checkedMachines: 0,
@@ -1259,36 +1360,56 @@ export function scanCorrelatedMachinesInSource(
     if (cur.length > 0) topEntries.push(cur);
 
     let machineName = "<anonymous>";
-    let hasSpread = false;
+    let configStructuralError: string | null = null;
+    let correlateCount = 0;
     let correlateEntry: CodeToken[] | null = null;
 
     for (const entry of topEntries) {
       const first = entry[0];
       if (!first) continue;
       if (first.text === "...") {
-        hasSpread = true;
+        configStructuralError ??= "config spread refused in defineMachine";
         continue;
       }
-      if (
-        (first.kind === "id" || first.kind === "str") &&
-        first.text === "name" &&
-        entry[1]?.text === ":"
-      ) {
+      if (first.text === "[") {
+        configStructuralError ??= "computed property key refused in defineMachine config";
+        continue;
+      }
+      const isPlainPair = (first.kind === "id" || first.kind === "str") && entry[1]?.text === ":";
+      const isPlainShorthand = first.kind === "id" && entry.length === 1;
+      if (!isPlainPair && !isPlainShorthand) {
+        configStructuralError ??=
+          "getter, setter, or method property refused in defineMachine config";
+        continue;
+      }
+      if (isPlainPair && first.text === "name") {
         if (entry[2]?.kind === "str" && entry[2].text.length > 0) {
           machineName = entry[2].text;
         }
       }
-      if ((first.kind === "id" || first.kind === "str") && first.text === "correlate") {
+      if (first.text === "correlate") {
+        correlateCount++;
         correlateEntry = entry;
       }
     }
 
-    if (hasSpread) {
+    if (configStructuralError) {
       offences.push(
         freeze({
           file,
           machineName,
-          reason: "config spread refused in defineMachine",
+          reason: configStructuralError,
+        }),
+      );
+      continue;
+    }
+
+    if (correlateCount > 1) {
+      offences.push(
+        freeze({
+          file,
+          machineName,
+          reason: "duplicate correlate property refused in defineMachine config",
         }),
       );
       continue;

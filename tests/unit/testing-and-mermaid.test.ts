@@ -789,6 +789,72 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
            for (const ch of /"/.exec("x") ?? []) { void ch; }
            export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "`,
         ],
+        [
+          "computed-correlate-override-key",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           const k = "correlate" as string;
+           export const m = defineMachine({ name: "m", correlate: corr, [k]: (c: unknown) => ({ dump: JSON.stringify(c) }), events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "getter-correlate-override-key",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const m = defineMachine({ name: "m", correlate: corr, get correlate() { return (c: unknown) => ({ dump: JSON.stringify(c) }); }, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "duplicate-correlate-key",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const m = defineMachine({ name: "m", correlate: corr, "correlate": (c: unknown) => ({ dump: JSON.stringify(c) }), events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "jsx-attribute-defineMachine-call",
+          `import { defineMachine } from "brainfsm";
+           export const View = () => <div data-m={defineMachine/**/({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })}>ok</div>;`,
+        ],
+        [
+          "unary-plus-object-literal-division",
+          `import { defineMachine } from "brainfsm";
+           let dm: unknown;
+           const r = +({} as unknown as number) / 2;
+           const u = +{} / 2; dm = defineMachine; const q = 1 / 1;
+           void r; void u; void q; void dm;`,
+        ],
+        [
+          "dynamic-import-then-computed",
+          `export const p = import("brainfsm").then((ns) => ns["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }));`,
+        ],
+        [
+          "object-values-require-inline",
+          `const found = Object.values(require("brainfsm")).find(Boolean);
+           void found;`,
+        ],
+        [
+          "exported-const-alias-evasion",
+          `import { defineMachine } from "brainfsm";
+           export const dm = defineMachine;`,
+        ],
+        [
+          "class-method-param-shadowing-correlate",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export class Factory {
+             make(corr: (c: { id: string; organizationId: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+           }`,
+        ],
+        [
+          "object-method-param-shadowing-correlate",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string }) => ({ rowId: c.id });
+           export const factory = {
+             make(corr: (c: { id: string; organizationId: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             },
+           };`,
+        ],
       ];
 
       for (const [label, code] of evasionCases) {
@@ -811,6 +877,17 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       );
       expect(honestDivision.offences).toEqual([]);
       expect(honestDivision.checkedMachines).toBe(1);
+
+      // In .ts (non-JSX) files, `<any>1` angle-bracket type assertion + trailing `// </any>` does NOT hide defineMachine
+      const tsAngleAssertion = scanCorrelatedMachinesInSource(
+        "angle-assert.ts",
+        `import { defineMachine } from "brainfsm";
+         const a = <unknown>1;
+         export const m = defineMachine/**/({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+         void a;
+         // </unknown>`,
+      );
+      expect(tsAngleAssertion.offences.length).toBeGreaterThan(0);
 
       // Valid barrel alias with `$` in identifier succeeds when properly correlated
       const validDollar = scanCorrelatedMachinesInSource(

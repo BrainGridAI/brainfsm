@@ -295,10 +295,38 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   ): void => {
     if (!logger) return;
     try {
-      logger[level](message, meta);
+      const maybePromise = logger[level](message, meta) as unknown;
+      if (
+        maybePromise !== null &&
+        (typeof maybePromise === "object" || typeof maybePromise === "function")
+      ) {
+        const thenFn = (maybePromise as { then?: unknown }).then;
+        if (typeof thenFn === "function") {
+          thenFn.call(maybePromise, undefined, () => {});
+        }
+      }
     } catch {
-      // Never allow a throwing log sink to abort CAS retries, adapter rethrows, or committed effects.
+      // Never allow a throwing or async-rejecting log sink to abort CAS retries or committed effects.
     }
+  };
+
+  const checkOwnedStrict = (
+    ownedFn: ((snapshot: LoadedSnapshot<State, Ctx, Token, Row>) => boolean) | undefined,
+    snap: LoadedSnapshot<State, Ctx, Token, Row>,
+  ): boolean => {
+    if (!ownedFn) return true;
+    const ownedRes = ownedFn(snap) as unknown;
+    if (ownedRes !== null && (typeof ownedRes === "object" || typeof ownedRes === "function")) {
+      try {
+        const thenFn = (ownedRes as { then?: unknown }).then;
+        if (typeof thenFn === "function") {
+          thenFn.call(ownedRes, undefined, () => {});
+        }
+      } catch {
+        // Ignore hostile .then getter; non-boolean return still fails closed below.
+      }
+    }
+    return ownedRes === true;
   };
 
   const logCorrelated = (
@@ -404,7 +432,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     let alreadyCheckedOwned = false;
 
     while (true) {
-      if (isOwned && !alreadyCheckedOwned && !isOwned(snapshot)) {
+      if (isOwned && !alreadyCheckedOwned && !checkOwnedStrict(isOwned, snapshot)) {
         return {
           outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt),
           hasGuardError: false,
@@ -612,7 +640,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
 
       if (casRes.current !== undefined) {
-        if (isOwned && !isOwned(casRes.current)) {
+        if (isOwned && !checkOwnedStrict(isOwned, casRes.current)) {
           return {
             outcome: failOwnershipLost(casRes.current.ctx, casRes.current.state, event, attempt),
             hasGuardError: false,
@@ -662,7 +690,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         if (reloaded === null) {
           return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
         }
-        if (!isOwned(reloaded)) {
+        if (!checkOwnedStrict(isOwned, reloaded)) {
           return {
             outcome: failOwnershipLost(reloaded.ctx, reloaded.state, event, attempt),
             hasGuardError: false,

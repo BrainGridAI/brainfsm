@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -79,6 +80,20 @@ function loadIsomorphicBuildConfig() {
   return parsed;
 }
 
+function unwrapTsWrappers(expr) {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isTypeAssertionExpression(cur) ||
+    ts.isNonNullExpression(cur) ||
+    ts.isSatisfiesExpression?.(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
 function assertIsomorphicPurity(parsedIsoConfig) {
   const files = parsedIsoConfig.fileNames.sort();
   if (files.length === 0) {
@@ -117,26 +132,30 @@ function assertIsomorphicPurity(parsedIsoConfig) {
         isForbiddenModuleSpec(node.argument.literal.text)
       ) {
         throw new Error(`Forbidden Node import type "${node.argument.literal.text}" in ${relPath}`);
-      } else if (
-        ts.isPropertyAccessExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        GLOBAL_HOSTS.has(node.expression.text) &&
-        FORBIDDEN_GLOBALS.has(node.name.text)
-      ) {
-        throw new Error(
-          `Forbidden Node global access "${node.expression.text}.${node.name.text}" in ${relPath}`,
-        );
-      } else if (
-        ts.isElementAccessExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        GLOBAL_HOSTS.has(node.expression.text) &&
-        node.argumentExpression &&
-        ts.isStringLiteralLike(node.argumentExpression) &&
-        FORBIDDEN_GLOBALS.has(node.argumentExpression.text)
-      ) {
-        throw new Error(
-          `Forbidden Node global access "${node.expression.text}[${JSON.stringify(node.argumentExpression.text)}]" in ${relPath}`,
-        );
+      } else if (ts.isPropertyAccessExpression(node)) {
+        const host = unwrapTsWrappers(node.expression);
+        if (
+          ts.isIdentifier(host) &&
+          GLOBAL_HOSTS.has(host.text) &&
+          FORBIDDEN_GLOBALS.has(node.name.text)
+        ) {
+          throw new Error(
+            `Forbidden Node global access "${host.text}.${node.name.text}" in ${relPath}`,
+          );
+        }
+      } else if (ts.isElementAccessExpression(node)) {
+        const host = unwrapTsWrappers(node.expression);
+        if (
+          ts.isIdentifier(host) &&
+          GLOBAL_HOSTS.has(host.text) &&
+          node.argumentExpression &&
+          ts.isStringLiteralLike(node.argumentExpression) &&
+          FORBIDDEN_GLOBALS.has(node.argumentExpression.text)
+        ) {
+          throw new Error(
+            `Forbidden Node global access "${host.text}[${JSON.stringify(node.argumentExpression.text)}]" in ${relPath}`,
+          );
+        }
       } else if (
         ts.isIdentifier(node) &&
         FORBIDDEN_GLOBALS.has(node.text) &&
@@ -257,6 +276,7 @@ function main() {
   };
 
   const stagedDistDir = mkdtempSync(join(ROOT, ".dist-stage-"));
+  chmodSync(stagedDistDir, 0o755);
   try {
     emitVariant(
       allSrcFiles,

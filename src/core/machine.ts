@@ -49,13 +49,14 @@ export function defineMachine<
 ): Machine<State, Extract<keyof EventsMap, string>, Ctx, Effect, Terminal, EventsMap> {
   type Event = Extract<keyof EventsMap, string>;
 
-  const rawName = isObj(config) && typeof config.name === "string" ? config.name : "";
+  const rawNameVal = isObj(config) ? config.name : undefined;
+  const rawName = typeof rawNameVal === "string" ? rawNameVal : "";
+  const trimmedName = rawName.trim();
   const fail = (d: string) =>
-    new InvalidMachineDefinitionError(rawName.trim() ? rawName : "<unnamed>", d);
-  const unknownState = (label: string, s: unknown) =>
-    fail(`${label} state "${String(s)}" missing from transitions`);
+    new InvalidMachineDefinitionError(trimmedName ? rawName : "<unnamed>", d);
+  const unknownState = (label: string, s: unknown) => fail(`${label} "${String(s)}" unknown`);
 
-  if (!rawName.trim()) throw fail("blank name");
+  if (!trimmedName) throw fail("blank name");
   const rawEvents = config.events;
   if (!isObj(rawEvents)) throw fail("invalid events");
   const eventList = Object.keys(rawEvents) as Event[];
@@ -147,13 +148,15 @@ export function defineMachine<
         throw fail(`invalid guard on ${loc}`);
       }
       const rawEffects = b.effects;
+      let effectsList: Effect[] = [];
       if (rawEffects !== undefined) {
-        if (!Array.isArray(rawEffects) || !rawEffects.every((ef) => typeof ef === "string")) {
-          throw fail(`invalid effects on ${loc}`);
-        }
+        if (!Array.isArray(rawEffects)) throw fail(`invalid effects on ${loc}`);
+        const snap = [...rawEffects];
+        if (!snap.every((ef) => typeof ef === "string")) throw fail(`invalid effects on ${loc}`);
+        effectsList = snap as Effect[];
       }
 
-      const effects = freeze(rawEffects ? ([...rawEffects] as Effect[]) : ([] as Effect[]));
+      const effects = freeze(effectsList);
       const result: TransitionSuccess<State, Event, Effect> = freeze({
         ok: true as const,
         from: fromState as State,
@@ -256,7 +259,7 @@ export function defineMachine<
       }
       return cached as TransitionFailure<State, Ev>;
     }
-    const input = { ctx, event, payload: payloadVal };
+    const input = freeze({ ctx, event, payload: payloadVal });
     for (let i = 0; i < branches.length; i++) {
       const b = branches[i];
       if (!b) continue;

@@ -103,11 +103,39 @@ function canStartRegex(prevToken: string): boolean {
   return "([{:;,=?!~&|^+-*%<>".includes(lastChar);
 }
 
+export interface LexOptions {
+  readonly jsx?: boolean;
+}
+
+const EXPRESSION_BRACE_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "instanceof",
+  "new",
+  "yield",
+  "await",
+  "for-await",
+  "for-of",
+]);
+
 function isObjectLiteralOpener(prevToken: string): boolean {
-  if (prevToken === "" || prevToken === ";" || prevToken === "()regex" || prevToken === "{}regex") {
-    return false;
-  }
   if (
+    prevToken === "" ||
+    prevToken === ";" ||
+    prevToken === "()regex" ||
+    prevToken === "{}regex" ||
+    prevToken === ")" ||
+    prevToken === "{" ||
+    prevToken === "}" ||
+    prevToken === "=>" ||
+    prevToken === "++" ||
+    prevToken === "--" ||
+    prevToken === "nonnull" ||
     prevToken === "else" ||
     prevToken === "do" ||
     prevToken === "try" ||
@@ -115,22 +143,11 @@ function isObjectLiteralOpener(prevToken: string): boolean {
   ) {
     return false;
   }
-  if (prevToken === ")" || prevToken === "{" || prevToken === "}") {
-    return false;
+  if (prevToken === "..." || EXPRESSION_BRACE_KEYWORDS.has(prevToken)) {
+    return true;
   }
-  return (
-    prevToken === "=" ||
-    prevToken === ":" ||
-    prevToken === "(" ||
-    prevToken === "[" ||
-    prevToken === "," ||
-    prevToken === "return" ||
-    prevToken === "=>" ||
-    prevToken === "?" ||
-    prevToken === "&&" ||
-    prevToken === "||" ||
-    prevToken === "??"
-  );
+  const lastChar = prevToken[prevToken.length - 1] ?? "";
+  return "([,:;=?!~&|^+-*%<>".includes(lastChar);
 }
 
 function decodeStringEscape(
@@ -189,14 +206,14 @@ function decodeStringEscape(
 function findJsxOpeningTagEnd(
   source: string,
   ltIndex: number,
-): { tagEnd: number; tagName: string } | null {
+): { nameEnd: number; tagName: string } | null {
   const n = source.length;
   let i = ltIndex + 1;
   if (i >= n) return null;
 
   if (source[i] === ">") {
     if (source.indexOf("</>", i + 1) !== -1) {
-      return { tagEnd: i, tagName: "" };
+      return { nameEnd: i, tagName: "" };
     }
     return null;
   }
@@ -213,7 +230,8 @@ function findJsxOpeningTagEnd(
       break;
     }
   }
-  const tagName = source.slice(nameStart, i);
+  const nameEnd = i;
+  const tagName = source.slice(nameStart, nameEnd);
 
   let braceDepth = 0;
   while (i < n) {
@@ -240,13 +258,13 @@ function findJsxOpeningTagEnd(
     }
     if (braceDepth === 0) {
       if (ch === "/" && source[i + 1] === ">") {
-        return null;
+        return { nameEnd, tagName };
       }
       if (ch === ">") {
         if (source[i - 1] === "=") return null;
         const closeNeedle = `</${tagName}>`;
         if (source.indexOf(closeNeedle, i + 1) !== -1) {
-          return { tagEnd: i, tagName };
+          return { nameEnd, tagName };
         }
         return null;
       }
@@ -262,9 +280,11 @@ function findJsxOpeningTagEnd(
 
 type ScopeFrame =
   | { kind: "template"; braceDepth: number }
+  | { kind: "jsx-tag"; tagName: string; attrBraceDepth: number }
   | { kind: "jsx-children"; tagName: string; exprBraceDepth: number };
 
-export function lexTypeScriptNonCode(source: string): LexResult {
+export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexResult {
+  const jsxEnabled = options?.jsx ?? true;
   const n = source.length;
   const out = source.split("");
   const spans: LexedSpan[] = [];
@@ -290,6 +310,101 @@ export function lexTypeScriptNonCode(source: string): LexResult {
   let i = 0;
   while (i < n) {
     const topFrame = scopeStack[scopeStack.length - 1];
+    if (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth === 0) {
+      const c = source[i] ?? "";
+      if (isEcmaWhitespace(c)) {
+        i++;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        const quote = c;
+        const start = i;
+        let decoded = "";
+        i++;
+        let closed = false;
+        while (i < n) {
+          const qc = source[i] ?? "";
+          if (qc === "\\") {
+            const esc = decodeStringEscape(source, i);
+            if (!esc) {
+              return {
+                ok: false,
+                code: out.join(""),
+                spans,
+                stringLiterals,
+                error: "invalid string escape in JSX attribute",
+              };
+            }
+            decoded += esc.text;
+            i = esc.nextIdx;
+            continue;
+          }
+          if (qc === quote) {
+            closed = true;
+            i++;
+            break;
+          }
+          decoded += qc;
+          i++;
+        }
+        if (!closed) {
+          return {
+            ok: false,
+            code: out.join(""),
+            spans,
+            stringLiterals,
+            error: "unterminated JSX attribute string literal",
+          };
+        }
+        spans.push({ kind: "string", start, end: i });
+        stringLiterals.set(start, decoded);
+        blankRange(start, i);
+        continue;
+      }
+      if (c === "{") {
+        topFrame.attrBraceDepth = 1;
+        out[i] = "(";
+        parenForHeaderStack.push(false);
+        parenRegexStack.push(false);
+        prevSigToken = "(";
+        i++;
+        continue;
+      }
+      if (c === "/" && source[i + 1] === ">") {
+        spans.push({ kind: "jsx-text", start: i, end: i + 2 });
+        blankRange(i, i + 2);
+        scopeStack.pop();
+        prevSigToken = ")";
+        i += 2;
+        continue;
+      }
+      if (c === ">") {
+        spans.push({ kind: "jsx-text", start: i, end: i + 1 });
+        blankRange(i, i + 1);
+        scopeStack[scopeStack.length - 1] = {
+          kind: "jsx-children",
+          tagName: topFrame.tagName,
+          exprBraceDepth: 0,
+        };
+        i++;
+        continue;
+      }
+      const attrStart = i;
+      while (
+        i < n &&
+        !isEcmaWhitespace(source[i] ?? "") &&
+        source[i] !== '"' &&
+        source[i] !== "'" &&
+        source[i] !== "{" &&
+        source[i] !== ">" &&
+        !(source[i] === "/" && source[i + 1] === ">")
+      ) {
+        i++;
+      }
+      spans.push({ kind: "jsx-text", start: attrStart, end: i });
+      blankRange(attrStart, i);
+      continue;
+    }
     if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth === 0) {
       const textStart = i;
       while (i < n && source[i] !== "<" && source[i] !== "{") {
@@ -335,17 +450,10 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       }
       const nestedJsx = findJsxOpeningTagEnd(source, i);
       if (nestedJsx) {
-        spans.push({ kind: "jsx-text", start: i, end: nestedJsx.tagEnd + 1 });
-        blankRange(i, nestedJsx.tagEnd + 1);
-        scopeStack.push({ kind: "jsx-children", tagName: nestedJsx.tagName, exprBraceDepth: 0 });
-        i = nestedJsx.tagEnd + 1;
-        continue;
-      }
-      const selfClose = source.indexOf("/>", i + 1);
-      if (selfClose !== -1) {
-        spans.push({ kind: "jsx-text", start: i, end: selfClose + 2 });
-        blankRange(i, selfClose + 2);
-        i = selfClose + 2;
+        spans.push({ kind: "jsx-text", start: i, end: nestedJsx.nameEnd });
+        blankRange(i, nestedJsx.nameEnd);
+        scopeStack.push({ kind: "jsx-tag", tagName: nestedJsx.tagName, attrBraceDepth: 0 });
+        i = nestedJsx.nameEnd;
         continue;
       }
       return {
@@ -550,6 +658,8 @@ export function lexTypeScriptNonCode(source: string): LexResult {
     if (ch === "{") {
       if (topFrame?.kind === "template") {
         topFrame.braceDepth++;
+      } else if (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth > 0) {
+        topFrame.attrBraceDepth++;
       } else if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0) {
         topFrame.exprBraceDepth++;
       }
@@ -616,6 +726,16 @@ export function lexTypeScriptNonCode(source: string): LexResult {
           continue;
         }
         topFrame.braceDepth--;
+      } else if (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth > 0) {
+        topFrame.attrBraceDepth--;
+        if (topFrame.attrBraceDepth === 0) {
+          parenForHeaderStack.pop();
+          parenRegexStack.pop();
+          out[i] = ")";
+          prevSigToken = ")";
+          i++;
+          continue;
+        }
       } else if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0) {
         topFrame.exprBraceDepth--;
         if (topFrame.exprBraceDepth === 0) {
@@ -688,15 +808,15 @@ export function lexTypeScriptNonCode(source: string): LexResult {
       continue;
     }
 
-    // JSX opening tag <p>...</p> in expression context
-    if (ch === "<" && canStartRegex(prevSigToken)) {
+    // JSX opening tag <p ...>...</p> or <p ... /> in expression context (.tsx/.jsx only)
+    if (jsxEnabled && ch === "<" && canStartRegex(prevSigToken)) {
       const jsxOpen = findJsxOpeningTagEnd(source, i);
       if (jsxOpen) {
-        spans.push({ kind: "jsx-text", start: i, end: jsxOpen.tagEnd + 1 });
-        blankRange(i, jsxOpen.tagEnd + 1);
+        spans.push({ kind: "jsx-text", start: i, end: jsxOpen.nameEnd });
+        blankRange(i, jsxOpen.nameEnd);
         out[i] = "0";
-        scopeStack.push({ kind: "jsx-children", tagName: jsxOpen.tagName, exprBraceDepth: 0 });
-        i = jsxOpen.tagEnd + 1;
+        scopeStack.push({ kind: "jsx-tag", tagName: jsxOpen.tagName, attrBraceDepth: 0 });
+        i = jsxOpen.nameEnd;
         prevSigToken = "0";
         continue;
       }

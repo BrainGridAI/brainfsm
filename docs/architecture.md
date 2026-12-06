@@ -43,7 +43,7 @@ When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ 
 
 `brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
 
-`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS module graphs inside the same V8 isolate.
+`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS module graphs inside the same V8 isolate. When catching thrown errors across mixed ESM and CJS packages, prefer discriminating on the stable `err.code` (`BrainFsmErrorCode`) string property in addition to `instanceof`.
 
 ## Commit-Only Telemetry
 
@@ -51,9 +51,9 @@ Pure `machine.transition` and `machine.assert` calls emit zero log lines because
 
 Only `brainfsm/runner` emits transition telemetry:
 
-- **`info` (`[<name>] Transition committed: <from> ->(<event>)-> <to>`)**: emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
-- **`warn` (`NoTransition from ...`, `Guard blocked from ...`, `Ownership lost on ...`, `Retryable CAS contention on ...`, `Transition conflict exhausted on ...`)**: emitted for rejected transitions, lost fences, CAS retry contention, and exhausted CAS retries (`guardError` is attached on `Guard blocked` when a synchronous guard threw).
-- **`error` (`Adapter failed on ...`, `Effect "<effect>" failed after ...`, `deferEffects registration threw after CAS write ...`)**: emitted when an adapter call throws, a post-commit effect handler rejects, or `deferEffects` registration fails after a CAS write.
+- **`info` (`[<name>] Transition committed: <from> ->(<event>)-> <to>`, plus `[<name>] NoTransition from "<from>" on "<event>"` on retry attempts `> 1`)**: commit log emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
+- **`warn` (`[<name>] NoTransition from "<from>" on "<event>"` on attempt `1`, `[<name>] Guard blocked from "<from>" on "<event>"`, `[<name>] Ownership lost on "<event>"`, `[<name>] Retryable CAS contention on "<event>"`, `[<name>] Transition conflict exhausted`)**: emitted for rejected transitions, lost fences, CAS retry contention, and exhausted CAS retries (`guardError` is attached on `Guard blocked` when a synchronous guard threw).
+- **`error` (`[<name>] Adapter failed`, `[<name>] Effect failed: <effect>`, `[<name>] deferEffects registration threw after CAS write`)**: emitted when an adapter call throws, a post-commit effect handler rejects, or `deferEffects` registration fails after a CAS write.
 
 ## Descriptor-Safe Correlation Isolation
 
