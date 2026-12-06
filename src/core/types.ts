@@ -1,0 +1,194 @@
+export interface ContextMarker<Ctx> {
+  readonly __context?: (ctx: Ctx) => Ctx;
+}
+
+export interface PayloadMarker<P> {
+  readonly __payload: true;
+  readonly __type?: () => P;
+}
+
+export type EventsRecord = Record<string, PayloadMarker<unknown> | null>;
+
+export type EventPayload<EventsMap, E> = E extends keyof EventsMap
+  ? EventsMap[E] extends PayloadMarker<infer P>
+    ? P
+    : undefined
+  : undefined;
+
+export type PayloadArgs<EventsMap, E> = E extends keyof EventsMap
+  ? EventsMap[E] extends PayloadMarker<infer P>
+    ? [payload: P]
+    : []
+  : [];
+
+export interface GuardInput<Event extends string, Ctx, Payload> {
+  readonly ctx: Ctx;
+  readonly event: Event;
+  readonly payload: Payload;
+}
+
+export interface TransitionBranch<
+  State extends string,
+  Event extends string,
+  Ctx,
+  Payload,
+  Effect extends string,
+> {
+  readonly to: State;
+  readonly guard?: (input: GuardInput<Event, Ctx, Payload>) => boolean;
+  readonly effects?: readonly Effect[];
+}
+
+export interface SharedTransitionBlock<
+  State extends string,
+  EventsMap extends EventsRecord,
+  Ctx,
+  Effect extends string,
+> {
+  readonly from: readonly NoInfer<State>[];
+  readonly on: {
+    readonly [E in Extract<keyof EventsMap, string>]?: readonly TransitionBranch<
+      NoInfer<State>,
+      E,
+      NoInfer<Ctx>,
+      EventPayload<EventsMap, E>,
+      Effect
+    >[];
+  };
+}
+
+export interface MachineConfig<
+  Ctx,
+  EventsMap extends EventsRecord,
+  State extends string,
+  Effect extends string,
+  Terminal extends State,
+> {
+  readonly name: string;
+  readonly context?: ContextMarker<Ctx>;
+  readonly events: EventsMap;
+  readonly initial: NoInfer<State>;
+  readonly terminal?: readonly Terminal[];
+  readonly transitions: {
+    readonly [S in State]: {
+      readonly [E in Extract<keyof EventsMap, string>]?: readonly TransitionBranch<
+        NoInfer<State>,
+        E,
+        Ctx,
+        EventPayload<EventsMap, E>,
+        Effect
+      >[];
+    };
+  };
+  readonly shared?: readonly SharedTransitionBlock<State, EventsMap, Ctx, Effect>[];
+  readonly correlate?: (ctx: Ctx) => Record<string, unknown>;
+}
+
+export type TransitionSuccess<State extends string, Event extends string, Effect extends string> = {
+  readonly ok: true;
+  readonly from: State;
+  readonly event: Event;
+  readonly to: State;
+  readonly effects: readonly Effect[];
+};
+
+export type TransitionFailureReason = "NO_TRANSITION" | "GUARD_BLOCKED";
+
+export type TransitionFailure<State extends string, Event extends string> = {
+  readonly ok: false;
+  readonly from: State;
+  readonly event: Event;
+  readonly reason: TransitionFailureReason;
+};
+
+export type TransitionResult<State extends string, Event extends string, Effect extends string> =
+  | TransitionSuccess<State, Event, Effect>
+  | TransitionFailure<State, Event>;
+
+export interface Machine<
+  State extends string,
+  Event extends string,
+  Ctx,
+  Effect extends string,
+  Terminal extends State,
+  EventsMap,
+> {
+  readonly name: string;
+  readonly initial: State;
+  readonly states: readonly State[];
+  readonly terminal: readonly Terminal[];
+  readonly events: readonly Event[];
+  transition<E extends Event>(
+    state: State,
+    event: E,
+    ctx: Ctx,
+    ...payload: PayloadArgs<EventsMap, E>
+  ): TransitionResult<State, E, Effect>;
+  assert<E extends Event>(
+    state: State,
+    event: E,
+    ctx: Ctx,
+    ...payload: PayloadArgs<EventsMap, E>
+  ): TransitionSuccess<State, E, Effect>;
+  can<E extends Event>(
+    state: State,
+    event: E,
+    ctx: Ctx,
+    ...payload: PayloadArgs<EventsMap, E>
+  ): boolean;
+  validEvents(state: State, ctx?: Ctx): readonly Event[];
+  isTerminal(state: State): state is Terminal;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: variance helper across generic machine parameters
+export type AnyMachine = Machine<any, any, any, any, any, any>;
+// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+export type MachineState<M> = M extends Machine<infer S, any, any, any, any, any> ? S : never;
+// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+export type MachineEvent<M> = M extends Machine<any, infer E, any, any, any, any> ? E : never;
+// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+export type MachineCtx<M> = M extends Machine<any, any, infer C, any, any, any> ? C : never;
+// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+export type MachineEffect<M> = M extends Machine<any, any, any, infer Ef, any, any> ? Ef : never;
+// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+export type MachineTerminal<M> = M extends Machine<any, any, any, any, infer T, any> ? T : never;
+// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+export type MachineEventsMap<M> = M extends Machine<any, any, any, any, any, infer EM> ? EM : never;
+
+export const INTERNAL_SYMBOL: unique symbol = Symbol.for("brainfsm.internal") as never;
+
+export interface InternalEdgeDescriptor {
+  readonly from: string;
+  readonly to: string;
+  readonly event: string;
+  readonly branchIndex: number;
+  // biome-ignore lint/complexity/noBannedTypes: internal opaque guard reference for graph inspection
+  readonly guard: Function | null;
+  readonly effects: readonly string[];
+  readonly shared: boolean;
+}
+
+export interface InternalEvaluation<
+  State extends string,
+  Event extends string,
+  Effect extends string,
+> {
+  readonly result: TransitionResult<State, Event, Effect>;
+  readonly guardError?: unknown;
+}
+
+export interface MachineInternal<
+  State extends string,
+  Event extends string,
+  Ctx,
+  Effect extends string,
+> {
+  readonly correlate: ((ctx: Ctx) => Record<string, unknown>) | undefined;
+  readonly edges: readonly InternalEdgeDescriptor[];
+  evaluate<E extends Event>(
+    state: State,
+    event: E,
+    ctx: Ctx,
+    payload: unknown,
+  ): InternalEvaluation<State, E, Effect>;
+}

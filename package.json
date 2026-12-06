@@ -1,0 +1,109 @@
+{
+  "name": "brainfsm",
+  "version": "0.1.0",
+  "description": "Zero-dependency, constant-time finite state machine engine, adapter-based CAS runner, static graph verifier, and Mermaid exporter for TypeScript.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./runner": {
+      "import": {
+        "types": "./dist/runner/index.d.mts",
+        "default": "./dist/runner/index.mjs"
+      },
+      "require": {
+        "types": "./dist/runner/index.d.cts",
+        "default": "./dist/runner/index.cjs"
+      }
+    },
+    "./testing": {
+      "import": {
+        "types": "./dist/testing/index.d.mts",
+        "default": "./dist/testing/index.mjs"
+      },
+      "require": {
+        "types": "./dist/testing/index.d.cts",
+        "default": "./dist/testing/index.cjs"
+      }
+    },
+    "./mermaid": {
+      "import": {
+        "types": "./dist/mermaid/index.d.mts",
+        "default": "./dist/mermaid/index.mjs"
+      },
+      "require": {
+        "types": "./dist/mermaid/index.d.cts",
+        "default": "./dist/mermaid/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-preview.mjs",
+    "build": "node scripts/build.mjs",
+    "validate": "pnpm build && sh .kit/kit.sh guards && biome check . && pnpm type-check",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "type-check": "tsc --noEmit",
+    "test": "pnpm build && vitest run --project unit --reporter=verbose",
+    "test:unit": "pnpm build && vitest run --project unit --reporter=verbose",
+    "test:integration": "pnpm build && RUN_INTEGRATION=${RUN_INTEGRATION:-1} vitest run --project integration --reporter=verbose",
+    "test:all": "pnpm build && RUN_INTEGRATION=${RUN_INTEGRATION:-1} vitest run --reporter=verbose",
+    "bench": "vitest bench tests/bench/machine.bench.ts --run",
+    "bench:report": "node scripts/bench-report.mjs",
+    "verify": "pnpm validate && pnpm test:all",
+    "preflight": "node scripts/preflight.mjs",
+    "lint-staged": "lint-staged",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.16",
+    "@commitlint/cli": "21.2.3",
+    "@commitlint/config-conventional": "21.2.3",
+    "@types/node": "24.19.0",
+    "@xstate/store": "4.3.0",
+    "@zag-js/core": "1.49.0",
+    "esbuild": "0.28.2",
+    "husky": "9.1.7",
+    "lint-staged": "17.6.0",
+    "robot3": "1.4.0",
+    "ts-pattern": "5.9.2",
+    "typescript": "5.9.3",
+    "typescript-fsm": "1.6.0",
+    "vitest": "5.0.2",
+    "xstate": "5.33.5"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "lint-staged": {
+    "*.{ts,mjs,json}": [
+      "biome check --write --no-errors-on-unmatched"
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BrainGridAI/brainfsm.git"
+  },
+  "packageManager": "pnpm@12.6.0+sha512.3ef68f951cb111ac204b4a5c16f0b2ddf0da56a96e0413e81d855d9f0b55ef926714709028e1cd00c405c2c5fb7b9e8ec4dc46777c805d0373c2f2ff00fd20ec"
+}

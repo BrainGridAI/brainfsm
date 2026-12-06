@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import { PROTECTED_KEYS, safeCorrelate } from "../../src/index.js";
+
+describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
+  const inputCtx = { rowId: "r-1" } as const;
+
+  it("FSM-1 AC14.1: returns empty record on throwing correlate, array return, or null return", () => {
+    expect(
+      safeCorrelate(() => {
+        throw new Error("projection boom");
+      }, inputCtx),
+    ).toEqual({});
+
+    expect(safeCorrelate(() => ["array"] as unknown as Record<string, unknown>, inputCtx)).toEqual(
+      {},
+    );
+
+    expect(safeCorrelate(() => null as unknown as Record<string, unknown>, inputCtx)).toEqual({});
+  });
+
+  it("FSM-1 AC14.2: skips top-level throwing getters via property descriptors without invoking them", () => {
+    let getterInvoked = false;
+    const result = safeCorrelate(
+      (ctx) => ({
+        rowId: ctx.rowId,
+        get trap(): string {
+          getterInvoked = true;
+          throw new Error("boom");
+        },
+      }),
+      inputCtx,
+    );
+
+    expect(getterInvoked).toBe(false);
+    expect(result).toEqual({ rowId: "r-1" });
+  });
+
+  it("FSM-1 AC14.3: drops nested objects without traversing nested throwing getters", () => {
+    let nestedGetterInvoked = false;
+    const result = safeCorrelate(
+      (ctx) => ({
+        rowId: ctx.rowId,
+        nested: {
+          get x(): string {
+            nestedGetterInvoked = true;
+            throw new Error("nested boom");
+          },
+        },
+      }),
+      inputCtx,
+    );
+
+    expect(nestedGetterInvoked).toBe(false);
+    expect(result).toEqual({ rowId: "r-1" });
+  });
+
+  it("FSM-1 AC14.4: handles cyclic objects safely without invoking JSON.stringify or recursing", () => {
+    const result = safeCorrelate((ctx) => {
+      const cyclic: Record<string, unknown> = { rowId: ctx.rowId };
+      cyclic.self = cyclic;
+      return cyclic;
+    }, inputCtx);
+
+    expect(result).toEqual({ rowId: "r-1" });
+  });
+
+  it("FSM-1 AC14.5: strips undefined, NaN, Infinity, and BigInt while keeping finite primitives and null", () => {
+    const result = safeCorrelate(
+      () => ({
+        rowId: undefined,
+        count: Number.NaN,
+        inf: Number.POSITIVE_INFINITY,
+        negInf: Number.NEGATIVE_INFINITY,
+        big: 10n,
+        ok: true,
+      }),
+      inputCtx,
+    );
+
+    expect(result).toEqual({ ok: true });
+  });
+
+  it("FSM-1 AC14.6: strips all 21 protected K3 keys while keeping tenant-safe correlation keys", () => {
+    expect(PROTECTED_KEYS).toHaveLength(21);
+    const result = safeCorrelate((ctx) => {
+      const record: Record<string, unknown> = { rowId: ctx.rowId };
+      for (const protectedKey of PROTECTED_KEYS) {
+        record[protectedKey] = `forged-${protectedKey}`;
+      }
+      return record;
+    }, inputCtx);
+
+    expect(result).toEqual({ rowId: "r-1" });
+  });
+
+  it("FSM-1 AC14.7: counts only kept valid primitive keys against the K4=32 property cap", () => {
+    const result = safeCorrelate(() => {
+      const record: Record<string, unknown> = {};
+      for (let i = 1; i <= 5; i++) {
+        record[`drop${i}`] = undefined;
+      }
+      for (let i = 1; i <= 35; i++) {
+        record[`k${i}`] = i;
+      }
+      return record;
+    }, inputCtx);
+
+    const expected: Record<string, number> = {};
+    for (let i = 1; i <= 32; i++) {
+      expected[`k${i}`] = i;
+    }
+    expect(Object.keys(result)).toHaveLength(32);
+    expect(result).toEqual(expected);
+  });
+});

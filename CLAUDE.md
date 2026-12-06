@@ -1,0 +1,109 @@
+# CLAUDE.md: BrainFSM (BrainGridAI/brainfsm)
+
+**This file is an index and a list of expensive mistakes, not a manual.** It carries where a
+subsystem starts and the rules whose violation is green in every test and wrong in production.
+Everything else is the code's job. If the code contradicts something here, the code wins. Fix
+this file with it.
+
+## Coordinates
+
+| | |
+|---|---|
+| Repo | `BrainGridAI/brainfsm` |
+| Tracker | radial.build, workspace `braingrid`, team **`FSM`** |
+| Package | npm `brainfsm` (`brainfsm`, `brainfsm/runner`, `brainfsm/testing`, `brainfsm/mermaid`) |
+
+Root `orca.yaml` calls the shared kit for setup and archive and waits for setup before agent startup.
+Provisioning runs through `.kit/kit.sh` and `.kit/kit.env`; read failures in `.context/kit-errors.log`.
+
+## The product
+
+BrainFSM (`brainfsm`) is an open-source (`MIT`), zero-runtime-dependency TypeScript finite state
+machine engine, adapter-based Compare-And-Set persistence runner, static graph verifier, and
+Mermaid diagram exporter for browser, Edge, and Node applications.
+
+Ontology: a machine is defined once with `defineMachine` (`State`, `Event`, `Ctx`, `Effect`,
+`PayloadMap`), compiled at creation into a flat `S * E` integer dispatch table, and persisted only
+through a host application's `BrainFsmAdapter` (`load` and `compareAndSet`) inside `brainfsm/runner`.
+Database schemas, SQL queries, and ORM clients stay in the host application, never in `brainfsm`.
+
+## Stack
+
+TypeScript 5.9 (`Node >= 22`), `pnpm` 12, Biome, Vitest (`unit` + `integration` + `bench`), and
+dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `dist/`.
+
+## Where things live
+
+| Area | Start at |
+|---|---|
+| Pure machine compiler, dispatch table, errors, `safeCorrelate` | `src/core/` and `src/index.ts` |
+| Adapter-based CAS retry runner, `isOwned` fence check, `deferEffects` | `src/runner/index.ts` |
+| Graph verifier (`verifyMachine`) and TS lexer scanner (`assertCorrelatedMachines`) | `src/testing/index.ts` |
+| Mermaid `stateDiagram-v2` exporter and `inspectGraph` | `src/mermaid/index.ts` |
+| Unit, SQLite CAS concurrency integration, and V8 microbenchmarks | `tests/unit/`, `tests/integration/`, `tests/bench/` |
+
+## Non-negotiables
+
+### Isomorphic purity and bundle ceiling
+- Zero runtime `dependencies` in `package.json`, and zero `node:*`, `fs`, `path`, or `process`
+  imports in `src/core/`, `src/runner/`, or `src/mermaid/`.
+- Pre-computed `TransitionSuccess` and `validEvents` arrays returned by `src/core/` are deeply
+  `Object.freeze`d so callers cannot corrupt shared table entries.
+- Map state and event strings through `Map<string, number>`, never plain object indexing (`obj[k]`),
+  so `__proto__`, `constructor`, and `toString` never resolve prototype properties.
+
+### Commit-only telemetry and post-commit effects
+- Pure `machine.transition`, `assert`, `can`, `validEvents`, and `isTerminal` never log and never
+  invoke `correlate`.
+- `brainfsm/runner` emits `Transition committed` logs and runs `effects` strictly after
+  `adapter.compareAndSet` returns `{ applied: true }`, never before.
+- No `console.*` in `src/`; operational telemetry routes exclusively through the optional
+  `FsmLogger` interface after stripping `PROTECTED_KEYS`.
+
+### Guard failure safety
+- In multi-branch transitions, a guard that throws an exception aborts immediately as
+  `GUARD_BLOCKED` and never falls through to a subsequent unguarded fallback branch.
+
+## The guards: a rule and the test that pins it
+
+| Guard | What it refuses |
+|---|---|
+| no-test-retry | `retry` in `vitest.config.ts` |
+| console-in-server | `console.*` inside `src/` (telemetry routes through `FsmLogger` only) |
+
+## Copy rules
+
+- No em dashes anywhere in code comments, errors, docs, or plans.
+- Say "check run", never "battery".
+- Lowercase plan and spec in prose.
+- Customer material is banned everywhere; the demo tenant for examples and tests is `kernos` (and
+  `rival` for cross-tenant isolation proofs).
+
+## Review bar
+
+- RB1: every `BrainFsmAdapter` reference pattern and runner retry path preserves tenant key isolation (`kernos` vs `rival`)
+- RB2: `package.json` declares zero runtime `dependencies` and gzipped `dist/index.mjs` stays `<= 3,072` bytes
+- RB3: `effects` and `Transition committed` logs fire 0 times on lost CAS writes, missing rows, or rolled-back `deferEffects` transactions
+- RB4: `safeCorrelate` never invokes `JSON.stringify`, caps output at 32 shallow primitive keys, strips all 21 `PROTECTED_KEYS`, and isolates throwing getters
+
+## Verification gates
+
+- `pnpm verify` is the binding check (`sh .kit/kit.sh check run`); a VERIFIED verdict requires it
+  passed at the named tree.
+- A push runs no test (`.husky/pre-push` exits 0); `git push --no-verify` is banned. A merge goes
+  through `sh .kit/kit.sh merge <n>`.
+
+## Conventions
+
+Conventional commits under 100 chars · `pnpm` only · kebab-case filenames · `MIT` license · no AI attribution.
+
+## Issue tracking: radial, team FSM
+
+`https://app.radial.build/braingrid/issue/FSM-<n>`. Always `--team FSM`.
+
+<!-- kit:note start -->
+## The kit
+This repository is on the kit. `kit --help` lists what the kit does. Start a piece of work with
+`/kit-plan`. A merge goes through `kit merge` and needs the user's approval. `kit status` says
+when the kit is off here. The kit's config is `.kit/kit.env`.
+<!-- kit:note end -->

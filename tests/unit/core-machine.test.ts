@@ -1,0 +1,542 @@
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import {
+  BrainFsmError,
+  context,
+  defineMachine,
+  EffectsFailedError,
+  EntityNotFoundError,
+  GuardBlockedError,
+  InvalidMachineDefinitionError,
+  InvalidRunnerConfigError,
+  MachineCorrelationError,
+  MachineVerificationError,
+  NoTransitionError,
+  OwnershipLostError,
+  payload,
+  TransitionConflictError,
+} from "../../src/index.js";
+
+describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and metadata", () => {
+  interface RunCtx {
+    readonly runId: string;
+    readonly attempts: number;
+  }
+
+  const baseCtx: RunCtx = { runId: "run-kernos-1", attempts: 0 };
+
+  function buildLifecycleMachine() {
+    return defineMachine({
+      name: "kernosLifecycle",
+      context: context<RunCtx>(),
+      events: {
+        START: null,
+        COMPLETE: null,
+        CANCEL: null,
+      },
+      initial: "DRAFT",
+      terminal: ["COMPLETED", "CANCELLED"],
+      transitions: {
+        DRAFT: {
+          START: [{ to: "RUNNING", effects: ["EMIT_STARTED"] }],
+        },
+        RUNNING: {
+          COMPLETE: [{ to: "COMPLETED", effects: ["EMIT_COMPLETED"] }],
+        },
+        COMPLETED: {},
+        CANCELLED: {},
+      },
+      shared: [
+        {
+          from: ["DRAFT", "RUNNING"],
+          on: {
+            CANCEL: [{ to: "CANCELLED" }],
+          },
+        },
+      ],
+    });
+  }
+
+  it("FSM-1 AC1.1: resolves valid deterministic and shared transitions cleanly", () => {
+    const machine = buildLifecycleMachine();
+    const res = machine.transition("RUNNING", "CANCEL", baseCtx);
+    expect(res).toEqual({
+      ok: true,
+      from: "RUNNING",
+      event: "CANCEL",
+      to: "CANCELLED",
+      effects: [],
+    });
+    expect(machine.can("DRAFT", "START", baseCtx)).toBe(true);
+    expect(machine.can("COMPLETED", "START", baseCtx)).toBe(false);
+  });
+
+  it("FSM-1 AC1.2: narrows terminal and non-terminal states via isTerminal type guard", () => {
+    const machine = buildLifecycleMachine();
+    expect(machine.isTerminal("COMPLETED")).toBe(true);
+    expect(machine.isTerminal("CANCELLED")).toBe(true);
+    expect(machine.isTerminal("DRAFT")).toBe(false);
+    expect(machine.isTerminal("RUNNING")).toBe(false);
+
+    const probe = "COMPLETED" as (typeof machine.states)[number];
+    if (machine.isTerminal(probe)) {
+      expectTypeOf(probe).toEqualTypeOf<"COMPLETED" | "CANCELLED">();
+    } else {
+      expectTypeOf(probe).toEqualTypeOf<"DRAFT" | "RUNNING">();
+    }
+  });
+
+  it("FSM-1 AC1.3: rejects runtime prototype keys without touching Object.prototype", () => {
+    const machine = buildLifecycleMachine();
+    const protoKeysBefore = Object.getOwnPropertyNames(Object.prototype);
+    const res = machine.transition(
+      "__proto__" as unknown as "DRAFT",
+      "toString" as unknown as "START",
+      baseCtx,
+    );
+    expect(res).toEqual({
+      ok: false,
+      from: "__proto__",
+      event: "toString",
+      reason: "NO_TRANSITION",
+    });
+    expect(machine.isTerminal("constructor" as never)).toBe(false);
+    expect(machine.validEvents("__proto__" as never)).toEqual([]);
+    expect(Object.getOwnPropertyNames(Object.prototype)).toEqual(protoKeysBefore);
+  });
+
+  it("FSM-1 AC1.4: throws InvalidMachineDefinitionError on blank machine name", () => {
+    expect(() =>
+      defineMachine({
+        name: "   ",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    try {
+      defineMachine({
+        name: "   ",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      });
+    } catch (err) {
+      expect(err).toBeInstanceOf(InvalidMachineDefinitionError);
+      expect((err as InvalidMachineDefinitionError).code).toBe("INVALID_MACHINE_DEFINITION");
+    }
+  });
+
+  it("FSM-1 AC1.5: throws InvalidMachineDefinitionError when initial state is absent from transitions", () => {
+    expect(() =>
+      defineMachine({
+        name: "badInitial",
+        events: { GO: null },
+        initial: "MISSING" as never,
+        transitions: { DRAFT: { GO: [{ to: "DONE" }] }, DONE: {} },
+      }),
+    ).toThrowError(/MISSING/);
+  });
+
+  it("FSM-1 AC1.6: throws InvalidMachineDefinitionError when a branch targets an undeclared state", () => {
+    expect(() =>
+      defineMachine({
+        name: "badTarget",
+        events: { GO: null },
+        initial: "DRAFT",
+        transitions: {
+          DRAFT: { GO: [{ to: "GHOST" as never }] },
+        },
+      }),
+    ).toThrowError(/GHOST/);
+  });
+
+  it("FSM-1 AC1.7: throws InvalidMachineDefinitionError when a terminal state declares an outgoing branch", () => {
+    expect(() =>
+      defineMachine({
+        name: "badTerminal",
+        events: { FINISH: null, REOPEN: null },
+        initial: "DRAFT",
+        terminal: ["COMPLETED"],
+        transitions: {
+          DRAFT: { FINISH: [{ to: "COMPLETED" }] },
+          COMPLETED: { REOPEN: [{ to: "DRAFT" }] },
+        },
+      }),
+    ).toThrowError(/COMPLETED/);
+  });
+
+  it("FSM-1 AC1.8: throws InvalidMachineDefinitionError on an empty branch array", () => {
+    expect(() =>
+      defineMachine({
+        name: "emptyBranches",
+        events: { SYNTH_FAILED: null },
+        initial: "SYNTHESIZING",
+        transitions: {
+          SYNTHESIZING: { SYNTH_FAILED: [] },
+        },
+      }),
+    ).toThrowError(/SYNTH_FAILED/);
+  });
+
+  it("FSM-1 AC1.9: throws InvalidMachineDefinitionError on duplicate transition across transitions and shared", () => {
+    expect(() =>
+      defineMachine({
+        name: "dupShared",
+        events: { CANCEL: null },
+        initial: "RUNNING",
+        terminal: ["CANCELLED"],
+        transitions: {
+          RUNNING: { CANCEL: [{ to: "CANCELLED" }] },
+          CANCELLED: {},
+        },
+        shared: [
+          {
+            from: ["RUNNING"],
+            on: { CANCEL: [{ to: "CANCELLED" }] },
+          },
+        ],
+      }),
+    ).toThrowError(/RUNNING.*CANCEL/);
+  });
+
+  describe("Ordered branch arrays, throwing guards, payloads, and assertions", () => {
+    function buildSynthesisMachine(secondGuardSpy?: () => boolean) {
+      return defineMachine({
+        name: "synthesisRun",
+        context: context<{ readonly attempts: number }>(),
+        events: {
+          SYNTH_OK: null,
+          SYNTH_FAILED: null,
+          STRICT_GATE: null,
+          EXPLODE_FIRST: null,
+          ABORT: payload<{ readonly reason: string }>(),
+        },
+        initial: "SYNTHESIZING",
+        terminal: ["COMPLETED", "FAILED"],
+        transitions: {
+          SYNTHESIZING: {
+            SYNTH_OK: [{ to: "COMPLETED" }],
+            SYNTH_FAILED: [
+              {
+                to: "SYNTHESIZING",
+                guard: ({ ctx }) => ctx.attempts < 3,
+              },
+              {
+                to: "FAILED",
+                ...(secondGuardSpy ? { guard: secondGuardSpy } : {}),
+                effects: ["EMIT_FAILED"],
+              },
+            ],
+            STRICT_GATE: [
+              { to: "COMPLETED", guard: ({ ctx }) => ctx.attempts > 10 },
+              { to: "FAILED", guard: ({ ctx }) => ctx.attempts < 0 },
+            ],
+            EXPLODE_FIRST: [
+              {
+                to: "SYNTHESIZING",
+                guard: () => {
+                  throw new Error("boom");
+                },
+              },
+              { to: "FAILED" },
+            ],
+            ABORT: [
+              {
+                to: "FAILED",
+                guard: ({ payload: p }) => p.reason.length > 0,
+                effects: ["EMIT_ABORTED"],
+              },
+            ],
+          },
+          COMPLETED: {},
+          FAILED: {},
+        },
+      });
+    }
+
+    it("FSM-1 AC2.1: selects first matching guarded branch without invoking subsequent branch guards", () => {
+      const secondSpy = vi.fn(() => true);
+      const machine = buildSynthesisMachine(secondSpy);
+      const res = machine.transition("SYNTHESIZING", "SYNTH_FAILED", { attempts: 1 });
+      expect(res).toEqual({
+        ok: true,
+        from: "SYNTHESIZING",
+        event: "SYNTH_FAILED",
+        to: "SYNTHESIZING",
+        effects: [],
+      });
+      expect(secondSpy).not.toHaveBeenCalled();
+    });
+
+    it("FSM-1 AC2.2: falls through to second branch when first guard returns false", () => {
+      const machine = buildSynthesisMachine();
+      const res = machine.transition("SYNTHESIZING", "SYNTH_FAILED", { attempts: 3 });
+      expect(res).toEqual({
+        ok: true,
+        from: "SYNTHESIZING",
+        event: "SYNTH_FAILED",
+        to: "FAILED",
+        effects: ["EMIT_FAILED"],
+      });
+    });
+
+    it("FSM-1 AC2.3: aborts immediately as GUARD_BLOCKED when a guard throws without taking unguarded fallback", () => {
+      const machine = buildSynthesisMachine();
+      const res = machine.transition("SYNTHESIZING", "EXPLODE_FIRST", { attempts: 1 });
+      expect(res).toEqual({
+        ok: false,
+        from: "SYNTHESIZING",
+        event: "EXPLODE_FIRST",
+        reason: "GUARD_BLOCKED",
+      });
+    });
+
+    it("FSM-1 AC2.4: passes typed event payload to branch guards and enforces payload argument", () => {
+      const captured: string[] = [];
+      const machine = defineMachine({
+        name: "abortCheck",
+        context: context<{ readonly attempts: number }>(),
+        events: {
+          ABORT: payload<{ readonly reason: string }>(),
+        },
+        initial: "SYNTHESIZING",
+        terminal: ["FAILED"],
+        transitions: {
+          SYNTHESIZING: {
+            ABORT: [
+              {
+                to: "FAILED",
+                guard: ({ payload: p }) => {
+                  captured.push(p.reason);
+                  return p.reason === "timeout";
+                },
+              },
+            ],
+          },
+          FAILED: {},
+        },
+      });
+
+      const res = machine.transition(
+        "SYNTHESIZING",
+        "ABORT",
+        { attempts: 1 },
+        { reason: "timeout" },
+      );
+      expect(res).toEqual({
+        ok: true,
+        from: "SYNTHESIZING",
+        event: "ABORT",
+        to: "FAILED",
+        effects: [],
+      });
+      expect(captured).toEqual(["timeout"]);
+    });
+
+    it("FSM-1 AC2.5: returns TransitionSuccess from assert when transition is allowed", () => {
+      const machine = buildSynthesisMachine();
+      const res = machine.assert("SYNTHESIZING", "SYNTH_OK", { attempts: 1 });
+      expect(res).toEqual({
+        ok: true,
+        from: "SYNTHESIZING",
+        event: "SYNTH_OK",
+        to: "COMPLETED",
+        effects: [],
+      });
+    });
+
+    it("FSM-1 AC2.6: throws NoTransitionError with code NO_TRANSITION on missing edge", () => {
+      const machine = buildSynthesisMachine();
+      expect(() => machine.assert("COMPLETED", "SYNTH_OK", { attempts: 1 })).toThrowError(
+        NoTransitionError,
+      );
+      try {
+        machine.assert("COMPLETED", "SYNTH_OK", { attempts: 1 });
+      } catch (err) {
+        expect(err).toBeInstanceOf(NoTransitionError);
+        expect((err as NoTransitionError).code).toBe("NO_TRANSITION");
+      }
+    });
+
+    it("FSM-1 AC2.7: throws GuardBlockedError with code GUARD_BLOCKED when all branch guards return false", () => {
+      const machine = buildSynthesisMachine();
+      expect(() => machine.assert("SYNTHESIZING", "STRICT_GATE", { attempts: 1 })).toThrowError(
+        GuardBlockedError,
+      );
+      try {
+        machine.assert("SYNTHESIZING", "STRICT_GATE", { attempts: 1 });
+      } catch (err) {
+        expect(err).toBeInstanceOf(GuardBlockedError);
+        expect((err as GuardBlockedError).code).toBe("GUARD_BLOCKED");
+      }
+    });
+  });
+
+  it("FSM-1 AC3: returns frozen singletons for pre-computed transitions and validEvents while skipping payload guards in validEvents(state, ctx)", () => {
+    const payloadGuardSpy = vi.fn(
+      ({ payload: p }: { payload: { reason: string } }) => p.reason.length > 0,
+    );
+
+    const machine = defineMachine({
+      name: "singletonCheck",
+      context: context<{ readonly ready: boolean }>(),
+      events: {
+        START: null,
+        FINISH: null,
+        BOOM: null,
+        ABORT: payload<{ readonly reason: string }>(),
+      },
+      initial: "IDLE",
+      terminal: ["DONE"],
+      transitions: {
+        IDLE: {
+          START: [{ to: "RUNNING", effects: ["NOTIFY"] }],
+        },
+        RUNNING: {
+          FINISH: [{ to: "DONE", guard: ({ ctx }) => ctx.ready }],
+          BOOM: [
+            {
+              to: "DONE",
+              guard: () => {
+                throw new Error("guard exploded");
+              },
+            },
+          ],
+          ABORT: [{ to: "DONE", guard: payloadGuardSpy }],
+        },
+        DONE: {},
+      },
+    });
+
+    const first = machine.transition("IDLE", "START", { ready: true });
+    const second = machine.transition("IDLE", "START", { ready: false });
+    expect(first).toBe(second);
+    expect(Object.isFrozen(first)).toBe(true);
+    if (first.ok) {
+      expect(Object.isFrozen(first.effects)).toBe(true);
+      expect(() => {
+        (first as { to: string }).to = "DONE";
+      }).toThrow(TypeError);
+      expect(() => {
+        (first.effects as string[]).push("MUTATE");
+      }).toThrow(TypeError);
+    }
+
+    const valid1 = machine.validEvents("RUNNING");
+    const valid2 = machine.validEvents("RUNNING");
+    expect(valid1).toBe(valid2);
+    expect(valid1).toEqual(["FINISH", "BOOM", "ABORT"]);
+    expect(Object.isFrozen(valid1)).toBe(true);
+    expect(() => {
+      (valid1 as string[]).push("START");
+    }).toThrow(TypeError);
+
+    const contextualValid = machine.validEvents("RUNNING", { ready: false });
+    expect(contextualValid).toEqual(["ABORT"]);
+    expect(payloadGuardSpy).not.toHaveBeenCalled();
+  });
+
+  it("FSM-1 AC4: exposes stable string code discriminants across all ten error classes", () => {
+    const cases: Array<[BrainFsmError, string, string]> = [
+      [
+        new InvalidMachineDefinitionError("m", "bad"),
+        "INVALID_MACHINE_DEFINITION",
+        "InvalidMachineDefinitionError",
+      ],
+      [
+        new InvalidRunnerConfigError("bad maxAttempts"),
+        "INVALID_RUNNER_CONFIG",
+        "InvalidRunnerConfigError",
+      ],
+      [new NoTransitionError("m", "A", "GO"), "NO_TRANSITION", "NoTransitionError"],
+      [new GuardBlockedError("m", "A", "GO"), "GUARD_BLOCKED", "GuardBlockedError"],
+      [new EntityNotFoundError("m", "GO", 1), "ENTITY_NOT_FOUND", "EntityNotFoundError"],
+      [new TransitionConflictError("m", "GO", 2), "TRANSITION_CONFLICT", "TransitionConflictError"],
+      [new OwnershipLostError("m", "GO", 1), "OWNERSHIP_LOST", "OwnershipLostError"],
+      [
+        new EffectsFailedError("m", { to: "B" }, [{ effect: "NOTIFY", error: new Error("x") }]),
+        "EFFECTS_FAILED",
+        "EffectsFailedError",
+      ],
+      [
+        new MachineVerificationError("m", [{ kind: "TRAP_STATE", state: "A", message: "trap" }]),
+        "MACHINE_VERIFICATION_FAILED",
+        "MachineVerificationError",
+      ],
+      [
+        new MachineCorrelationError([{ file: "a.ts", machineName: "m", reason: "missing" }]),
+        "MACHINE_CORRELATION_FAILED",
+        "MachineCorrelationError",
+      ],
+    ];
+
+    expect(cases).toHaveLength(10);
+    for (const [err, expectedCode, expectedName] of cases) {
+      expect(err).toBeInstanceOf(Error);
+      expect(err).toBeInstanceOf(BrainFsmError);
+      expect(err.code).toBe(expectedCode);
+      expect(err.name).toBe(expectedName);
+    }
+  });
+
+  it("FSM-1 AC9: exposes frozen states, terminal states, events, and initial metadata in declaration order", () => {
+    const researchRunMachine = defineMachine({
+      name: "researchRun",
+      events: {
+        QUEUE: null,
+        CLAIM: null,
+        COMPLETE: null,
+        FAIL: null,
+        CANCEL: null,
+      },
+      initial: "DRAFT",
+      terminal: ["COMPLETED", "FAILED", "CANCELLED"],
+      transitions: {
+        DRAFT: { QUEUE: [{ to: "QUEUED" }] },
+        QUEUED: { CLAIM: [{ to: "RUNNING" }] },
+        RUNNING: {
+          COMPLETE: [{ to: "COMPLETED" }],
+          FAIL: [{ to: "FAILED" }],
+        },
+        COMPLETED: {},
+        FAILED: {},
+        CANCELLED: {},
+      },
+      shared: [
+        {
+          from: ["DRAFT", "QUEUED", "RUNNING"],
+          on: { CANCEL: [{ to: "CANCELLED" }] },
+        },
+      ],
+    });
+
+    expect(researchRunMachine.name).toBe("researchRun");
+    expect(researchRunMachine.initial).toBe("DRAFT");
+    expect(researchRunMachine.states).toEqual([
+      "DRAFT",
+      "QUEUED",
+      "RUNNING",
+      "COMPLETED",
+      "FAILED",
+      "CANCELLED",
+    ]);
+    expect(researchRunMachine.terminal).toEqual(["COMPLETED", "FAILED", "CANCELLED"]);
+    expect(researchRunMachine.events).toEqual(["QUEUE", "CLAIM", "COMPLETE", "FAIL", "CANCEL"]);
+
+    expect(Object.isFrozen(researchRunMachine)).toBe(true);
+    expect(Object.isFrozen(researchRunMachine.states)).toBe(true);
+    expect(Object.isFrozen(researchRunMachine.terminal)).toBe(true);
+    expect(Object.isFrozen(researchRunMachine.events)).toBe(true);
+
+    expect(() => {
+      (researchRunMachine.states as string[]).push("EXTRA");
+    }).toThrow(TypeError);
+    expect(() => {
+      (researchRunMachine.terminal as string[]).pop();
+    }).toThrow(TypeError);
+    expect(() => {
+      (researchRunMachine.events as string[]).reverse();
+    }).toThrow(TypeError);
+  });
+});
