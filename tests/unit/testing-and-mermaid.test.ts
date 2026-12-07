@@ -2028,6 +2028,130 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         rootDir: join(pkgWorkspace, "nested-nm"),
       });
       expect(nestedNmRes.offences.map((o) => o.machineName)).toContain("nestedWrapUncorr");
+
+      // 6. Inline `require("brainfsm").defineMachine`, `module.require`, `(await import("brainfsm")).defineMachine` audited cleanly
+      for (const [label, uncorrCode, corrCode] of [
+        [
+          "cjs-dot-require",
+          'export const m = require("brainfsm").defineMachine({ name: "cjsReqBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = require("brainfsm").defineMachine({ name: "cjsReqOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+        ],
+        [
+          "cjs-opt-chain-require",
+          'export const m = require("brainfsm")?.defineMachine({ name: "cjsOptBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = module.require("brainfsm").defineMachine({ name: "modReqOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+        ],
+        [
+          "dynamic-import-dot",
+          'export const m = (await import("brainfsm")).defineMachine({ name: "dynImpBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = (await import("brainfsm"))?.defineMachine({ name: "dynImpOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+        ],
+      ] as const) {
+        const badScan = scanCorrelatedMachinesInSource(`${label}-bad.ts`, uncorrCode);
+        expect(badScan.checkedMachines, `${label} bad checkedMachines`).toBe(1);
+        expect(badScan.offences.length, `${label} bad offences`).toBeGreaterThan(0);
+
+        const okScan = scanCorrelatedMachinesInSource(`${label}-ok.ts`, corrCode);
+        expect(okScan, `${label} ok`).toEqual({ checkedMachines: 1, offences: [] });
+      }
+
+      // 7. Multi-file compliant machine imports (`can`, `createRunner`, `verifyMachine`, barrel re-export of Machine instance, `import type`, `// brainfsm`, `redis.eval`, `instanceof Function`, `v.constructor === Object`, `Reflect.get`) pass with 0 offences
+      const multiFileQuickstartDir = makeFixtureDir({
+        "shared/comment-only.ts":
+          "// brainfsm mentioned in comment only\nexport const VERSION = 1;\n",
+        "shared/types-only.ts":
+          'import type { GuardInput } from "brainfsm";\nexport type G = GuardInput<{ id: string }, "GO", undefined>;\n',
+        "src/machines/research-run.ts": [
+          'import { context, defineMachine } from "brainfsm";',
+          "export interface RunCtx { id: string; tenantId: string; }",
+          "export const correlateRun = (c: RunCtx) => ({ runId: c.id });",
+          'export const researchRunMachine = defineMachine({ name: "  researchRun  ", context: context<RunCtx>(), correlate: correlateRun, events: { CLAIM: null }, initial: "QUEUED", terminal: ["DONE"], transitions: { QUEUED: { CLAIM: [{ to: "DONE" }] }, DONE: {} } });',
+        ].join("\n"),
+        "src/gate.ts": [
+          'import { researchRunMachine } from "./machines/research-run.js";',
+          'import { VERSION } from "../shared/comment-only.js";',
+          'import type { G } from "../shared/types-only.js";',
+          'export const canClaim = (id: string) => researchRunMachine.can("QUEUED", "CLAIM", { id, tenantId: "t1" });',
+          "export const ALL_MACHINES = [researchRunMachine, VERSION] as const;",
+          "export type GateGuard = G;",
+        ].join("\n"),
+        "src/index.ts": 'export { researchRunMachine } from "./machines/research-run.js";\n',
+        "src/host-utils.ts": [
+          "export function inspectHost(redis: { eval: (s: string) => number }, v: unknown, target: object, prop: PropertyKey, receiver: object) {",
+          "  const isFn = v instanceof Function;",
+          "  const isPlain = v !== null && typeof v === 'object' && v.constructor === Object;",
+          "  const got = Reflect.get(target, prop, receiver);",
+          '  const lua = redis.eval("return 1");',
+          "  return { isFn, isPlain, got, lua };",
+          "}",
+          'export const loadLocale = (url: string) => import(url, { with: { type: "json" } });',
+        ].join("\n"),
+      });
+      const multiFileSummary = await assertCorrelatedMachines({
+        rootDir: join(multiFileQuickstartDir, "src"),
+      });
+      expect(multiFileSummary).toEqual({ checkedFiles: 4, checkedMachines: 1 });
+
+      // 8. Sloppy CJS `function f(await) { var r = await / 2; }` and TS `let x: Foo \n /re/` do NOT desync the lexer
+      const cjsParamAwaitSrc = [
+        'const { defineMachine } = require("brainfsm");',
+        "async function noop() {}",
+        "function calc(await) {",
+        "  var r = await / 2;",
+        '  var m = defineMachine({ name: "cjsAwaitDivUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        '  var suffix = "ok" / 1;',
+        "  return [r, m, suffix, noop];",
+        "}",
+        "module.exports = { calc };",
+      ].join("\n");
+      const cjsParamRes = scanCorrelatedMachinesInSource("src/legacy.cjs", cjsParamAwaitSrc);
+      expect(cjsParamRes.checkedMachines).toBe(1);
+      expect(cjsParamRes.offences.some((o) => o.machineName === "cjsAwaitDivUncorr")).toBe(true);
+
+      for (const tsTypePrefix of [
+        "let x: Foo\n",
+        "let x: string[]\n",
+        "declare const y: number\n",
+      ]) {
+        const tsTypeNewlineSrc = `${tsTypePrefix}/abc\\/def/.test(s);\nimport { defineMachine } from "brainfsm";\nexport const m = defineMachine({ name: "tsTypeAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const tsTypeRes = scanCorrelatedMachinesInSource("src/type-asi.ts", tsTypeNewlineSrc);
+        expect(tsTypeRes.checkedMachines).toBe(1);
+        expect(tsTypeRes.offences[0]?.machineName).toBe("tsTypeAsiUncorr");
+      }
+
+      // 9. Object.prototype projection keys (`toString`, `constructor`, `valueOf`, `hasOwnProperty`) refused
+      for (const protoKey of ["toString", "constructor", "valueOf", "hasOwnProperty"]) {
+        const protoKeyRes = scanCorrelatedMachinesInSource(
+          `src/proto-${protoKey}.ts`,
+          `import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ ${protoKey}: c.id });\nexport const m = defineMachine({ name: "protoShadow", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });\n`,
+        );
+        expect(protoKeyRes.offences.length, `Expected offence for ${protoKey}`).toBeGreaterThan(0);
+      }
+
+      // 10. Trimmed machine name, frozen inspectGraph copies, and Mermaid inline `direction TB` / `[v2]` / `"` / `/` escaping
+      const trimmedAndMermaidMachine = defineMachine({
+        name: "  trimmedMermaid  ",
+        events: { 'direction TB [v2] "hi" / go': null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: {
+          A: {
+            'direction TB [v2] "hi" / go': [{ to: "B", effects: ["direction LR [eff]"] }],
+          },
+          B: {},
+        },
+      });
+      expect(trimmedAndMermaidMachine.name).toBe("trimmedMermaid");
+      const snap = inspectGraph(trimmedAndMermaidMachine);
+      expect(Object.isFrozen(snap.states)).toBe(true);
+      expect(Object.isFrozen(snap.terminal)).toBe(true);
+      expect(Object.isFrozen(snap.events)).toBe(true);
+      const mermaidSpecialOut = toMermaid(trimmedAndMermaidMachine);
+      expect(mermaidSpecialOut).toContain("#100;irection TB");
+      expect(mermaidSpecialOut).toContain("#100;irection LR");
+      expect(mermaidSpecialOut).toContain("#91;v2#93;");
+      expect(mermaidSpecialOut).toContain("#quot;hi#quot;");
+      expect(mermaidSpecialOut).toContain("#47;");
     });
   });
 });

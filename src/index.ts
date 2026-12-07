@@ -1,7 +1,6 @@
 export * from "./core/correlate.js";
 export * from "./core/errors.js";
 export * from "./core/machine.js";
-export type * from "./core/types.js";
 export type {
   AnyMachine,
   ContextMarker,

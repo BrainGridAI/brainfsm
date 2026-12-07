@@ -50,10 +50,8 @@ export function defineMachine<
   type Event = Extract<keyof EventsMap, string>;
 
   const rawNameVal = isObj(config) ? config.name : undefined;
-  const rawName = typeof rawNameVal === "string" ? rawNameVal : "";
-  const trimmedName = rawName.trim();
-  const fail = (d: string) =>
-    new InvalidMachineDefinitionError(trimmedName ? rawName : "<unnamed>", d);
+  const name = typeof rawNameVal === "string" ? rawNameVal.trim() : "";
+  const fail = (d: string) => new InvalidMachineDefinitionError(name || "<unnamed>", d);
   const str = (v: unknown): string => {
     try {
       return String(v);
@@ -63,7 +61,7 @@ export function defineMachine<
   };
   const unknownState = (label: string, s: unknown) => fail(`${label} "${str(s)}" unknown`);
 
-  if (!trimmedName) throw fail("blank name");
+  if (!name) throw fail("blank name");
   const rawEvents = config.events;
   if (!isObj(rawEvents)) throw fail("invalid events");
   const eventList = Object.keys(rawEvents) as Event[];
@@ -332,7 +330,7 @@ export function defineMachine<
   });
 
   const machine: Machine<State, Event, Ctx, Effect, Terminal, EventsMap> = {
-    name: rawName,
+    name,
     initial: initialState,
     states: freeze(stateList),
     terminal: freeze(terminalList),
@@ -350,9 +348,9 @@ export function defineMachine<
       const { result, guardError } = evaluateDetailed(s, e, ctx, p[0]);
       if (result.ok) return result;
       if (result.reason === "NO_TRANSITION") {
-        throw new NoTransitionError(rawName, s, e, validEvents(s));
+        throw new NoTransitionError(name, s, e, validEvents(s));
       }
-      throw new GuardBlockedError(rawName, s, e, guardError);
+      throw new GuardBlockedError(name, s, e, guardError);
     },
     can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
       transitionFast(s, e, ctx, p).ok) as Machine<

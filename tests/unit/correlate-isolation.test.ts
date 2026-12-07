@@ -156,5 +156,13 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+
+    // ["__proto__"]: null is stripped so Object.assign({}, safeCorrelate(...)) in downstream loggers cannot null [[Prototype]]
+    const nullProtoCorr = () => ({ okKey: "yes", ["__proto__"]: null });
+    const sanitizedNullProto = safeCorrelate(nullProtoCorr, inputCtx);
+    expect(sanitizedNullProto).toEqual({ okKey: "yes" });
+    const mergedIntoLogger = Object.assign({}, sanitizedNullProto);
+    expect(Object.getPrototypeOf(mergedIntoLogger)).toBe(Object.prototype);
+    expect(typeof mergedIntoLogger.toString).toBe("function");
   });
 });

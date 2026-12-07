@@ -73,6 +73,7 @@ export function safeCorrelate<Ctx>(
     if (!d || !("value" in d)) continue;
 
     const v = d.value;
+    if (k === "__proto__" && v === null) continue;
     if (
       v === null ||
       typeof v === "string" ||

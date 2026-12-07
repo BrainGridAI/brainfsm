@@ -1101,8 +1101,35 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   const typeCastCloseIndices = new Set<number>();
   const typeArgCloseIndices = new Set<number>();
   const jsxTagCache = new Map<number, JsxOpenTagMatch | null>();
-  const boundContextualVars = new Set<string>();
-  let sawAsyncKeyword = false;
+  type FnScopeFrame = {
+    isAsync: boolean;
+    isGenerator: boolean;
+    braceLevel: number | null;
+    conciseDepth: number | null;
+    headerGroupDepth: number | null;
+    headerParenDepth: number;
+    seenParams: boolean;
+    typeBraceDepth: number;
+    awaitingArrowBody: boolean;
+  };
+  const fnScopeStack: FnScopeFrame[] = [];
+  const braceKindStack: Array<{
+    depth: number;
+    kind: "block" | "obj" | "class" | "type";
+  }> = [];
+  const parenAsyncStack: Array<{ isAsync: boolean; hadOuterColonType: boolean }> = [];
+  const memberHeaderStack: Array<{
+    braceStackIdx: number;
+    isAsync: boolean;
+    isGenerator: boolean;
+    seenParens: boolean;
+  }> = [];
+  let boundTopLevelAwait = false;
+  let sawTopLevelEsm = false;
+  let pendingClassDepth: number | null = null;
+  let pendingAsyncArrowIdent = false;
+  let pendingAsyncBeforeAngle = false;
+  let lastClosedCallAsync: { isAsync: boolean; hadOuterColonType: boolean } | null = null;
 
   const blankRange = (start: number, endExclusive: number): void => {
     for (let k = start; k < endExclusive; k++) {
@@ -1245,6 +1272,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           out[i + 1] = ")";
           parenForHeaderStack.pop();
           parenRegexStack.pop();
+          parenAsyncStack.pop();
           prevSigToken = ")";
           identAtStmtStart = false;
           sawNewlineSinceToken = false;
@@ -1347,6 +1375,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           out[closeEnd] = ")";
           parenForHeaderStack.pop();
           parenRegexStack.pop();
+          parenAsyncStack.pop();
           prevSigToken = ")";
           identAtStmtStart = false;
           sawNewlineSinceToken = false;
@@ -1608,9 +1637,26 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // Track '(' and ')' for `if (...) /regex/` and `for (... of /regex/)` grammar
     if (ch === "(") {
+      const topFn = fnScopeStack[fnScopeStack.length - 1];
+      if (topFn !== undefined && topFn.braceLevel === null && !topFn.seenParams) {
+        topFn.headerParenDepth++;
+      }
+      if (topFn?.awaitingArrowBody) {
+        topFn.awaitingArrowBody = false;
+      }
       if (exprDeclHeader?.kind === "fn" && !exprDeclHeader.seenParams) {
         exprDeclHeader.parenDepth++;
       }
+      const parenIsAsync =
+        (prevSigToken === "async" && !sawNewlineSinceToken) ||
+        (prevSigToken === "type-arg-close" && pendingAsyncBeforeAngle);
+      pendingAsyncBeforeAngle = false;
+      pendingAsyncArrowIdent = false;
+      lastClosedCallAsync = null;
+      parenAsyncStack.push({
+        isAsync: parenIsAsync,
+        hadOuterColonType: inColonTypeDepth !== null && inColonTypeDepth === currentTotalDepth(),
+      });
       const topCase = caseColonStack[caseColonStack.length - 1];
       if (topCase) topCase.groupDepth++;
       parenForHeaderStack.push(prevSigToken === "for" || prevSigToken === "for-await");
@@ -1623,6 +1669,18 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     }
 
     if (ch === ")") {
+      const topFn = fnScopeStack[fnScopeStack.length - 1];
+      if (
+        topFn !== undefined &&
+        topFn.braceLevel === null &&
+        !topFn.seenParams &&
+        topFn.headerParenDepth > 0
+      ) {
+        topFn.headerParenDepth--;
+        if (topFn.headerParenDepth === 0) {
+          topFn.seenParams = true;
+        }
+      }
       if (
         exprDeclHeader?.kind === "fn" &&
         !exprDeclHeader.seenParams &&
@@ -1637,7 +1695,32 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;
       parenForHeaderStack.pop();
       const regexAfter = parenRegexStack.pop() ?? false;
+      lastClosedCallAsync = parenAsyncStack.pop() ?? null;
+      pendingAsyncArrowIdent = false;
       const depthAfterParen = currentTotalDepth();
+      while (fnScopeStack.length > 0) {
+        const tf = fnScopeStack[fnScopeStack.length - 1];
+        if (
+          tf !== undefined &&
+          tf.conciseDepth !== null &&
+          !tf.awaitingArrowBody &&
+          depthAfterParen < tf.conciseDepth
+        ) {
+          fnScopeStack.pop();
+        } else {
+          break;
+        }
+      }
+      const topBraceAfterParen = braceKindStack[braceKindStack.length - 1];
+      const topMh = memberHeaderStack[memberHeaderStack.length - 1];
+      if (
+        topBraceAfterParen !== undefined &&
+        topMh !== undefined &&
+        topMh.braceStackIdx === braceKindStack.length - 1 &&
+        topBraceAfterParen.depth + 1 === depthAfterParen
+      ) {
+        topMh.seenParens = true;
+      }
       if (inTypeAssertionDepth !== null && depthAfterParen < inTypeAssertionDepth) {
         inTypeAssertionDepth = null;
       }
@@ -1668,17 +1751,88 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       const topCase = caseColonStack[caseColonStack.length - 1];
       if (topCase) topCase.groupDepth++;
       const depthBeforeBrace = currentTotalDepth();
+      const topFn = fnScopeStack[fnScopeStack.length - 1];
+      const topBrace = braceKindStack[braceKindStack.length - 1];
+      const topMh = memberHeaderStack[memberHeaderStack.length - 1];
+      const isDirectMemberBrace =
+        topBrace !== undefined &&
+        topMh !== undefined &&
+        topMh.braceStackIdx === braceKindStack.length - 1 &&
+        topBrace.depth + 1 === depthBeforeBrace;
+
+      let braceKind: "block" | "obj" | "class" | "type" = "block";
       let allowRegexAfterBrace = !isObjectLiteralOpener(prevSigToken);
-      if (
+
+      if (topFn?.awaitingArrowBody) {
+        topFn.awaitingArrowBody = false;
+        topFn.braceLevel = braceRegexStack.length;
+        topFn.conciseDepth = null;
+        braceKind = "block";
+      } else if (topFn !== undefined && topFn.braceLevel === null && topFn.seenParams) {
+        if (
+          topFn.typeBraceDepth > 0 ||
+          prevSigToken === ":" ||
+          prevSigToken === "|" ||
+          prevSigToken === "&"
+        ) {
+          topFn.typeBraceDepth++;
+          braceKind = "type";
+          allowRegexAfterBrace = true;
+        } else {
+          topFn.braceLevel = braceRegexStack.length;
+          inColonTypeDepth = null;
+          braceKind = "block";
+        }
+      } else if (
+        pendingClassDepth !== null &&
+        depthBeforeBrace === pendingClassDepth &&
+        prevSigToken !== ":" &&
+        prevSigToken !== "|" &&
+        prevSigToken !== "&"
+      ) {
+        pendingClassDepth = null;
+        braceKind = "class";
+      } else if (
+        isDirectMemberBrace &&
+        ((topMh.seenParens &&
+          prevSigToken !== ":" &&
+          prevSigToken !== "|" &&
+          prevSigToken !== "&") ||
+          (topBrace.kind === "class" && prevSigToken === "static"))
+      ) {
+        const isStaticBlock =
+          topBrace.kind === "class" && prevSigToken === "static" && !topMh.seenParens;
+        fnScopeStack.push({
+          isAsync: isStaticBlock ? false : topMh.isAsync,
+          isGenerator: isStaticBlock ? false : topMh.isGenerator,
+          braceLevel: braceRegexStack.length,
+          conciseDepth: null,
+          headerGroupDepth: null,
+          headerParenDepth: 0,
+          seenParams: true,
+          typeBraceDepth: 0,
+          awaitingArrowBody: false,
+        });
+        topMh.isAsync = false;
+        topMh.isGenerator = false;
+        topMh.seenParens = false;
+        inColonTypeDepth = null;
+        braceKind = "block";
+      } else if (
         tsEnabled &&
         ((inTypeAliasDepth !== null && depthBeforeBrace === inTypeAliasDepth) ||
           (inColonTypeDepth !== null && exprDeclHeader === null))
       ) {
         allowRegexAfterBrace = true;
+        braceKind = "type";
+      } else if (!allowRegexAfterBrace) {
+        braceKind = "obj";
       }
+
       if (exprDeclHeader !== null) {
         if (exprDeclHeader.kind === "class") {
           allowRegexAfterBrace = false;
+          braceKind = "class";
           exprDeclHeader = null;
         } else if (exprDeclHeader.seenParams) {
           if (
@@ -1688,12 +1842,27 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
             prevSigToken === "&"
           ) {
             exprDeclHeader.typeBraceDepth++;
+            braceKind = "type";
           } else {
             allowRegexAfterBrace = false;
             exprDeclHeader = null;
           }
         }
       }
+
+      const pushedBraceIdx = braceKindStack.length;
+      braceKindStack.push({ depth: depthBeforeBrace, kind: braceKind });
+      if (braceKind === "obj" || braceKind === "class") {
+        memberHeaderStack.push({
+          braceStackIdx: pushedBraceIdx,
+          isAsync: false,
+          isGenerator: false,
+          seenParens: false,
+        });
+      }
+      pendingAsyncArrowIdent = false;
+      pendingAsyncBeforeAngle = false;
+      lastClosedCallAsync = null;
       braceRegexStack.push(allowRegexAfterBrace);
       prevSigToken = "{";
       identAtStmtStart = false;
@@ -1705,6 +1874,15 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     if (ch === "}") {
       const topCase = caseColonStack[caseColonStack.length - 1];
       if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;
+      const topFnBeforeClose = fnScopeStack[fnScopeStack.length - 1];
+      if (
+        topFnBeforeClose !== undefined &&
+        topFnBeforeClose.braceLevel === null &&
+        topFnBeforeClose.seenParams &&
+        topFnBeforeClose.typeBraceDepth > 0
+      ) {
+        topFnBeforeClose.typeBraceDepth--;
+      }
       if (exprDeclHeader?.seenParams && exprDeclHeader.typeBraceDepth > 0) {
         exprDeclHeader.typeBraceDepth--;
       }
@@ -1793,7 +1971,40 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
 
       const regexAfterBrace = braceRegexStack.pop() ?? false;
+      braceKindStack.pop();
+      while (memberHeaderStack.length > 0) {
+        const mh = memberHeaderStack[memberHeaderStack.length - 1];
+        if (mh !== undefined && mh.braceStackIdx >= braceKindStack.length) {
+          memberHeaderStack.pop();
+        } else {
+          break;
+        }
+      }
+      while (fnScopeStack.length > 0) {
+        const tf = fnScopeStack[fnScopeStack.length - 1];
+        if (tf !== undefined && tf.braceLevel !== null && braceRegexStack.length <= tf.braceLevel) {
+          fnScopeStack.pop();
+        } else {
+          break;
+        }
+      }
       const depthAfterBrace = currentTotalDepth();
+      while (fnScopeStack.length > 0) {
+        const tf = fnScopeStack[fnScopeStack.length - 1];
+        if (
+          tf !== undefined &&
+          tf.conciseDepth !== null &&
+          !tf.awaitingArrowBody &&
+          depthAfterBrace < tf.conciseDepth
+        ) {
+          fnScopeStack.pop();
+        } else {
+          break;
+        }
+      }
+      if (pendingClassDepth !== null && depthAfterBrace < pendingClassDepth) {
+        pendingClassDepth = null;
+      }
       if (inTypeAssertionDepth !== null && depthAfterBrace < inTypeAssertionDepth) {
         inTypeAssertionDepth = null;
       }
@@ -1810,8 +2021,21 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       continue;
     }
 
-    // Regex literal /.../flags
-    if (ch === "/" && canStartRegex(prevSigToken)) {
+    // Regex literal /.../flags (including ASI after a TypeScript type annotation or type alias across a line break)
+    const regexAfterTypeNewline =
+      tsEnabled &&
+      sawNewlineSinceToken &&
+      ((inColonTypeDepth !== null && currentTotalDepth() === inColonTypeDepth) ||
+        (inTypeAliasDepth !== null &&
+          typeAliasSeenEq &&
+          typeAliasAngleDepth === 0 &&
+          currentTotalDepth() === inTypeAliasDepth));
+    if (ch === "/" && (canStartRegex(prevSigToken) || regexAfterTypeNewline)) {
+      if (regexAfterTypeNewline) {
+        inColonTypeDepth = null;
+        inTypeAliasDepth = null;
+        typeAliasSeenEq = false;
+      }
       const start = i;
       i++;
       let inClass = false;
@@ -1880,6 +2104,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         }
         parenForHeaderStack.push(false);
         parenRegexStack.push(false);
+        parenAsyncStack.push({ isAsync: false, hadOuterColonType: false });
         scopeStack.push({
           kind: "jsx-tag",
           tagName: jsxOpen.tagName,
@@ -1961,21 +2186,64 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         i += nextCp.length;
       }
       const word = source.slice(start, i);
+      const topFnAtWord = fnScopeStack[fnScopeStack.length - 1];
+      if (topFnAtWord?.awaitingArrowBody) {
+        topFnAtWord.awaitingArrowBody = false;
+      }
       // Property access (`o.of`, `o.return`, `stats.new`, `o?.in`) is never a keyword;
       // `of` is only a regex-preceding keyword at the top level of a `for (...)` header.
       if (prevSigToken === "." || prevSigToken === "?.") {
         asyncInExprPos = false;
+        pendingAsyncArrowIdent = false;
+        pendingAsyncBeforeAngle = false;
         identAtStmtStart = false;
         prevSigToken = ".prop";
       } else if (word === "await" && prevSigToken === "for") {
         asyncInExprPos = false;
+        pendingAsyncArrowIdent = false;
+        pendingAsyncBeforeAngle = false;
         identAtStmtStart = false;
         prevSigToken = "for-await";
       } else if (word === "of" && parenForHeaderStack[parenForHeaderStack.length - 1] === true) {
         asyncInExprPos = false;
+        pendingAsyncArrowIdent = false;
+        pendingAsyncBeforeAngle = false;
         identAtStmtStart = false;
         prevSigToken = "for-of";
       } else {
+        const curDepthAtWord = currentTotalDepth();
+        if (
+          sawNewlineSinceToken &&
+          !isObjectLiteralOpener(prevSigToken) &&
+          (word === "var" ||
+            word === "let" ||
+            word === "const" ||
+            word === "function" ||
+            word === "class" ||
+            word === "return" ||
+            word === "if" ||
+            word === "for" ||
+            word === "while" ||
+            word === "switch" ||
+            word === "try" ||
+            word === "throw" ||
+            word === "export" ||
+            word === "import")
+        ) {
+          while (fnScopeStack.length > 0) {
+            const tf = fnScopeStack[fnScopeStack.length - 1];
+            if (
+              tf !== undefined &&
+              tf.conciseDepth !== null &&
+              !tf.awaitingArrowBody &&
+              curDepthAtWord <= tf.conciseDepth
+            ) {
+              fnScopeStack.pop();
+            } else {
+              break;
+            }
+          }
+        }
         const inStmtBlock =
           parenRegexStack.length === 0 &&
           (braceRegexStack.length === 0 || braceRegexStack[braceRegexStack.length - 1] === true);
@@ -1993,6 +2261,18 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
             prevSigToken === "do" ||
             (sawNewlineSinceToken && !isObjectLiteralOpener(prevSigToken)));
 
+        if (curDepthAtWord === 0) {
+          if (word === "export") {
+            sawTopLevelEsm = true;
+          } else if (word === "import") {
+            const afterImport = skipWsAndCommentsInSource(source, i);
+            const nextImportCh = afterImport >= 0 ? source[afterImport] : "";
+            if (nextImportCh !== "(" && nextImportCh !== ".") {
+              sawTopLevelEsm = true;
+            }
+          }
+        }
+
         if (word === "case") {
           caseColonStack.push({ groupDepth: 0, ternaryDepth: 0 });
         }
@@ -2002,7 +2282,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           (atStmtStart || prevSigToken === "export" || prevSigToken === "declare") &&
           peekSameLineIdentAfterKeyword(source, i)
         ) {
-          inTypeAliasDepth = currentTotalDepth();
+          inTypeAliasDepth = curDepthAtWord;
           typeAliasSeenEq = false;
           typeAliasAngleDepth = 0;
         }
@@ -2015,10 +2295,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           prevSigToken !== "*" &&
           prevSigToken !== "from"
         ) {
-          inTypeAssertionDepth = currentTotalDepth();
+          inTypeAssertionDepth = curDepthAtWord;
         }
         if (
-          (word === "await" || word === "yield") &&
+          word === "await" &&
+          fnScopeStack.length === 0 &&
           (prevSigToken === "var" ||
             prevSigToken === "let" ||
             prevSigToken === "const" ||
@@ -2026,21 +2307,61 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
             prevSigToken === "class" ||
             prevSigToken === "catch")
         ) {
-          boundContextualVars.add(word);
+          boundTopLevelAwait = true;
         }
+        const activeFn = fnScopeStack[fnScopeStack.length - 1];
+        const awaitIsKeyword =
+          activeFn !== undefined
+            ? activeFn.isAsync
+            : (!cjsEnabled || sawTopLevelEsm) && !boundTopLevelAwait;
+        const yieldIsKeyword = activeFn !== undefined ? activeFn.isGenerator : false;
         const isContextualVarIdent =
-          (word === "await" &&
-            (boundContextualVars.has("await") || (cjsEnabled && !sawAsyncKeyword))) ||
-          (word === "yield" && boundContextualVars.has("yield"));
+          (word === "await" && !awaitIsKeyword) || (word === "yield" && !yieldIsKeyword);
         const isTypeVoid =
           tsEnabled &&
           word === "void" &&
           (inTypeAssertionDepth !== null || prevSigToken === "as" || prevSigToken === "satisfies");
         const isExportDefault = word === "default" && prevSigToken === "export";
+
+        const topBraceAtWord = braceKindStack[braceKindStack.length - 1];
+        const topMhAtWord = memberHeaderStack[memberHeaderStack.length - 1];
+        const atDirectMemberDepth =
+          topBraceAtWord !== undefined &&
+          topMhAtWord !== undefined &&
+          topMhAtWord.braceStackIdx === braceKindStack.length - 1 &&
+          topBraceAtWord.depth + 1 === curDepthAtWord;
+
         if (word === "async") {
-          sawAsyncKeyword = true;
           asyncInExprPos = isObjectLiteralOpener(prevSigToken) && prevSigToken !== "export-default";
+          pendingAsyncArrowIdent = false;
+          const afterAsync = skipWsAndCommentsInSource(source, i);
+          pendingAsyncBeforeAngle = afterAsync >= 0 && source[afterAsync] === "<";
+          if (atDirectMemberDepth && !topMhAtWord.seenParens) {
+            const nextChAfterAsync = afterAsync >= 0 ? source[afterAsync] : "";
+            if (nextChAfterAsync !== ":" && nextChAfterAsync !== "(") {
+              topMhAtWord.isAsync = true;
+            }
+          }
         } else if (word === "function" || word === "class") {
+          const isInTypeSig =
+            inColonTypeDepth !== null || (inTypeAliasDepth !== null && typeAliasSeenEq);
+          if (!isInTypeSig) {
+            if (word === "function") {
+              fnScopeStack.push({
+                isAsync: prevSigToken === "async" && !sawNewlineSinceToken,
+                isGenerator: false,
+                braceLevel: null,
+                conciseDepth: null,
+                headerGroupDepth: curDepthAtWord,
+                headerParenDepth: 0,
+                seenParams: false,
+                typeBraceDepth: 0,
+                awaitingArrowBody: false,
+              });
+            } else {
+              pendingClassDepth = curDepthAtWord;
+            }
+          }
           const isExprDecl =
             (isObjectLiteralOpener(prevSigToken) && prevSigToken !== "export-default") ||
             (prevSigToken === "async" && asyncInExprPos);
@@ -2053,7 +2374,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
             };
           }
           asyncInExprPos = false;
+          pendingAsyncArrowIdent = false;
+          pendingAsyncBeforeAngle = false;
         } else {
+          pendingAsyncArrowIdent = prevSigToken === "async" && !sawNewlineSinceToken;
+          pendingAsyncBeforeAngle = false;
           asyncInExprPos = false;
         }
         identAtStmtStart = atStmtStart && !RESERVED_NON_LABEL_WORDS.has(word);
@@ -2084,7 +2409,27 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // Multi-char operators => ++ -- && || ?? ?. ... !== !=
     if (ch === "=" && next === ">") {
-      if (inColonTypeDepth !== null && currentTotalDepth() === inColonTypeDepth) {
+      const curArrowDepth = currentTotalDepth();
+      const isTypeArrow =
+        (inTypeAliasDepth !== null && typeAliasSeenEq) ||
+        inTypeAssertionDepth !== null ||
+        lastClosedCallAsync?.hadOuterColonType === true;
+      if (!isTypeArrow) {
+        fnScopeStack.push({
+          isAsync: pendingAsyncArrowIdent || lastClosedCallAsync?.isAsync === true,
+          isGenerator: false,
+          braceLevel: null,
+          conciseDepth: curArrowDepth,
+          headerGroupDepth: null,
+          headerParenDepth: 0,
+          seenParams: true,
+          typeBraceDepth: 0,
+          awaitingArrowBody: true,
+        });
+      }
+      pendingAsyncArrowIdent = false;
+      lastClosedCallAsync = null;
+      if (inColonTypeDepth !== null && curArrowDepth === inColonTypeDepth) {
         inColonTypeDepth = null;
       }
       prevSigToken = "=>";
@@ -2175,6 +2520,54 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     }
 
     const curDepth = currentTotalDepth();
+    const topFnForPunct = fnScopeStack[fnScopeStack.length - 1];
+    if (topFnForPunct?.awaitingArrowBody) {
+      topFnForPunct.awaitingArrowBody = false;
+    }
+    if (
+      ch === "*" &&
+      prevSigToken === "function" &&
+      topFnForPunct !== undefined &&
+      topFnForPunct.braceLevel === null &&
+      !topFnForPunct.seenParams
+    ) {
+      topFnForPunct.isGenerator = true;
+    }
+    if (ch === ";" || ch === ",") {
+      while (fnScopeStack.length > 0) {
+        const tf = fnScopeStack[fnScopeStack.length - 1];
+        if (
+          tf !== undefined &&
+          ((tf.conciseDepth !== null && !tf.awaitingArrowBody && curDepth <= tf.conciseDepth) ||
+            (ch === ";" && tf.braceLevel === null && tf.headerGroupDepth === curDepth))
+        ) {
+          fnScopeStack.pop();
+        } else {
+          break;
+        }
+      }
+      lastClosedCallAsync = null;
+      pendingAsyncArrowIdent = false;
+      if (ch === ";" && pendingClassDepth === curDepth) {
+        pendingClassDepth = null;
+      }
+    }
+    const topBraceForPunct = braceKindStack[braceKindStack.length - 1];
+    const topMhForPunct = memberHeaderStack[memberHeaderStack.length - 1];
+    if (
+      topBraceForPunct !== undefined &&
+      topMhForPunct !== undefined &&
+      topMhForPunct.braceStackIdx === braceKindStack.length - 1 &&
+      topBraceForPunct.depth + 1 === curDepth
+    ) {
+      if (ch === "*" && !topMhForPunct.seenParens) {
+        topMhForPunct.isGenerator = true;
+      } else if (ch === "," || ch === ";" || (ch === "=" && next !== "=")) {
+        topMhForPunct.isAsync = false;
+        topMhForPunct.isGenerator = false;
+        topMhForPunct.seenParens = false;
+      }
+    }
     if (
       inTypeAssertionDepth !== null &&
       curDepth === inTypeAssertionDepth &&
@@ -2201,6 +2594,19 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     } else if (ch === "]") {
       if (bracketNestingDepth > 0) bracketNestingDepth--;
       const depthAfterBracket = currentTotalDepth();
+      while (fnScopeStack.length > 0) {
+        const tf = fnScopeStack[fnScopeStack.length - 1];
+        if (
+          tf !== undefined &&
+          tf.conciseDepth !== null &&
+          !tf.awaitingArrowBody &&
+          depthAfterBracket < tf.conciseDepth
+        ) {
+          fnScopeStack.pop();
+        } else {
+          break;
+        }
+      }
       if (inTypeAssertionDepth !== null && depthAfterBracket < inTypeAssertionDepth) {
         inTypeAssertionDepth = null;
       }
@@ -2255,10 +2661,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (ternaryQuestionDepth > 0) {
         ternaryQuestionDepth--;
       } else if (tsEnabled) {
+        const topBraceAtColon = braceKindStack[braceKindStack.length - 1];
         const inObjLiteral =
-          parenRegexStack.length === 0 &&
-          braceRegexStack.length > 0 &&
-          braceRegexStack[braceRegexStack.length - 1] === false;
+          topBraceAtColon !== undefined &&
+          topBraceAtColon.kind === "obj" &&
+          topBraceAtColon.depth + 1 === curDepth;
         if (!inObjLiteral) {
           inColonTypeDepth = curDepth;
         }

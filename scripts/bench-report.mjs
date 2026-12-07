@@ -343,9 +343,9 @@ function runSyncBench(fn, warmupCount, iterations, opsPerIter = 1) {
   runGc();
   runGc();
   const heapBefore = process.memoryUsage().heapUsed;
-  const passIterations = Math.max(1, Math.floor(iterations / 3));
+  const passIterations = Math.max(1, Math.floor(iterations / 5));
   const samples = [];
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
     const startNs = process.hrtime.bigint();
     for (let i = 0; i < passIterations; i++) {
       if (fn()) sink++;
@@ -359,7 +359,7 @@ function runSyncBench(fn, warmupCount, iterations, opsPerIter = 1) {
   if (sink === 0) throw new Error("Dead-code guard tripped");
 
   samples.sort((a, b) => a - b);
-  const medianNs = samples[1];
+  const medianNs = samples[2];
   const nsPerOp = Number(medianNs.toFixed(2));
   const opsPerSec = Math.round(1_000_000_000 / medianNs);
   const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);
@@ -461,7 +461,7 @@ const xstateStatelessPerf = runSyncBench(
     }
     return snap.value === "COMPLETED";
   },
-  1_000,
+  3_000,
   10_000,
   5,
 );
@@ -476,7 +476,7 @@ const xstateActorPerf = runSyncBench(
     actor.stop();
     return val === "COMPLETED";
   },
-  1_000,
+  3_000,
   10_000,
   5,
 );
@@ -490,8 +490,8 @@ const robotPerf = runSyncBench(
     svc.send("SYNTH_OK");
     return svc.machine.current === "COMPLETED";
   },
-  2_000,
-  25_000,
+  10_000,
+  30_000,
   5,
 );
 const zagPerf = runSyncBench(
@@ -503,14 +503,14 @@ const zagPerf = runSyncBench(
     const s5 = findTransition(zagResearchMachine, s4, "SYNTH_OK")?.transitions?.target;
     return s5 === "COMPLETED";
   },
-  5_000,
+  10_000,
   80_000,
   5,
 );
 const xstateStorePerf = runSyncBench(
   () => evaluateXStateStoreLifecycle() === "COMPLETED",
-  1_000,
-  15_000,
+  10_000,
+  20_000,
   5,
 );
 const tfsmPerf = runSyncBench(
@@ -523,8 +523,8 @@ const tfsmPerf = runSyncBench(
     fsm.syncDispatch("SYNTH_OK");
     return fsm.getState() === "COMPLETED";
   },
-  5_000,
-  60_000,
+  15_000,
+  80_000,
   5,
 );
 const tsPatternPerf = runSyncBench(
@@ -536,8 +536,8 @@ const tsPatternPerf = runSyncBench(
     const r5 = evaluateTsPattern(r4.to, "SYNTH_OK", benchCtx);
     return r5.ok && r5.to === "COMPLETED";
   },
-  5_000,
-  60_000,
+  15_000,
+  80_000,
   5,
 );
 const workerPerf = await runWorkerMessageChannelBench(200, 1_500);

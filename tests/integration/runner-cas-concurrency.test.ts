@@ -1532,6 +1532,10 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(readStatus("rival", "ord-1")).toBe("FULFILLED");
       expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
     });
+  });
+
+  describe("Runner fault isolation, deferEffects registration, and telemetry hardening", () => {
+    type TenantKey = { readonly tenantId: string; readonly id: string };
 
     function createHostileRunnerHarness() {
       const guardRootErr = new Error("guard-boom");
@@ -2095,6 +2099,119 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         InvalidRunnerConfigError,
       );
       expect(forgedWrites).toBe(0);
+
+      // Forged `evaluate` returning mismatched `from` or unknown failure `reason` fails closed with InvalidRunnerConfigError
+      const forgedFromMachine = {
+        ...payloadFreeMachine,
+        [forgedInternalSym]: {
+          ...origInternal,
+          evaluate: () => ({
+            result: { ok: true, from: "B", to: "B", event: "PING", effects: [] },
+          }),
+        },
+      } as unknown as typeof payloadFreeMachine;
+      const forgedFromRunner = createRunner(forgedFromMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => {
+            forgedWrites += 1;
+            return { applied: true as const, row: {} };
+          },
+        },
+        effects: { OBSERVE: () => {} },
+      });
+      await expect(forgedFromRunner.dispatch("k", "PING")).rejects.toThrowError(
+        InvalidRunnerConfigError,
+      );
+      expect(forgedWrites).toBe(0);
+
+      const forgedReasonMachine = {
+        ...payloadFreeMachine,
+        [forgedInternalSym]: {
+          ...origInternal,
+          evaluate: () => ({
+            result: { ok: false, from: "A", event: "PING", reason: "BOGUS_REASON" },
+          }),
+        },
+      } as unknown as typeof payloadFreeMachine;
+      const forgedReasonRunner = createRunner(forgedReasonMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => ({ applied: false as const }),
+        },
+        effects: { OBSERVE: () => {} },
+      });
+      await expect(forgedReasonRunner.dispatchOrThrow("k", "PING")).rejects.toThrowError(
+        InvalidRunnerConfigError,
+      );
+
+      // Attempt >= 2 NO_TRANSITION logs at `info` (not `warn`), throwing `isOwned` logs `warn` before rethrowing,
+      // stateful `snapshot.state` getter is read once, and accessor getters on `effects` are never invoked
+      const retryNoTransLogs = createSpyLogger();
+      let stateReads = 0;
+      const retryNoTransRunner = createRunner(payloadFreeMachine, {
+        maxAttempts: 2,
+        logger: retryNoTransLogs,
+        adapter: {
+          async load() {
+            return Object.defineProperty({ ctx: {}, row: {} }, "state", {
+              enumerable: true,
+              get() {
+                stateReads += 1;
+                return stateReads === 1 ? "A" : (42 as unknown as "A");
+              },
+            }) as { state: "A" | "B"; ctx: Record<string, never>; row: Record<string, never> };
+          },
+          async compareAndSet() {
+            return {
+              applied: false as const,
+              current: { state: "B" as const, ctx: {}, row: {} },
+            };
+          },
+        },
+        effects: { OBSERVE: () => {} },
+      });
+      const retryNoTransRes = await retryNoTransRunner.dispatch("k", "PING");
+      expect(retryNoTransRes).toEqual({
+        ok: false,
+        reason: "NO_TRANSITION",
+        from: "B",
+        event: "PING",
+        attempts: 2,
+      });
+      expect(stateReads).toBe(1);
+      expect(
+        retryNoTransLogs.infos.some((i) => i.message.includes('NoTransition from "B" on "PING"')),
+      ).toBe(true);
+      expect(retryNoTransLogs.warns.some((w) => w.message.includes("NoTransition"))).toBe(false);
+
+      stateReads = 0;
+      await expect(
+        retryNoTransRunner.dispatch("k", "PING", {
+          isOwned: () => {
+            throw new Error("owned-sync-boom");
+          },
+        }),
+      ).rejects.toThrow("owned-sync-boom");
+      expect(retryNoTransLogs.warns.some((w) => w.message.includes("Ownership check threw"))).toBe(
+        true,
+      );
+
+      let getterInvoked = false;
+      const getterEffects = Object.defineProperty({}, "OBSERVE", {
+        enumerable: true,
+        get() {
+          getterInvoked = true;
+          return () => {};
+        },
+      });
+      expect(() =>
+        createRunner(payloadFreeMachine, {
+          adapter: { load: async () => null, compareAndSet: async () => ({ applied: false }) },
+          effects: getterEffects as never,
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
+      expect(getterInvoked).toBe(false);
     });
   });
 });

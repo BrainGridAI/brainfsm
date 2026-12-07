@@ -191,6 +191,7 @@ export function collectDefineMachineAliases(
         const closeBrace = findMatchingIndex(tokens, idx, "{", "}");
         if (closeBrace !== -1) {
           let reExportsDm = false;
+          let hasValueSpecifier = false;
           for (let k = idx + 1; k < closeBrace; k++) {
             const tok = tokens[k];
             if (!tok || tok.text === ",") continue;
@@ -206,13 +207,19 @@ export function collectDefineMachineAliases(
               }
               continue;
             }
-            if ((tok.kind === "id" || tok.kind === "str") && directNames.has(tok.text)) {
-              reExportsDm = true;
+            if (tok.kind === "id" || tok.kind === "str") {
+              hasValueSpecifier = true;
+              if (directNames.has(tok.text) || namespaceNames.has(tok.text)) {
+                reExportsDm = true;
+              }
             }
           }
           if (tokens[closeBrace + 1]?.text === "from" && tokens[closeBrace + 2]?.kind === "str") {
             const spec = tokens[closeBrace + 2]?.text ?? "";
             recordSpecifier(spec, "named export from");
+            if (hasValueSpecifier && isKnownMachineSpecifier(spec)) {
+              reExportsDm = true;
+            }
           }
           if (reExportsDm) {
             evasionReasons.push(
@@ -374,15 +381,21 @@ export function collectDefineMachineAliases(
       }
     }
 
-    // Refuse computed or loader `require(...)`, and track `require("brainfsm")`
-    if (
-      t === "require" &&
-      tokens[i - 1]?.text !== "." &&
-      tokens[i - 1]?.text !== "?." &&
-      !typeIndices.has(i)
-    ) {
+    // Refuse computed or loader `require(...)` / `module.require(...)`, and track `require("brainfsm")`
+    const prevReqText = tokens[i - 1]?.text;
+    const prevIsDotBeforeReq = prevReqText === "." || prevReqText === "?.";
+    const reqReceiver = prevIsDotBeforeReq ? tokens[i - 2] : undefined;
+    const isModuleDotRequire =
+      prevIsDotBeforeReq &&
+      reqReceiver?.kind === "id" &&
+      (reqReceiver.text === "module" || globalContainerAliases.has(reqReceiver.text));
+    if (t === "require" && (!prevIsDotBeforeReq || isModuleDotRequire) && !typeIndices.has(i)) {
       if (tokens[i + 1]?.text !== "(") {
-        if (tokens[i + 1]?.text !== ":" && tokens[i - 1]?.text !== "typeof") {
+        const isSafeRequireMeta =
+          !isModuleDotRequire &&
+          (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
+          (tokens[i + 2]?.text === "main" || tokens[i + 2]?.text === "resolve");
+        if (!isSafeRequireMeta && tokens[i + 1]?.text !== ":" && tokens[i - 1]?.text !== "typeof") {
           evasionReasons.push("aliasing or passing bare require reference refused");
         }
       } else {
@@ -393,11 +406,22 @@ export function collectDefineMachineAliases(
           const spec = tokens[i + 2]?.text ?? "";
           recordSpecifier(spec, "require(...)");
           if (isKnownMachineSpecifier(spec)) {
-            const assignedToVar = isLocalBindingBeforeEq(i - 1);
+            const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
+            const assignedToVar = isLocalBindingBeforeEq(eqLookupIdx);
+            let afterCall = closeP + 1;
+            let openBefore = isModuleDotRequire ? i - 3 : i - 1;
+            while (tokens[openBefore]?.text === "(" && tokens[afterCall]?.text === ")") {
+              openBefore--;
+              afterCall++;
+            }
+            const dotTok = tokens[afterCall]?.text;
+            const memberTok = tokens[afterCall + 1];
+            const openCallAfterMember = skipBalancedAngleBrackets(tokens, afterCall + 2);
             const directDotCall =
-              (tokens[closeP + 1]?.text === "." || tokens[closeP + 1]?.text === "?.") &&
-              tokens[closeP + 2]?.text === "defineMachine" &&
-              tokens[closeP + 3]?.text === "(";
+              (dotTok === "." || dotTok === "?.") &&
+              memberTok?.kind === "id" &&
+              memberTok.text === "defineMachine" &&
+              tokens[openCallAfterMember]?.text === "(";
             if (!assignedToVar && !directDotCall) {
               pushEvasion(
                 `untracked inline require("${spec}") expression refused; assign to a local binding or call .defineMachine({...}) directly`,
@@ -414,23 +438,55 @@ export function collectDefineMachineAliases(
       if (closeP === -1) {
         pushEvasion("malformed dynamic import(...) refused");
       } else {
-        // Allow optional second options argument ONLY if first argument is a plain string literal and no `+` concat
+        // Allow optional second options argument ONLY if first argument is a plain string literal (or explicit JSON import attribute `{ with: { type: "json" } }`)
         const argTok = tokens[i + 2];
         const afterArg = tokens[i + 3]?.text;
         const isPlainLiteralSpec = argTok?.kind === "str" && (closeP === i + 3 || afterArg === ",");
-        if (!isPlainLiteralSpec) {
+        let hasJsonTypeAttribute = false;
+        for (let k = i + 2; k < closeP - 3; k++) {
+          if (
+            (tokens[k]?.text === "with" || tokens[k]?.text === "assert") &&
+            tokens[k + 1]?.text === ":" &&
+            tokens[k + 2]?.text === "{"
+          ) {
+            const closeWith = findMatchingIndex(tokens, k + 2, "{", "}");
+            if (closeWith !== -1 && closeWith < closeP) {
+              for (let m = k + 3; m < closeWith; m++) {
+                if (
+                  (tokens[m]?.text === "type" || tokens[m]?.kind === "str") &&
+                  tokens[m + 1]?.text === ":" &&
+                  tokens[m + 2]?.kind === "str" &&
+                  tokens[m + 2]?.text === "json"
+                ) {
+                  hasJsonTypeAttribute = true;
+                }
+              }
+            }
+          }
+        }
+        if (!isPlainLiteralSpec && !hasJsonTypeAttribute) {
           pushEvasion("dynamic or concatenated import(...) specifier refused");
-        } else {
+        } else if (isPlainLiteralSpec) {
           const spec = argTok?.text ?? "";
           recordSpecifier(spec, "dynamic import(...)");
           if (isKnownMachineSpecifier(spec)) {
             const prevAwait = tokens[i - 1]?.text === "await";
             const assignEq = prevAwait ? isLocalBindingBeforeEq(i - 2) : false;
+            let afterImp = closeP + 1;
+            let openBeforeImp = prevAwait ? i - 2 : i - 1;
+            while (tokens[openBeforeImp]?.text === "(" && tokens[afterImp]?.text === ")") {
+              openBeforeImp--;
+              afterImp++;
+            }
+            const dotTok = tokens[afterImp]?.text;
+            const memberTok = tokens[afterImp + 1];
+            const openCallAfterMember = skipBalancedAngleBrackets(tokens, afterImp + 2);
             const directDotCall =
-              tokens[closeP + 1]?.text === ")" &&
-              (tokens[closeP + 2]?.text === "." || tokens[closeP + 2]?.text === "?.") &&
-              tokens[closeP + 3]?.text === "defineMachine" &&
-              tokens[closeP + 4]?.text === "(";
+              prevAwait &&
+              (dotTok === "." || dotTok === "?.") &&
+              memberTok?.kind === "id" &&
+              memberTok.text === "defineMachine" &&
+              tokens[openCallAfterMember]?.text === "(";
             if (!assignEq && !directDotCall) {
               pushEvasion(
                 `untracked dynamic import("${spec}") expression refused; await into a local binding or import defineMachine statically`,
@@ -457,6 +513,14 @@ export function collectDefineMachineAliases(
         const isVarBinding = isLocalVarDeclarator(i);
         let rhs = i + 2;
         if (tokens[rhs]?.text === "await") rhs++;
+        if (
+          tokens[rhs]?.kind === "id" &&
+          (tokens[rhs]?.text === "module" || globalContainerAliases.has(tokens[rhs]?.text ?? "")) &&
+          (tokens[rhs + 1]?.text === "." || tokens[rhs + 1]?.text === "?.") &&
+          tokens[rhs + 2]?.text === "require"
+        ) {
+          rhs += 2;
+        }
 
         if (
           isVarBinding &&
@@ -789,6 +853,14 @@ export function collectDefineMachineAliases(
 
         let rhs = eqIdx + 1;
         if (tokens[rhs]?.text === "await") rhs++;
+        if (
+          tokens[rhs]?.kind === "id" &&
+          (tokens[rhs]?.text === "module" || globalContainerAliases.has(tokens[rhs]?.text ?? "")) &&
+          (tokens[rhs + 1]?.text === "." || tokens[rhs + 1]?.text === "?.") &&
+          tokens[rhs + 2]?.text === "require"
+        ) {
+          rhs += 2;
+        }
 
         let isNsSource = false;
         let markRhsAsDeclared = false;

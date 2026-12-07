@@ -272,6 +272,17 @@ function validateProjectionObjectTokens(
     if (keyName === "__proto__") {
       return 'prototype-mutating key "__proto__" is refused in correlation projection';
     }
+    if (
+      keyName === "constructor" ||
+      keyName === "toString" ||
+      keyName === "valueOf" ||
+      keyName === "hasOwnProperty" ||
+      keyName === "isPrototypeOf" ||
+      keyName === "propertyIsEnumerable" ||
+      keyName === "toLocaleString"
+    ) {
+      return `Object.prototype key "${keyName}" is refused in correlation projection`;
+    }
     if (PROTECTED_SET.has(keyName)) {
       return `protected key "${keyName}" is reserved for engine and request telemetry`;
     }

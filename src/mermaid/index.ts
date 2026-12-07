@@ -63,16 +63,24 @@ function escapeMermaidQuotedLabel(value: string): string {
 
 function sanitizeInlineSegment(value: string): string {
   return value
-    .replace(/%%|-->|[#:;<>]|[\r\n\u2028\u2029]+/g, (match) => {
+    .replace(/%%|-->|[#":;<>[\]/]|[\r\n\u2028\u2029]+/g, (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "-->") return "--#62;";
       if (match === "#") return "#35;";
+      if (match === '"') return "#quot;";
+      if (match === "[") return "#91;";
+      if (match === "]") return "#93;";
+      if (match === "/") return "#47;";
       if (match === ":") return "#58;";
       if (match === ";") return "#59;";
       if (match === "<") return "#60;";
       if (match === ">") return "#62;";
       return " ";
     })
+    .replace(
+      /\bdirection(?=\s+(?:tb|bt|rl|lr)\b)/gi,
+      (m) => `${m[0] === "D" ? "#68;" : "#100;"}${m.slice(1)}`,
+    )
     .trim();
 }
 
@@ -105,20 +113,23 @@ export function inspectGraph<M extends AnyMachine>(
     );
   }
 
+  const statesCopy = freeze([...machine.states]);
+  const terminalCopy = freeze([...machine.terminal]);
+  const eventsCopy = freeze([...machine.events]);
   if (
-    !(machine.states as readonly unknown[]).every((s) => typeof s === "string") ||
-    !(machine.events as readonly unknown[]).every((e) => typeof e === "string")
+    !(statesCopy as readonly unknown[]).every((s) => typeof s === "string") ||
+    !(eventsCopy as readonly unknown[]).every((e) => typeof e === "string")
   ) {
     throw new InvalidMachineDefinitionError(
       machine.name,
       "inspectGraph requires a machine created by defineMachine",
     );
   }
-  const declaredStates = new Set<string>(machine.states);
-  const declaredEvents = new Set<string>(machine.events);
+  const declaredStates = new Set<string>(statesCopy);
+  const declaredEvents = new Set<string>(eventsCopy);
   if (
     !declaredStates.has(machine.initial) ||
-    !machine.terminal.every((t) => typeof t === "string" && declaredStates.has(t))
+    !terminalCopy.every((t) => typeof t === "string" && declaredStates.has(t))
   ) {
     throw new InvalidMachineDefinitionError(
       machine.name,
@@ -161,9 +172,9 @@ export function inspectGraph<M extends AnyMachine>(
   return freeze({
     name: machine.name,
     initial: machine.initial as State,
-    states: machine.states as readonly State[],
-    terminal: machine.terminal as readonly State[],
-    events: machine.events as readonly Event[],
+    states: statesCopy as readonly State[],
+    terminal: terminalCopy as readonly State[],
+    events: eventsCopy as readonly Event[],
     edges: freeze(edges),
   });
 }

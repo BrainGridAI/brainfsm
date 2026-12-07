@@ -183,5 +183,7 @@ describe("8-state researchRun full 5-step lifecycle benchmark", () => {
     const brain = results.get("brainfsm (transition, 5-step lifecycle)");
     const xstateStateless = results.get("xstate v5 (stateless transition)");
     expect(brain).toBeFasterThan(xstateStateless);
+    // 800,000 5-step lifecycles/sec = 4,000,000 individual transitions/sec (K5 floor: <= 250 ns/op)
+    expect(brain?.throughput.mean).toBeGreaterThan(800_000);
   });
 });

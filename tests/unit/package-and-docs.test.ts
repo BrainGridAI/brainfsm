@@ -219,7 +219,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
     expect(gzipBytes).toBeLessThanOrEqual(3072);
 
-    // 5. Error class `.name` values survive consumer esbuild minification without class-name mangling.
+    // 5. All 10 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
     const { buildSync } = await import("esbuild");
     const minifiedErrBundle = buildSync({
       stdin: {
@@ -230,6 +230,11 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             EntityNotFoundError,
             TransitionConflictError,
             OwnershipLostError,
+            EffectsFailedError,
+            InvalidMachineDefinitionError,
+            InvalidRunnerConfigError,
+            MachineVerificationError,
+            MachineCorrelationError,
           } from "./dist/index.mjs";
           export const names = [
             new NoTransitionError("m", "A", "GO").name,
@@ -237,6 +242,15 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             new EntityNotFoundError("m", "GO").name,
             new TransitionConflictError("m", "GO").name,
             new OwnershipLostError("m", "GO").name,
+            new EffectsFailedError(
+              "m",
+              { ok: true, from: "A", to: "B", event: "GO", effects: ["E"], row: {}, attempts: 1, effectErrors: [] },
+              [],
+            ).name,
+            new InvalidMachineDefinitionError("m", "bad").name,
+            new InvalidRunnerConfigError("bad").name,
+            new MachineVerificationError("m", []).name,
+            new MachineCorrelationError([]).name,
           ];
         `,
         resolveDir: ROOT,
@@ -258,6 +272,11 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "EntityNotFoundError",
       "TransitionConflictError",
       "OwnershipLostError",
+      "EffectsFailedError",
+      "InvalidMachineDefinitionError",
+      "InvalidRunnerConfigError",
+      "MachineVerificationError",
+      "MachineCorrelationError",
     ]);
 
     // 6. Legacy moduleResolution: "node10" resolves unified types across brainfsm and all 3 subpaths.
@@ -396,6 +415,12 @@ export const r = createRunner(m, {
         brain.opsPerSec,
         `Expected brainfsm (${brain.opsPerSec} ops/s) > ${rivalId} (${rival.opsPerSec} ops/s)`,
       ).toBeGreaterThan(rival.opsPerSec);
+      if (rival.treeShakenGzipBytes > 0) {
+        expect(readme).toContain(`\`${rival.treeShakenGzipBytes.toLocaleString("en-US")}\``);
+      }
+      if (rival.packageClosureGzipBytes > 0) {
+        expect(readme).toContain(`\`${rival.packageClosureGzipBytes.toLocaleString("en-US")}\``);
+      }
     }
   });
 
@@ -537,6 +562,39 @@ export const r = createRunner(m, {
     }
     virtualFiles.set(resolve(virtualDir, "api-summary-exports.ts"), apiCheckLines.join("\n"));
 
+    // Internal symbols and evaluation types must NOT leak from the root "brainfsm" entrypoint
+    virtualFiles.set(
+      resolve(virtualDir, "no-internal-type-leaks.ts"),
+      [
+        "// @ts-expect-error INTERNAL_SYMBOL is internal",
+        'import type { INTERNAL_SYMBOL } from "brainfsm";',
+        "// @ts-expect-error MachineInternal is internal",
+        'import type { MachineInternal } from "brainfsm";',
+        "// @ts-expect-error InternalEdgeDescriptor is internal",
+        'import type { InternalEdgeDescriptor } from "brainfsm";',
+        "// @ts-expect-error InternalEvaluation is internal",
+        'import type { InternalEvaluation } from "brainfsm";',
+        "export type _Unused = [INTERNAL_SYMBOL, MachineInternal<string, string, unknown, never>, InternalEdgeDescriptor, InternalEvaluation<string, string, never>];",
+      ].join("\n"),
+    );
+
+    // Every TypeScript fenced block in docs/comparison.md must also compile cleanly under tsc --strict
+    const comparisonMd = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
+    const compBlockRe = /```ts\n([\s\S]*?)```/g;
+    const comparisonFiles = new Map<string, string>();
+    let compIdx = 0;
+    for (
+      let cm = compBlockRe.exec(comparisonMd);
+      cm !== null;
+      cm = compBlockRe.exec(comparisonMd)
+    ) {
+      const code = cm[1] ?? "";
+      if (code.trim().length > 0) {
+        comparisonFiles.set(resolve(virtualDir, `comparison-block-${compIdx++}.ts`), code);
+      }
+    }
+    expect(compIdx).toBeGreaterThanOrEqual(7);
+
     const defaultHost = ts.createCompilerHost(options, true);
     const customHost: ts.CompilerHost = {
       ...defaultHost,
@@ -566,6 +624,38 @@ export const r = createRunner(m, {
         return `${file}: ${msg}`;
       }),
     ).toEqual([]);
+
+    // Compile docs/comparison.md snippets (which import third-party xstate/robot3/zag/typescript-fsm/ts-pattern) with skipLibCheck: true
+    const compOptions: ts.CompilerOptions = { ...options, skipLibCheck: true };
+    const compDefaultHost = ts.createCompilerHost(compOptions, true);
+    const compHost: ts.CompilerHost = {
+      ...compDefaultHost,
+      fileExists: (fileName) =>
+        comparisonFiles.has(resolve(fileName)) || compDefaultHost.fileExists(fileName),
+      readFile: (fileName) =>
+        comparisonFiles.get(resolve(fileName)) ?? compDefaultHost.readFile(fileName),
+      getSourceFile: (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
+        const virtualContent = comparisonFiles.get(resolve(fileName));
+        if (virtualContent !== undefined) {
+          return ts.createSourceFile(fileName, virtualContent, languageVersion, true);
+        }
+        return compDefaultHost.getSourceFile(
+          fileName,
+          languageVersion,
+          onError,
+          shouldCreateNewSourceFile,
+        );
+      },
+    };
+    const compProgram = ts.createProgram([...comparisonFiles.keys()], compOptions, compHost);
+    const compDiagnostics = ts.getPreEmitDiagnostics(compProgram);
+    expect(
+      compDiagnostics.map((d) => {
+        const file = d.file?.fileName ?? "unknown";
+        const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+        return `${file}: ${msg}`;
+      }),
+    ).toEqual([]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {
@@ -588,7 +678,7 @@ export const r = createRunner(m, {
     expect(readme).toContain("assertCorrelatedMachines(");
     expect(readme).toContain("toMermaid(researchRunMachine)");
 
-    // 9-contender measured benchmark table with exact package versions and gzipped bundle sizes
+    // 9-contender measured benchmark table with exact package versions (byte sync asserted dynamically in AC18 & AC20)
     for (const token of [
       "0.1.0",
       "5.33.5",
@@ -598,11 +688,6 @@ export const r = createRunner(m, {
       "1.6.0",
       "5.9.2",
       "22.23.4",
-      "2,184",
-      "3,031",
-      "3,046",
-      "12,058",
-      "11,921",
       "node:worker_threads",
     ]) {
       expect(readme).toContain(token);

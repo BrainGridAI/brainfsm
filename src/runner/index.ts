@@ -275,18 +275,36 @@ function swallowThenableRejection(value: unknown): void {
   }
 }
 
-function isValidSnapshotShape(
+function normalizeSnapshot<State extends string, Ctx, Token, Row>(
   value: unknown,
-): value is { readonly state: string; readonly ctx: unknown } {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    typeof (value as { readonly state?: unknown }).state === "string" &&
-    "ctx" in value
-  );
+): LoadedSnapshot<State, Ctx, Token, Row> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || !("ctx" in value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const snapState = raw.state;
+  if (typeof snapState !== "string") return null;
+  const snapCtx = raw.ctx as Ctx;
+  const snapRow = raw.row as Row;
+  if ("token" in raw) {
+    return {
+      state: snapState as State,
+      ctx: snapCtx,
+      token: raw.token as Token,
+      row: snapRow,
+    };
+  }
+  return {
+    state: snapState as State,
+    ctx: snapCtx,
+    row: snapRow,
+  };
 }
 
+/**
+ * Resolves effect handlers from plain records or class-instance prototypes (binding `this`)
+ * without walking onto `Object.prototype` / `Function.prototype` or invoking accessor getters.
+ */
 function lookupEffectHandler(
   rawEffects: unknown,
   effectName: string,
@@ -294,9 +312,10 @@ function lookupEffectHandler(
   if (rawEffects === null || typeof rawEffects !== "object") return undefined;
   let proto: object | null = rawEffects;
   while (proto !== null && proto !== Object.prototype && proto !== Function.prototype) {
-    if (Object.hasOwn(proto, effectName)) {
+    const desc = Object.getOwnPropertyDescriptor(proto, effectName);
+    if (desc !== undefined) {
       if (effectName === "constructor" && proto !== rawEffects) return undefined;
-      const fn = (rawEffects as Record<string, unknown>)[effectName];
+      const fn = "value" in desc ? desc.value : undefined;
       return typeof fn === "function" ? fn.bind(rawEffects) : undefined;
     }
     proto = Object.getPrototypeOf(proto);
@@ -429,14 +448,31 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
   };
 
-  const checkOwnedStrict = (
+  const checkOwnedStrict = <Ev extends Event>(
     ownedFn: ((snapshot: LoadedSnapshot<State, Ctx, Token, Row>) => boolean) | undefined,
     snap: LoadedSnapshot<State, Ctx, Token, Row>,
+    event: Ev,
+    attempt: number,
   ): boolean => {
     if (!ownedFn) return true;
-    const ownedRes = ownedFn(snap) as unknown;
-    catchPromise(ownedRes);
-    return ownedRes === true;
+    try {
+      const ownedRes = ownedFn(snap) as unknown;
+      catchPromise(ownedRes);
+      return ownedRes === true;
+    } catch (err) {
+      logCorrelated(
+        "warn",
+        `[${machine.name}] Ownership check threw on "${safeStr(event)}"`,
+        snap.ctx,
+        {
+          from: snap.state,
+          event,
+          attempts: attempt,
+          error: formatErr(err),
+        },
+      );
+      throw err;
+    }
   };
 
   const logWithCorrelation = (
@@ -513,12 +549,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (loaded === null || loaded === undefined) {
         return null;
       }
-      if (!isValidSnapshotShape(loaded)) {
+      const normalized = normalizeSnapshot<State, Ctx, Token, Row>(loaded);
+      if (normalized === null) {
         throw new TypeError(
           "adapter.load must return an object snapshot with string state, null, or undefined",
         );
       }
-      return loaded;
+      return normalized;
     } catch (err) {
       safeLog("error", `[${machine.name}] Adapter failed`, {
         machineName: machine.name,
@@ -627,6 +664,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         effectErrors: EMPTY_FAILURES,
       });
 
+      // State machine invariant for synchronous deferEffects(runPostCommit) registration:
+      // 1. Synchronous calls to runPostCommit() inside deferEffects() yield one microtask until
+      //    registrationDone flips true, so if deferEffects() throws or returns an unissued
+      //    thenable, onDeferRegFailure() sets abortedRegistration = true BEFORE effects start.
+      // 2. issuedDeferredPromises tracks promises returned by runPostCommit() itself so
+      //    `deferEffects: (fn) => fn()` is accepted while `async (fn) => ...` is rejected.
+      // 3. alreadyRan guarantees committed log + effect handlers execute at most once.
       let alreadyRan = false;
       let abortedRegistration = false;
       let registrationDone = false;
@@ -774,7 +818,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     let alreadyCheckedOwned = false;
 
     while (true) {
-      if (isOwned && !alreadyCheckedOwned && !checkOwnedStrict(isOwned, snapshot)) {
+      if (isOwned && !alreadyCheckedOwned && !checkOwnedStrict(isOwned, snapshot, event, attempt)) {
         return {
           outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt),
           hasGuardError: false,
@@ -821,6 +865,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
 
       if (
+        evalRes.from !== snapshot.state ||
         !declaredStates.has(evalRes.to) ||
         !Array.isArray(evalRes.effects) ||
         !evalRes.effects.every((ef) => typeof ef === "string" && handlerTable[ef] !== undefined)
@@ -829,6 +874,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
 
       let casRes: CasWriteResult<State, Ctx, Token, Row>;
+      let normalizedCasCurrent: LoadedSnapshot<State, Ctx, Token, Row> | null | undefined;
       try {
         casRes = await adapter.compareAndSet({
           key,
@@ -842,14 +888,21 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           row: snapshot.row,
           attempt,
         });
+        const validBaseCas =
+          casRes !== null && typeof casRes === "object" && typeof casRes.applied === "boolean";
+        if (validBaseCas && casRes.applied === false) {
+          if (casRes.current === undefined || casRes.current === null) {
+            normalizedCasCurrent = casRes.current;
+          } else {
+            normalizedCasCurrent = normalizeSnapshot<State, Ctx, Token, Row>(casRes.current);
+          }
+        }
         if (
-          casRes === null ||
-          typeof casRes !== "object" ||
-          typeof casRes.applied !== "boolean" ||
+          !validBaseCas ||
           (casRes.applied === false &&
             casRes.current !== undefined &&
             casRes.current !== null &&
-            !isValidSnapshotShape(casRes.current))
+            normalizedCasCurrent === null)
         ) {
           throw new TypeError(
             "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
@@ -883,22 +936,27 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         return { outcome, hasGuardError: false };
       }
 
-      if (casRes.current === null) {
+      if (normalizedCasCurrent === null) {
         return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
       }
 
-      if (casRes.current !== undefined) {
-        if (isOwned && !checkOwnedStrict(isOwned, casRes.current)) {
+      if (normalizedCasCurrent !== undefined) {
+        if (isOwned && !checkOwnedStrict(isOwned, normalizedCasCurrent, event, attempt)) {
           return {
-            outcome: failOwnershipLost(casRes.current.ctx, casRes.current.state, event, attempt),
+            outcome: failOwnershipLost(
+              normalizedCasCurrent.ctx,
+              normalizedCasCurrent.state,
+              event,
+              attempt,
+            ),
             hasGuardError: false,
           };
         }
         if (attempt >= maxAttempts) {
           return {
             outcome: failConflictExhausted(
-              casRes.current.ctx,
-              casRes.current.state,
+              normalizedCasCurrent.ctx,
+              normalizedCasCurrent.state,
               event,
               attempt,
             ),
@@ -908,10 +966,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         logCorrelated(
           "warn",
           `[${machine.name}] Retryable CAS contention on "${safeStr(event)}"`,
-          casRes.current.ctx,
-          { from: casRes.current.state, event, attempts: attempt },
+          normalizedCasCurrent.ctx,
+          { from: normalizedCasCurrent.state, event, attempts: attempt },
         );
-        snapshot = casRes.current;
+        snapshot = normalizedCasCurrent;
         alreadyCheckedOwned = Boolean(isOwned);
         attempt += 1;
         continue;
@@ -937,7 +995,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (terminalSnap === null) {
         return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
       }
-      if (isOwned && !checkOwnedStrict(isOwned, terminalSnap)) {
+      if (isOwned && !checkOwnedStrict(isOwned, terminalSnap, event, attempt)) {
         return {
           outcome: failOwnershipLost(terminalSnap.ctx, terminalSnap.state, event, attempt),
           hasGuardError: false,
@@ -989,6 +1047,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           event,
           hasGuardError ? guardError : undefined,
         );
+      default:
+        throw new InvalidRunnerConfigError("machine must be created with defineMachine");
     }
   };
 

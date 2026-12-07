@@ -59,35 +59,40 @@ export function analyzeMachine<M extends AnyMachine>(
     );
   }
 
+  const statesCopy = [...machine.states];
+  const terminalCopy = [...machine.terminal];
+  const eventsCopy = [...machine.events];
+  const initialVal = machine.initial;
+  const nameVal = machine.name;
   if (
-    !(machine.states as readonly unknown[]).every((s) => typeof s === "string") ||
-    !(machine.events as readonly unknown[]).every((e) => typeof e === "string")
+    !(statesCopy as readonly unknown[]).every((s) => typeof s === "string") ||
+    !(eventsCopy as readonly unknown[]).every((e) => typeof e === "string")
   ) {
     throw new InvalidMachineDefinitionError(
-      machine.name,
+      nameVal,
       "analyzeMachine requires a machine created by defineMachine",
     );
   }
-  const declaredStates = new Set<string>(machine.states);
-  const declaredEvents = new Set<string>(machine.events);
+  const declaredStates = new Set<string>(statesCopy);
+  const declaredEvents = new Set<string>(eventsCopy);
   if (
-    !declaredStates.has(machine.initial) ||
-    !machine.terminal.every((t) => typeof t === "string" && declaredStates.has(t))
+    !declaredStates.has(initialVal) ||
+    !terminalCopy.every((t) => typeof t === "string" && declaredStates.has(t))
   ) {
     throw new InvalidMachineDefinitionError(
-      machine.name,
+      nameVal,
       "analyzeMachine requires a machine created by defineMachine",
     );
   }
   const allowSet = new Set<string>();
   if (options?.allowUnreachable !== undefined) {
     if (!Array.isArray(options.allowUnreachable)) {
-      throw new InvalidMachineDefinitionError(machine.name, "allowUnreachable must be an array");
+      throw new InvalidMachineDefinitionError(nameVal, "allowUnreachable must be an array");
     }
     for (const allowed of options.allowUnreachable) {
       if (!declaredStates.has(allowed)) {
         throw new InvalidMachineDefinitionError(
-          machine.name,
+          nameVal,
           `allowUnreachable state "${String(allowed)}" missing from transitions`,
         );
       }
@@ -95,16 +100,17 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   }
 
-  const terminalSet = new Set<string>(machine.terminal);
+  const terminalSet = new Set<string>(terminalCopy);
   const outgoing = new Map<string, InternalEdgeDescriptor[]>();
   const reverse = new Map<string, string[]>();
 
-  for (const s of machine.states) {
+  for (const s of statesCopy) {
     outgoing.set(s, []);
     reverse.set(s, []);
   }
 
-  for (const edge of internal.edges) {
+  const edgesCopy = [...internal.edges];
+  for (const edge of edgesCopy) {
     if (
       !edge ||
       typeof edge.from !== "string" ||
@@ -121,7 +127,7 @@ export function analyzeMachine<M extends AnyMachine>(
       !edge.effects.every((ef: unknown) => typeof ef === "string")
     ) {
       throw new InvalidMachineDefinitionError(
-        machine.name,
+        nameVal,
         "analyzeMachine requires a machine created by defineMachine",
       );
     }
@@ -130,8 +136,8 @@ export function analyzeMachine<M extends AnyMachine>(
   }
 
   // 1. Forward BFS from initial
-  const reachableSet = new Set<string>([machine.initial]);
-  const forwardQueue: string[] = [machine.initial];
+  const reachableSet = new Set<string>([initialVal]);
+  const forwardQueue: string[] = [initialVal];
   while (forwardQueue.length > 0) {
     const current = forwardQueue.shift();
     if (current === undefined) continue;
@@ -146,22 +152,22 @@ export function analyzeMachine<M extends AnyMachine>(
 
   const violations: GraphViolation[] = [];
 
-  for (const state of machine.states) {
+  for (const state of statesCopy) {
     if (!reachableSet.has(state) && !allowSet.has(state)) {
       violations.push(
         freeze({
           kind: "UNREACHABLE_STATE",
           state,
-          message: `State "${state}" is unreachable from initial state "${machine.initial}"`,
+          message: `State "${state}" is unreachable from initial state "${initialVal}"`,
         }),
       );
     }
   }
 
   // 2. Trap-state check (reverse co-reachability to terminal, or non-self exit when terminal is empty)
-  if (machine.terminal.length > 0) {
-    const coReachable = new Set<string>(machine.terminal);
-    const revQueue: string[] = [...machine.terminal];
+  if (terminalCopy.length > 0) {
+    const coReachable = new Set<string>(terminalCopy);
+    const revQueue: string[] = [...terminalCopy];
     while (revQueue.length > 0) {
       const target = revQueue.shift();
       if (target === undefined) continue;
@@ -174,7 +180,7 @@ export function analyzeMachine<M extends AnyMachine>(
       }
     }
 
-    for (const state of machine.states) {
+    for (const state of statesCopy) {
       const isAllowedUnreachable = allowSet.has(state) && !reachableSet.has(state);
       if (!terminalSet.has(state) && !isAllowedUnreachable && !coReachable.has(state)) {
         violations.push(
@@ -187,7 +193,7 @@ export function analyzeMachine<M extends AnyMachine>(
       }
     }
   } else {
-    for (const state of machine.states) {
+    for (const state of statesCopy) {
       if (allowSet.has(state) && !reachableSet.has(state)) continue;
       const edges = outgoing.get(state) ?? [];
       const hasExternalExit = edges.some((e) => e.to !== state);
@@ -205,7 +211,7 @@ export function analyzeMachine<M extends AnyMachine>(
 
   // 3. Shadowed branch check (nested Map avoids delimiter collisions on state/event names containing NUL)
   const groupedByState = new Map<string, Map<string, InternalEdgeDescriptor[]>>();
-  for (const edge of internal.edges) {
+  for (const edge of edgesCopy) {
     let byEvent = groupedByState.get(edge.from);
     if (!byEvent) {
       byEvent = new Map<string, InternalEdgeDescriptor[]>();
@@ -241,8 +247,8 @@ export function analyzeMachine<M extends AnyMachine>(
   }
 
   // 4. Unused declared events
-  const usedEvents = new Set<string>(internal.edges.map((e) => e.event));
-  for (const event of machine.events) {
+  const usedEvents = new Set<string>(edgesCopy.map((e) => e.event));
+  for (const event of eventsCopy) {
     if (!usedEvents.has(event)) {
       violations.push(
         freeze({
@@ -254,13 +260,13 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   }
 
-  const reachableStates = freeze(machine.states.filter((s): s is State => reachableSet.has(s)));
+  const reachableStates = freeze(statesCopy.filter((s): s is State => reachableSet.has(s)));
   const allowedUnreachableStates = freeze(
-    machine.states.filter((s): s is State => !reachableSet.has(s) && allowSet.has(s)),
+    statesCopy.filter((s): s is State => !reachableSet.has(s) && allowSet.has(s)),
   );
 
   return freeze({
-    machineName: machine.name,
+    machineName: nameVal,
     reachableStates,
     allowedUnreachableStates,
     violations: freeze(violations),
@@ -273,7 +279,7 @@ export function verifyMachine<M extends AnyMachine>(
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
   const analysis = analyzeMachine(machine, options);
   if (analysis.violations.length > 0) {
-    throw new MachineVerificationError(machine.name, analysis.violations);
+    throw new MachineVerificationError(analysis.machineName, analysis.violations);
   }
   return analysis;
 }

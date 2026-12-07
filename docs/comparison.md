@@ -106,7 +106,7 @@ export async function claimWithBrainFsm(
 
 ### 2. `xstate` v5 (`5.33.5`)
 
-`xstate` excels at hierarchical SCXML statecharts and browser actor trees. For database-backed entities, you must avoid `createActor` actions (which fire before your SQL write) and instead pair `setup()` + stateless `transition()` (`5,503.76` ns/op, `12,058` B gzipped) with a custom CAS loop, custom fence checks, and manual action filtering:
+`xstate` excels at hierarchical SCXML statecharts and browser actor trees. For database-backed entities, you must avoid `createActor` actions (which fire before your SQL write) and instead pair `setup()` + stateless `transition()` (`5,410.46` ns/op, `12,058` B gzipped) with a custom CAS loop, custom fence checks, and manual action filtering:
 
 ```ts
 import { createMachine, transition } from "xstate";
@@ -155,7 +155,7 @@ Notice `changed = nextSnap.value !== row.status`: on a self-transition (`SYNTHES
 
 ### 3. `robot3` (`1.4.0`)
 
-`robot3` (`1,024` B gzipped, `475.10` ns/op) composes `state`, `transition`, `guard`, and `reduce` functions cleanly for small UI components. It lacks shared multi-source edges and `NoInfer` state narrowing, and it mutates state through a fresh interpreted service per call:
+`robot3` (`1,024` B gzipped, `467.18` ns/op) composes `state`, `transition`, `guard`, and `reduce` functions cleanly for small UI components. It lacks shared multi-source edges and `NoInfer` state narrowing, and it mutates state through a fresh interpreted service per call:
 
 ```ts
 import { createMachine, guard, interpret, state, transition } from "robot3";
@@ -184,7 +184,7 @@ export const robotResearchMachine = createMachine(
 // detect silent no-ops manually, and write all CAS + fence + effect logic by hand.
 export function evaluateRobotStep(currentStatus: string, synthAttempts: number) {
   const svc = interpret(robotResearchMachine, () => {}, { synthAttempts });
-  svc.machine.current = currentStatus;
+  (svc.machine as { current: string }).current = currentStatus;
   svc.send("CLAIMED");
   return svc.machine.current;
 }
@@ -192,7 +192,7 @@ export function evaluateRobotStep(currentStatus: string, synthAttempts: number) 
 
 ### 4. `@zag-js/core` (`1.49.0`)
 
-`@zag-js/core` (`747` B gzipped for `findTransition`, `108.94` ns/op) powers Zag and Ark UI headless DOM components. Its type system models DOM refs, `watch`, `effects`, and browser state schemas rather than pure domain payloads or backend CAS runners, and `findTransition(...).transitions` returns a union `Transition | Transition[]` without evaluating guard predicates for you:
+`@zag-js/core` (`747` B gzipped for `findTransition`, `103.03` ns/op) powers Zag and Ark UI headless DOM components. Its type system models DOM refs, `watch`, `effects`, and browser state schemas rather than pure domain payloads or backend CAS runners, and `findTransition(...).transitions` returns a union `Transition | Transition[]` without evaluating guard predicates for you:
 
 ```ts
 import { createMachine, findTransition } from "@zag-js/core";
@@ -226,7 +226,7 @@ export function evaluateZagStep(status: string, event: string): string | undefin
 
 ### 5. `typescript-fsm` (`1.6.0`)
 
-`typescript-fsm` (`1,232` B gzipped, `76.01` ns/op) is a lightweight class wrapper around a flat `ITransition[]` array scanned via `Array.prototype.find`. However:
+`typescript-fsm` (`1,232` B gzipped, `30.32` ns/op) is a lightweight class wrapper around a flat `ITransition[]` array scanned via `Array.prototype.find`. However:
 
 1. Calling `t("DRAFT", "ENQUEUE", "QUEUED")` infers `ITransition<string, string, unknown>`, which fails TypeScript assignment to `SyncStateMachine` unless every edge manually passes `<State, Event, SyncCallback>`.
 2. Inline transition callbacks run *during* `syncDispatch` (before your database CAS write), cannot express ordered guarded fallbacks cleanly without throwing inside callbacks, and require allocating a mutable `new SyncStateMachine(row.status, ...)` per request.
@@ -251,10 +251,10 @@ export function evaluateTypescriptFsmStep(status: string): string {
 
 ### 6. `ts-pattern` (`5.9.2`) + Hand-Rolled SQL `UPDATE`
 
-`ts-pattern` (`1,816` B gzipped, `232.97` ns/op) matches `[State, Event]` tuples cleanly, and `.exhaustive()` checks that every input case is handled (usually via `.otherwise(...)`). Because the graph lives inside opaque closures rather than a declarative edge table:
+`ts-pattern` (`1,816` B gzipped, `228.80` ns/op) matches `[State, Event]` tuples cleanly, and `.exhaustive()` checks that every input case is handled (usually via `.otherwise(...)`). Because the graph lives inside opaque closures rather than a declarative edge table:
 
-- You cannot compute `validEvents(state)` for React buttons without duplicating every rule.
-- You cannot generate a Mermaid diagram (`toMermaid`) or run static trap-state verification (`verifyMachine`) to catch dead-end states.
+- Computing `validEvents(state)` for React buttons requires duplicating every transition rule.
+- Mermaid diagram export (`toMermaid`) and static trap-state verification (`verifyMachine`) have no edge table to inspect.
 - Every service duplicates `70+` lines of CAS retry, fence checking, `deferEffects`, and `K3` log sanitization.
 
 ```ts

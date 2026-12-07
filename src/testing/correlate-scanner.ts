@@ -471,19 +471,35 @@ export function scanCorrelatedMachinesInSourceInternal(
 
     if (tok.kind === "id") {
       if (FORBIDDEN_DYNAMIC_EXEC_IDS.has(tok.text) && !typeIndices.has(i)) {
-        offences.push({
-          file,
-          machineName: "<dynamic-evasion>",
-          reason: `forbidden dynamic code/module primitive "${tok.text}" in correlation-audited source`,
-        });
-        continue;
-      }
-
-      // `Function` constructor/reference outside TypeScript type position (including `globalThis.Function`, `window?.Function`)
-      if (tok.text === "Function" && !typeIndices.has(i)) {
         const prev = tokens[i - 1]?.text;
         const isObjPropKey = tokens[i + 1]?.text === ":" && (prev === "{" || prev === ",");
-        if (!isObjPropKey) {
+        const isNonGlobalEvalMethod =
+          tok.text === "eval" &&
+          (prev === "." || prev === "?.") &&
+          tokens[i - 2]?.kind === "id" &&
+          !GLOBAL_CONTAINER_ROOTS.has(tokens[i - 2]?.text ?? "") &&
+          !aliases.globalContainerAliases.has(tokens[i - 2]?.text ?? "");
+        if (!isObjPropKey && !isNonGlobalEvalMethod) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: `forbidden dynamic code/module primitive "${tok.text}" in correlation-audited source`,
+          });
+          continue;
+        }
+      }
+
+      // `Function` constructor/reference outside TypeScript type position (allow `{ Function: ... }` key and `v instanceof Function`)
+      if (tok.text === "Function" && !typeIndices.has(i)) {
+        const prev = tokens[i - 1]?.text;
+        const nextAfterFn = tokens[i + 1]?.text;
+        const isObjPropKey = nextAfterFn === ":" && (prev === "{" || prev === ",");
+        const isInstanceofCheck =
+          prev === "instanceof" &&
+          nextAfterFn !== "." &&
+          nextAfterFn !== "?." &&
+          nextAfterFn !== "[";
+        if (!isObjPropKey && !isInstanceofCheck) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
@@ -591,7 +607,7 @@ export function scanCorrelatedMachinesInSourceInternal(
               let pd = 0;
               let bd = 0;
               let kd = 0;
-              let suspiciousGet = objBase.text === "Reflect";
+              let suspiciousGet = hasMachineImport && objBase.text === "Reflect";
               for (let k = i + 2; k < closeGet; k++) {
                 const kt = tokens[k];
                 if (!kt) continue;
@@ -603,12 +619,15 @@ export function scanCorrelatedMachinesInSourceInternal(
                 else if (kt.text === "]") kd = Math.max(0, kd - 1);
                 else if (kt.text === "," && pd === 0 && bd === 0 && kd === 0) topCommaCount++;
                 if (
-                  kt.kind === "id" &&
-                  (aliases.globalContainerAliases.has(kt.text) ||
-                    GLOBAL_CONTAINER_ROOTS.has(kt.text) ||
-                    aliases.namespaceNames.has(kt.text) ||
-                    aliases.starNamespaceNames.has(kt.text) ||
-                    aliases.directNames.has(kt.text))
+                  (kt.kind === "id" &&
+                    (aliases.globalContainerAliases.has(kt.text) ||
+                      GLOBAL_CONTAINER_ROOTS.has(kt.text) ||
+                      aliases.namespaceNames.has(kt.text) ||
+                      aliases.starNamespaceNames.has(kt.text) ||
+                      aliases.directNames.has(kt.text))) ||
+                  (kt.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(kt.text)) ||
+                  (kt.text === "+" &&
+                    (tokens[k - 1]?.kind === "str" || tokens[k + 1]?.kind === "str"))
                 ) {
                   suspiciousGet = true;
                 }
@@ -626,18 +645,42 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
-      // `.constructor` / `?.constructor` reflection (allow harmless `.constructor.name` string read only)
+      // `.constructor` / `?.constructor` reflection (allow harmless `.constructor.name` and direct value-type equality checks like `v.constructor === Object`)
       if (
         tok.text === "constructor" &&
         !typeIndices.has(i) &&
         (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
       ) {
+        const nextAfterCtor = tokens[i + 1]?.text;
+        const rhsAfterCtor = tokens[i + 2];
+        const afterRhsCtor = tokens[i + 3]?.text;
         const isHarmlessConstructorName =
           tokens[i - 2]?.text !== "constructor" &&
-          (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
-          tokens[i + 2]?.text === "name" &&
-          tokens[i + 3]?.text !== "(";
-        if (!isHarmlessConstructorName) {
+          (nextAfterCtor === "." || nextAfterCtor === "?.") &&
+          rhsAfterCtor?.text === "name" &&
+          afterRhsCtor !== "(";
+        let eqEndIdx = -1;
+        if ((nextAfterCtor === "=" || nextAfterCtor === "!") && tokens[i + 2]?.text === "=") {
+          eqEndIdx = tokens[i + 3]?.text === "=" ? i + 4 : i + 3;
+        }
+        const eqRhsTok = eqEndIdx !== -1 ? tokens[eqEndIdx] : undefined;
+        const afterEqRhs = eqEndIdx !== -1 ? tokens[eqEndIdx + 1]?.text : undefined;
+        const isSafeValueConstructorComparison =
+          tokens[i - 2]?.text !== "constructor" &&
+          eqRhsTok?.kind === "id" &&
+          (eqRhsTok.text === "Object" ||
+            eqRhsTok.text === "Array" ||
+            eqRhsTok.text === "RegExp" ||
+            eqRhsTok.text === "Date" ||
+            eqRhsTok.text === "Error" ||
+            eqRhsTok.text === "Map" ||
+            eqRhsTok.text === "Set" ||
+            eqRhsTok.text === "Uint8Array") &&
+          afterEqRhs !== "(" &&
+          afterEqRhs !== "." &&
+          afterEqRhs !== "?." &&
+          afterEqRhs !== "[";
+        if (!isHarmlessConstructorName && !isSafeValueConstructorComparison) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
@@ -780,19 +823,22 @@ export function scanCorrelatedMachinesInSourceInternal(
 
     let callNameIdx = -1;
 
-    if (aliases.directNames.has(tok.text) && !aliases.declarationTokenIndices.has(i)) {
+    if (
+      aliases.directNames.has(tok.text) &&
+      !aliases.declarationTokenIndices.has(i) &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?."
+    ) {
       const prev = tokens[i - 1]?.text;
-      if (prev !== "." && prev !== "?.") {
-        // Allow `typeof defineMachine` inside TypeScript type annotations (e.g. `Parameters<typeof defineMachine>[0]`)
-        if (typeIndices.has(i) && prev === "typeof") {
-          accountedCallNameIndices.add(i);
-          continue;
-        }
-        const openParenCand = skipBalancedAngleBrackets(tokens, i + 1);
-        if (tokens[openParenCand]?.text === "(" && prev !== "function" && prev !== "class") {
-          callNameIdx = i;
-          accountedCallNameIndices.add(i);
-        }
+      // Allow `typeof defineMachine` inside TypeScript type annotations (e.g. `Parameters<typeof defineMachine>[0]`)
+      if (typeIndices.has(i) && prev === "typeof") {
+        accountedCallNameIndices.add(i);
+        continue;
+      }
+      const openParenCand = skipBalancedAngleBrackets(tokens, i + 1);
+      if (tokens[openParenCand]?.text === "(" && prev !== "function" && prev !== "class") {
+        callNameIdx = i;
+        accountedCallNameIndices.add(i);
       }
     } else if (aliases.namespaceNames.has(tok.text) && !aliases.declarationTokenIndices.has(i)) {
       const prev = tokens[i - 1]?.text;
@@ -1616,41 +1662,137 @@ export async function scanCorrelatedMachines(
     });
   }
 
-  // Pass 2: Propagate machine-tainted modules across local/path-alias wrappers so importing a wrapper marks its specifier
-  const externalDynamicLoaderPattern =
-    /\b(?:eval|Function|AsyncFunction|createRequire|getBuiltinModule|_load|_compile|runInThisContext|runInNewContext|dlopen)\b|["'](?:brain|define)["']\s*\+/;
-  const machineModuleRealPaths = new Set<string>();
-  for (const [realP, mod] of loadedModules) {
-    if (
-      mod.source.includes("brainfsm") ||
-      mod.source.includes("defineMachine") ||
-      mod.bareSpecs.some((b) => machineBarePackages.has(parsePackageName(b))) ||
-      (!mod.discoveredInRoot && externalDynamicLoaderPattern.test(mod.source))
-    ) {
-      machineModuleRealPaths.add(realP);
+  // Pass 2: Distinguish (a) external/excluded modules that actually touch runtime brainfsm or dynamic loaders
+  // (using code tokens, ignoring comments and `import type`), and (b) wrapper/barrel modules whose exports
+  // could alias `defineMachine` (any module with wrapper/alias/evasion offences, NOT compliant Machine-instance modules).
+  const WRAPPER_CAPABLE_OFFENCE_NAMES = new Set([
+    "<module-evasion>",
+    "<unaccounted-reference>",
+    "<namespace-evasion>",
+    "<dynamic>",
+    "<dynamic-evasion>",
+    "<lexer>",
+    "<lexer-parity>",
+  ]);
+
+  const moduleTouchesRuntimeMachineOrEvasion = (
+    mod: {
+      readonly relPath: string;
+      readonly source: string;
+      readonly bareSpecs: readonly string[];
+      readonly discoveredInRoot: boolean;
+    },
+    wrapperPaths: ReadonlySet<string>,
+    resolvedMap: ReadonlyMap<string, string>,
+  ): boolean => {
+    if (mod.bareSpecs.some((b) => machineBarePackages.has(parsePackageName(b)))) {
+      return true;
     }
-  }
-  let taintChanged = true;
-  while (taintChanged) {
-    taintChanged = false;
-    for (const [realP, mod] of loadedModules) {
-      if (machineModuleRealPaths.has(realP)) continue;
-      for (const targetReal of mod.resolvedSpecToReal.values()) {
-        if (machineModuleRealPaths.has(targetReal)) {
-          machineModuleRealPaths.add(realP);
-          taintChanged = true;
-          break;
+    for (const targetReal of resolvedMap.values()) {
+      if (wrapperPaths.has(targetReal)) return true;
+    }
+    const isJsOnly = /\.(?:cjs|mjs|js|jsx)$/i.test(mod.relPath);
+    const lexRes = lexTypeScriptNonCode(mod.source, {
+      jsx: mod.relPath.endsWith(".tsx") || mod.relPath.endsWith(".jsx"),
+      htmlComments: /\.(?:cjs|cts|js|jsx)$/i.test(mod.relPath),
+      ts: !isJsOnly,
+      cjs: /\.(?:cjs|cts)$/i.test(mod.relPath),
+    });
+    if (!lexRes.ok) return true;
+    const modTokens = tokenizeCleanCode(lexRes.code, lexRes.stringLiterals);
+    const modParamSpans = collectParamListSpans(modTokens, lexRes.code);
+    const modTypeIndices = collectTypeTokenIndices(modTokens, lexRes.code, modParamSpans);
+    for (let i = 0; i < modTokens.length; i++) {
+      const tk = modTokens[i];
+      if (!tk || modTypeIndices.has(i)) continue;
+      if (tk.kind === "str" && (tk.text === "brainfsm" || tk.text.startsWith("brainfsm/"))) {
+        // Ignore `import type ... from "brainfsm"` and `export type ... from "brainfsm"`
+        let back = i - 1;
+        if (modTokens[back]?.text === "from") back--;
+        while (
+          back >= 0 &&
+          modTokens[back]?.text !== "import" &&
+          modTokens[back]?.text !== "export" &&
+          modTokens[back]?.text !== ";"
+        ) {
+          back--;
         }
+        const stmtKw = modTokens[back]?.text;
+        const isPureTypeImportOrExport =
+          (stmtKw === "import" || stmtKw === "export") &&
+          modTokens[back + 1]?.text === "type" &&
+          modTokens[back + 2]?.text !== "from";
+        if (!isPureTypeImportOrExport) return true;
+      }
+      if (tk.kind === "id") {
+        if (tk.text === "defineMachine") return true;
+        if (!mod.discoveredInRoot) {
+          if (FORBIDDEN_DYNAMIC_EXEC_IDS.has(tk.text) || tk.text === "Function") return true;
+          if (tk.text === "_load" || tk.text === "_compile") return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const wrapperModuleRealPaths = new Set<string>();
+  const buildKnownSpecsForModule = (mod: {
+    readonly resolvedSpecToReal: ReadonlyMap<string, string>;
+    readonly bareSpecs: readonly string[];
+  }): Set<string> => {
+    const specs = new Set<string>();
+    for (const [spec, targetReal] of mod.resolvedSpecToReal) {
+      if (wrapperModuleRealPaths.has(targetReal)) {
+        specs.add(spec);
+      }
+    }
+    for (const bare of mod.bareSpecs) {
+      if (machineBarePackages.has(parsePackageName(bare))) {
+        specs.add(bare);
+      }
+    }
+    return specs;
+  };
+
+  let wrapperChanged = true;
+  while (wrapperChanged) {
+    wrapperChanged = false;
+    for (const [realP, mod] of loadedModules) {
+      if (wrapperModuleRealPaths.has(realP)) continue;
+      if (
+        !moduleTouchesRuntimeMachineOrEvasion(mod, wrapperModuleRealPaths, mod.resolvedSpecToReal)
+      ) {
+        continue;
+      }
+      const prelimReport = scanCorrelatedMachinesInSourceInternal(
+        mod.relPath,
+        mod.source,
+        buildKnownSpecsForModule(mod),
+      );
+      const canExportDefineMachineAlias =
+        mod.unresolvedSpecs.length > 0 ||
+        prelimReport.offences.some((o) => WRAPPER_CAPABLE_OFFENCE_NAMES.has(o.machineName));
+      if (canExportDefineMachineAlias) {
+        wrapperModuleRealPaths.add(realP);
+        wrapperChanged = true;
       }
     }
   }
 
-  // Pass 3: Run full correlation scan on each module discovered inside `rootDir` and on any external/excluded module that touches brainfsm or dynamic code loaders
+  const externalTouchedRealPaths = new Set<string>(wrapperModuleRealPaths);
+  for (const [realP, mod] of loadedModules) {
+    if (mod.discoveredInRoot && !mod.excludedByRule) continue;
+    if (moduleTouchesRuntimeMachineOrEvasion(mod, wrapperModuleRealPaths, mod.resolvedSpecToReal)) {
+      externalTouchedRealPaths.add(realP);
+    }
+  }
+
+  // Pass 3: Run full correlation scan on each module discovered inside `rootDir` and on any external/excluded module that touches runtime brainfsm or dynamic code loaders
   let checkedFiles = 0;
   let checkedMachines = 0;
 
   for (const [realP, mod] of loadedModules) {
-    if ((!mod.discoveredInRoot || mod.excludedByRule) && !machineModuleRealPaths.has(realP)) {
+    if ((!mod.discoveredInRoot || mod.excludedByRule) && !externalTouchedRealPaths.has(realP)) {
       continue;
     }
 
@@ -1664,17 +1806,7 @@ export async function scanCorrelatedMachines(
       });
     }
 
-    const knownMachineSpecs = new Set<string>();
-    for (const [spec, targetReal] of mod.resolvedSpecToReal) {
-      if (machineModuleRealPaths.has(targetReal)) {
-        knownMachineSpecs.add(spec);
-      }
-    }
-    for (const bare of mod.bareSpecs) {
-      if (machineBarePackages.has(parsePackageName(bare))) {
-        knownMachineSpecs.add(bare);
-      }
-    }
+    const knownMachineSpecs = buildKnownSpecsForModule(mod);
 
     const report = scanCorrelatedMachinesInSourceInternal(
       mod.relPath,
