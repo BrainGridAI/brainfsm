@@ -3947,6 +3947,57 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       expect(ambientReqRes.summary.checkedMachines).toBe(1);
       expect(ambientReqRes.offences).toEqual([]);
+
+      // - Value-level and return-level type casts reject trailing `&&`, `||`, `in`, `instanceof`, `new`, `delete`, `void`, arithmetic, and bitshift operators
+      const castLeakExprs = [
+        "ctx.runId as string && process.env.STRIPE_SECRET_KEY",
+        "ctx.runId as string || appConfig.dbPassword",
+        "ctx.runId satisfies string && secretRef.token",
+        "ctx.runId as any in secretRef",
+        "ctx.runId as any instanceof Function",
+        "ctx.runId as string && new Date().toISOString()",
+        "ctx.runId as string && delete secretRef.token",
+        "ctx.runId as string && void secretRef.token",
+        "ctx.runId as number - 1",
+        "ctx.runId as number << 1",
+      ];
+      for (const badExpr of castLeakExprs) {
+        const res = scanCorrelatedMachinesInSource(
+          "src/machines/billing.ts",
+          [
+            'import { context, defineMachine } from "brainfsm";',
+            "type Ctx = { runId: string; userId: string };",
+            "const appConfig = { dbPassword: 'pw' }; const secretRef = { token: 'sk' }; void appConfig; void secretRef;",
+            `export const correlateBilling = (ctx: Ctx) => ({ billingRun: ${badExpr} });`,
+            'export const billingMachine = defineMachine({ name: "billing", context: context<Ctx>(), correlate: correlateBilling, events: { CHARGE: null }, initial: "PENDING", terminal: ["PAID"], transitions: { PENDING: { CHARGE: [{ to: "PAID" }] }, PAID: {} } });',
+          ].join("\n"),
+        );
+        expect(res.offences.length).toBeGreaterThan(0);
+      }
+      const destructuredCastLeak = scanCorrelatedMachinesInSource(
+        "src/machines/destruct-cast.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "type Ctx = { runId: string };",
+          "const secret = 'sk_live_test';",
+          "export const corr = ({ runId }: Ctx) => ({ id: runId as string && secret });",
+          'export const m = defineMachine({ name: "m", context: context<Ctx>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      );
+      expect(destructuredCastLeak.offences.length).toBeGreaterThan(0);
+
+      const validCastProj = scanCorrelatedMachinesInSource(
+        "src/machines/valid-cast.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "type Brand<T, B extends string> = T & { readonly __brand?: B };",
+          "type Ctx = { runId: string; tier: string | null };",
+          'export const corr = (ctx: Ctx) => ({ id: ctx.runId as Brand<string, "RunId">, tier: ctx.tier as "free" | "pro" | null }) satisfies { readonly id: string; readonly tier: string | null };',
+          'export const m = defineMachine({ name: "m", context: context<Ctx>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      );
+      expect(validCastProj.checkedMachines).toBe(1);
+      expect(validCastProj.offences).toEqual([]);
     });
   });
 });

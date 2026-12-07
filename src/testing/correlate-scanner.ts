@@ -58,6 +58,9 @@ export interface CorrelatedMachinesSummary {
 export interface CorrelatedMachinesScanReport {
   readonly checkedMachines: number;
   readonly offences: readonly CorrelationOffenceRecord[];
+}
+
+interface InternalCorrelatedMachinesScanReport extends CorrelatedMachinesScanReport {
   readonly localModuleSpecifiers?: readonly string[] | undefined;
   readonly bareModuleSpecifiers?: readonly string[] | undefined;
 }
@@ -475,7 +478,7 @@ function scanCorrelatedMachinesInSourceInternal(
   file: string,
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
-): CorrelatedMachinesScanReport {
+): InternalCorrelatedMachinesScanReport {
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
   const isAmbiguousJsxExt = /\.(?:cjs|mjs|js)$/i.test(file) || isNonStandardExt;
@@ -627,7 +630,7 @@ function scanLexedCorrelatedMachines(
   lexed: LexResult,
   knownMachineSpecifiers?: ReadonlySet<string>,
   checkCommentsForHiddenMachine = false,
-): CorrelatedMachinesScanReport {
+): InternalCorrelatedMachinesScanReport {
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
 

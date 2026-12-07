@@ -6,8 +6,10 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { builtinModules } from "node:module";
@@ -341,7 +343,7 @@ function main() {
   const lockCacheDir = join(ROOT, "node_modules", ".cache");
   mkdirSync(lockCacheDir, { recursive: true });
   const buildLockDir = join(lockCacheDir, "brainfsm-build.lock");
-  const lockOwnerFile = join(buildLockDir, "pid");
+  const myOwnerEntry = `owner-${process.pid}`;
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   let lockAcquired = false;
   for (let spin = 0; spin < 1200; spin++) {
@@ -351,31 +353,25 @@ function main() {
     );
     try {
       mkdirSync(candidateLockDir);
-      writeFileSync(join(candidateLockDir, "pid"), String(process.pid), "utf8");
+      writeFileSync(join(candidateLockDir, myOwnerEntry), String(process.pid), "utf8");
       renameSync(candidateLockDir, buildLockDir);
       lockAcquired = true;
       break;
     } catch {
       rmSync(candidateLockDir, { recursive: true, force: true });
       try {
-        const lockStat = statSync(lockOwnerFile);
-        const ownerPid = Number(readFileSync(lockOwnerFile, "utf8").trim());
-        if (
-          Number.isInteger(ownerPid) &&
-          ownerPid > 0 &&
-          !isPidAlive(ownerPid) &&
-          Date.now() - lockStat.mtimeMs > 1_000
-        ) {
-          const evictedLockDir = join(
-            lockCacheDir,
-            `.brainfsm-lock-evict-${process.pid}-${Date.now()}`,
-          );
-          renameSync(buildLockDir, evictedLockDir);
-          rmSync(evictedLockDir, { recursive: true, force: true });
-          continue;
+        for (const name of readdirSync(buildLockDir)) {
+          const m = /^owner-(\d+)$/.exec(name);
+          if (m && !isPidAlive(Number(m[1]))) {
+            try {
+              unlinkSync(join(buildLockDir, name));
+            } catch {}
+          }
         }
+        rmdirSync(buildLockDir);
+        continue;
       } catch {
-        // Lock may be mid-swap or already released; wait briefly and retry.
+        // Live owner entry keeps buildLockDir non-empty (ENOTEMPTY); wait briefly and retry.
       }
       Atomics.wait(sleepBuf, 0, 0, 50);
     }
@@ -478,14 +474,11 @@ function main() {
     }
     if (lockAcquired) {
       try {
-        if (Number(readFileSync(lockOwnerFile, "utf8").trim()) === process.pid) {
-          const releaseLockDir = join(lockCacheDir, `.brainfsm-lock-rel-${process.pid}`);
-          renameSync(buildLockDir, releaseLockDir);
-          rmSync(releaseLockDir, { recursive: true, force: true });
-        }
-      } catch {
-        rmSync(buildLockDir, { recursive: true, force: true });
-      }
+        unlinkSync(join(buildLockDir, myOwnerEntry));
+      } catch {}
+      try {
+        rmdirSync(buildLockDir);
+      } catch {}
     }
   }
 }

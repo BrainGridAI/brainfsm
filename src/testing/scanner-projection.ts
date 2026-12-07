@@ -179,46 +179,307 @@ function parseProjectionParams(
   };
 }
 
-function isSimpleTypeCastTokens(tokens: readonly CodeToken[], startIdx: number): boolean {
-  if (startIdx >= tokens.length) return false;
+const FORBIDDEN_TYPE_EXPR_KEYWORDS: ReadonlySet<string> = new Set([
+  "in",
+  "instanceof",
+  "new",
+  "delete",
+  "void",
+  "typeof",
+  "await",
+  "yield",
+  "return",
+  "throw",
+  "function",
+  "class",
+  "this",
+  "super",
+  "import",
+  "debugger",
+  "do",
+  "while",
+  "for",
+  "if",
+  "else",
+  "switch",
+  "case",
+  "try",
+  "catch",
+  "finally",
+  "with",
+]);
+
+function findMatchingTypeAngleClose(
+  tokens: readonly CodeToken[],
+  openAngleIdx: number,
+  endIdxInclusive: number,
+): number {
+  if (tokens[openAngleIdx]?.text !== "<") return -1;
+  // Reject `<<` bitshift immediately
+  if (tokens[openAngleIdx + 1]?.text === "<") return -1;
   let angleDepth = 0;
+  let parenDepth = 0;
   let bracketDepth = 0;
-  for (let i = startIdx; i < tokens.length; i++) {
+  let braceDepth = 0;
+  for (let i = openAngleIdx; i <= endIdxInclusive; i++) {
+    const t = tokens[i]?.text;
+    if (t === "(") parenDepth++;
+    else if (t === ")") {
+      if (parenDepth === 0) return -1;
+      parenDepth--;
+    } else if (t === "[") bracketDepth++;
+    else if (t === "]") {
+      if (bracketDepth === 0) return -1;
+      bracketDepth--;
+    } else if (t === "{") braceDepth++;
+    else if (t === "}") {
+      if (braceDepth === 0) return -1;
+      braceDepth--;
+    } else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      if (t === "<") angleDepth++;
+      else if (t === ">") {
+        angleDepth--;
+        if (angleDepth === 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function validateCommaSeparatedTypeArgs(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+  endIdxInclusive: number,
+  allowTrailingComma: boolean,
+  depth: number,
+): boolean {
+  if (startIdx > endIdxInclusive) return false;
+  let segStart = startIdx;
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  for (let i = startIdx; i <= endIdxInclusive; i++) {
+    const t = tokens[i]?.text;
+    if (t === "(") parenDepth++;
+    else if (t === ")") parenDepth--;
+    else if (t === "[") bracketDepth++;
+    else if (t === "]") bracketDepth--;
+    else if (t === "{") braceDepth++;
+    else if (t === "}") braceDepth--;
+    else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+      if (t === "<") angleDepth++;
+      else if (t === ">") angleDepth--;
+      else if (t === "," && angleDepth === 0) {
+        if (i === segStart) return false;
+        if (!isStrictTypeAnnotationSpan(tokens, segStart, i - 1, depth + 1)) return false;
+        segStart = i + 1;
+      }
+    }
+  }
+  if (segStart > endIdxInclusive) {
+    return allowTrailingComma;
+  }
+  return isStrictTypeAnnotationSpan(tokens, segStart, endIdxInclusive, depth + 1);
+}
+
+function validateObjectTypeLiteralMembers(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+  endIdxInclusive: number,
+  depth: number,
+): boolean {
+  let i = startIdx;
+  while (i <= endIdxInclusive) {
+    if (tokens[i]?.kind === "id" && tokens[i]?.text === "readonly") {
+      i++;
+    }
+    const keyTok = tokens[i];
+    if (!keyTok) return false;
+    if (keyTok.text === "[") {
+      // Index signature `[k: string]: ValueType`
+      const closeIdx = findMatchingIndex(tokens, i, "[", "]");
+      if (closeIdx !== i + 4) return false;
+      if (tokens[i + 1]?.kind !== "id" || tokens[i + 2]?.text !== ":") return false;
+      if (!isStrictTypeAnnotationSpan(tokens, i + 3, i + 3, depth + 1)) return false;
+      i = closeIdx + 1;
+    } else if (keyTok.kind === "id" || keyTok.kind === "str" || keyTok.kind === "num") {
+      i++;
+      if (tokens[i]?.text === "?") i++;
+    } else {
+      return false;
+    }
+    if (tokens[i]?.text !== ":") return false;
+    i++;
+    const typeStart = i;
+    let angleDepth = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    while (i <= endIdxInclusive) {
+      const t = tokens[i]?.text;
+      if (t === "(") parenDepth++;
+      else if (t === ")") parenDepth--;
+      else if (t === "[") bracketDepth++;
+      else if (t === "]") bracketDepth--;
+      else if (t === "{") braceDepth++;
+      else if (t === "}") braceDepth--;
+      else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        if (t === "<") angleDepth++;
+        else if (t === ">") angleDepth--;
+        else if ((t === ";" || t === ",") && angleDepth === 0) break;
+      }
+      i++;
+    }
+    if (i === typeStart) return false;
+    if (!isStrictTypeAnnotationSpan(tokens, typeStart, i - 1, depth + 1)) return false;
+    if (i <= endIdxInclusive && (tokens[i]?.text === ";" || tokens[i]?.text === ",")) {
+      i++;
+    }
+  }
+  return true;
+}
+
+function isStrictTypeAnnotationSpan(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+  endIdxInclusive: number,
+  depth = 0,
+): boolean {
+  if (depth > 8 || startIdx > endIdxInclusive || endIdxInclusive >= tokens.length) {
+    return false;
+  }
+  let i = startIdx;
+  // Allow optional single leading `|` or `&` at the start of a union/intersection type
+  const firstText = tokens[i]?.text;
+  if (
+    (firstText === "|" || firstText === "&") &&
+    i < endIdxInclusive &&
+    tokens[i + 1]?.text !== firstText &&
+    tokens[i + 1]?.text !== "="
+  ) {
+    i++;
+  }
+
+  let expectOperand = true;
+  while (i <= endIdxInclusive) {
     const tok = tokens[i];
     if (!tok) return false;
     const t = tok.text;
-    if (t === "<") {
-      angleDepth++;
-      continue;
+
+    if (expectOperand) {
+      if (tok.kind === "id" && t === "readonly") {
+        i++;
+        if (i > endIdxInclusive) return false;
+        continue;
+      }
+      if (tok.kind === "str" || tok.kind === "num") {
+        expectOperand = false;
+        i++;
+        continue;
+      }
+      if (t === "-" && tokens[i + 1]?.kind === "num" && i + 1 <= endIdxInclusive) {
+        expectOperand = false;
+        i += 2;
+        continue;
+      }
+      if (t === "(") {
+        const closeParen = findMatchingIndex(tokens, i, "(", ")");
+        if (closeParen === -1 || closeParen > endIdxInclusive) return false;
+        if (!isStrictTypeAnnotationSpan(tokens, i + 1, closeParen - 1, depth + 1)) return false;
+        expectOperand = false;
+        i = closeParen + 1;
+        continue;
+      }
+      if (t === "[") {
+        const closeBracket = findMatchingIndex(tokens, i, "[", "]");
+        if (closeBracket === -1 || closeBracket > endIdxInclusive) return false;
+        if (
+          closeBracket > i + 1 &&
+          !validateCommaSeparatedTypeArgs(tokens, i + 1, closeBracket - 1, true, depth)
+        ) {
+          return false;
+        }
+        expectOperand = false;
+        i = closeBracket + 1;
+        continue;
+      }
+      if (t === "{") {
+        const closeBrace = findMatchingIndex(tokens, i, "{", "}");
+        if (closeBrace === -1 || closeBrace > endIdxInclusive) return false;
+        if (
+          closeBrace > i + 1 &&
+          !validateObjectTypeLiteralMembers(tokens, i + 1, closeBrace - 1, depth)
+        ) {
+          return false;
+        }
+        expectOperand = false;
+        i = closeBrace + 1;
+        continue;
+      }
+      if (tok.kind === "id" && !FORBIDDEN_TYPE_EXPR_KEYWORDS.has(t)) {
+        while (i + 1 <= endIdxInclusive && tokens[i + 1]?.text === ".") {
+          const member = tokens[i + 2];
+          if (
+            i + 2 > endIdxInclusive ||
+            member?.kind !== "id" ||
+            FORBIDDEN_TYPE_EXPR_KEYWORDS.has(member.text)
+          ) {
+            return false;
+          }
+          i += 2;
+        }
+        if (i + 1 <= endIdxInclusive && tokens[i + 1]?.text === "<") {
+          const closeAngle = findMatchingTypeAngleClose(tokens, i + 1, endIdxInclusive);
+          if (closeAngle === -1 || closeAngle <= i + 2) return false;
+          if (!validateCommaSeparatedTypeArgs(tokens, i + 2, closeAngle - 1, true, depth)) {
+            return false;
+          }
+          i = closeAngle;
+        }
+        expectOperand = false;
+        i++;
+        continue;
+      }
+      return false;
     }
-    if (t === ">") {
-      if (angleDepth <= 0) return false;
-      angleDepth--;
-      continue;
-    }
+
+    // `expectOperand === false`: only array/indexed suffix `[...]`, single `|`/`&`, or chained `as`/`satisfies` allowed
     if (t === "[") {
-      bracketDepth++;
+      const closeBracket = findMatchingIndex(tokens, i, "[", "]");
+      if (closeBracket === -1 || closeBracket > endIdxInclusive) return false;
+      if (
+        closeBracket > i + 1 &&
+        !isStrictTypeAnnotationSpan(tokens, i + 1, closeBracket - 1, depth + 1)
+      ) {
+        return false;
+      }
+      i = closeBracket + 1;
       continue;
     }
-    if (t === "]") {
-      if (bracketDepth <= 0) return false;
-      bracketDepth--;
+    if (t === "|" || t === "&") {
+      const nextT = tokens[i + 1]?.text;
+      if (i + 1 > endIdxInclusive || nextT === "|" || nextT === "&" || nextT === "=") {
+        return false;
+      }
+      expectOperand = true;
+      i++;
       continue;
     }
-    if (
-      tok.kind === "id" ||
-      tok.kind === "str" ||
-      tok.kind === "num" ||
-      t === "|" ||
-      t === "&" ||
-      t === "." ||
-      (t === "," && angleDepth > 0)
-    ) {
+    if (tok.kind === "id" && (t === "as" || t === "satisfies")) {
+      if (i + 1 > endIdxInclusive) return false;
+      expectOperand = true;
+      i++;
       continue;
     }
     return false;
   }
-  return angleDepth === 0 && bracketDepth === 0;
+
+  return !expectOperand;
+}
+
+function isSimpleTypeCastTokens(tokens: readonly CodeToken[], startIdx: number): boolean {
+  return isStrictTypeAnnotationSpan(tokens, startIdx, tokens.length - 1, 0);
 }
 
 function isValidMemberValueExpr(
@@ -284,6 +545,23 @@ function validateProjectionObjectTokens(
   for (let i = openBraceIdx + 1; i < closeBraceIdx; i++) {
     const tok = tokens[i];
     if (!tok) continue;
+    if (
+      tok.text === "<" &&
+      braceDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      tokens[i - 1]?.kind === "id"
+    ) {
+      const closeAngle = findMatchingTypeAngleClose(tokens, i, closeBraceIdx - 1);
+      if (closeAngle !== -1) {
+        for (let k = i; k <= closeAngle; k++) {
+          const inner = tokens[k];
+          if (inner) current.push(inner);
+        }
+        i = closeAngle;
+        continue;
+      }
+    }
     if (tok.text === "{") braceDepth++;
     else if (tok.text === "}") braceDepth--;
     else if (tok.text === "(") parenDepth++;
@@ -380,51 +658,7 @@ function isPureTypeAssertionTail(
   if ((lead !== "as" && lead !== "satisfies") || startIdx >= endIdxInclusive) {
     return false;
   }
-  let angleDepth = 0;
-  for (let i = startIdx + 1; i <= endIdxInclusive; i++) {
-    const t = tokens[i]?.text ?? "";
-    if (t === "{" || t === "(" || t === "[") {
-      const closer = t === "{" ? "}" : t === "(" ? ")" : "]";
-      const close = findMatchingIndex(tokens, i, t, closer);
-      if (close === -1 || close > endIdxInclusive) return false;
-      i = close;
-      continue;
-    }
-    if (t === "}" || t === ")" || t === "]") return false;
-    if (t === "<") {
-      angleDepth++;
-      continue;
-    }
-    if (t === ">") {
-      if (angleDepth === 0) return false;
-      angleDepth--;
-      continue;
-    }
-    if (angleDepth === 0) {
-      if (
-        t === "," ||
-        t === ";" ||
-        t === "=" ||
-        t === "+" ||
-        t === "*" ||
-        t === "/" ||
-        t === "%" ||
-        t === "!" ||
-        t === "?" ||
-        t === ":" ||
-        t === "=>" ||
-        t === "return" ||
-        t === "throw" ||
-        t === "yield" ||
-        t === "await" ||
-        (t === "|" && tokens[i + 1]?.text === "|") ||
-        (t === "&" && tokens[i + 1]?.text === "&")
-      ) {
-        return false;
-      }
-    }
-  }
-  return angleDepth === 0;
+  return isStrictTypeAnnotationSpan(tokens, startIdx + 1, endIdxInclusive, 0);
 }
 
 function unwrapStrictObjectSpan(
