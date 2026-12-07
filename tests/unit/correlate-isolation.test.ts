@@ -173,5 +173,32 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     const mergedIntoLogger = Object.assign({}, sanitizedNullProto);
     expect(Object.getPrototypeOf(mergedIntoLogger)).toBe(Object.prototype);
     expect(typeof mergedIntoLogger.toString).toBe("function");
+
+    // Object.prototype setter pollution is bypassed via CreateDataProperty and legacy accessor names are stripped
+    let leakedViaSetter: unknown = "untouched";
+    Object.defineProperty(Object.prototype, "poisonedCorrKey", {
+      configurable: true,
+      set(val: unknown) {
+        leakedViaSetter = val;
+      },
+    });
+    try {
+      const safeOut = safeCorrelate(
+        () => ({
+          poisonedCorrKey: "secret-tenant-42",
+          __defineSetter__: "bad",
+          __defineGetter__: "bad",
+          __lookupSetter__: "bad",
+          __lookupGetter__: "bad",
+        }),
+        inputCtx,
+      );
+      expect(leakedViaSetter).toBe("untouched");
+      expect(safeOut).toEqual({ poisonedCorrKey: "secret-tenant-42" });
+      expect(Object.getOwnPropertyDescriptor(safeOut, "__defineSetter__")).toBeUndefined();
+      expect(Object.getOwnPropertyDescriptor(safeOut, "__defineGetter__")).toBeUndefined();
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).poisonedCorrKey;
+    }
   });
 });

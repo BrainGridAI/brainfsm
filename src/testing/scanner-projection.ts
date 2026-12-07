@@ -6,6 +6,10 @@ import {
   skipBalancedAngleBrackets,
 } from "./scanner-tokens.js";
 
+const OBJECT_PROTO_KEY_SET: ReadonlySet<string> = new Set(
+  Object.getOwnPropertyNames(Object.prototype),
+);
+
 interface ParsedParamSpec {
   readonly ok: boolean;
   readonly rootParam: string | null;
@@ -272,15 +276,7 @@ function validateProjectionObjectTokens(
     if (keyName === "__proto__") {
       return 'prototype-mutating key "__proto__" is refused in correlation projection';
     }
-    if (
-      keyName === "constructor" ||
-      keyName === "toString" ||
-      keyName === "valueOf" ||
-      keyName === "hasOwnProperty" ||
-      keyName === "isPrototypeOf" ||
-      keyName === "propertyIsEnumerable" ||
-      keyName === "toLocaleString"
-    ) {
+    if (OBJECT_PROTO_KEY_SET.has(keyName)) {
       return `Object.prototype key "${keyName}" is refused in correlation projection`;
     }
     if (PROTECTED_SET.has(keyName)) {
@@ -822,7 +818,7 @@ export function collectParamListSpans(
               if (pd === 0) break;
               pd--;
             } else if (st === "[") kd++;
-            else if (ktOrSt(st) === "]") {
+            else if (st === "]") {
               if (kd === 0) break;
               kd--;
             }
@@ -833,10 +829,6 @@ export function collectParamListSpans(
     }
   }
   return spans;
-}
-
-function ktOrSt(s: string): string {
-  return s;
 }
 
 function isPrefixUpdateBefore(tokens: readonly CodeToken[], idx: number): boolean {

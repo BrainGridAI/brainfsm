@@ -2262,6 +2262,42 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }),
       ).toThrowError(InvalidRunnerConfigError);
       expect(getterInvoked).toBe(false);
+
+      // dispatchOrThrow reads opts.deferEffects getter at most once, and createRunner snapshots adapter/maxAttempts once at boot
+      let deferGetterReads = 0;
+      let maxAttemptsReads = 0;
+      const failEffectRunner = createRunner(payloadFreeMachine, {
+        get maxAttempts() {
+          maxAttemptsReads += 1;
+          return maxAttemptsReads === 1 ? 1 : 99;
+        },
+        adapter: {
+          async load() {
+            return { state: "A" as const, ctx: {}, row: {} };
+          },
+          async compareAndSet() {
+            return { applied: true as const, row: {} };
+          },
+        },
+        effects: {
+          OBSERVE: () => {
+            throw new Error("effect-kaboom");
+          },
+        },
+      });
+      expect(maxAttemptsReads).toBe(1);
+      const deferOpts = Object.defineProperty({}, "deferEffects", {
+        enumerable: true,
+        get() {
+          deferGetterReads += 1;
+          return undefined;
+        },
+      });
+      await expect(failEffectRunner.dispatchOrThrow("k", "PING", deferOpts)).rejects.toBeInstanceOf(
+        EffectsFailedError,
+      );
+      expect(deferGetterReads).toBe(1);
+      expect(maxAttemptsReads).toBe(1);
     });
   });
 });

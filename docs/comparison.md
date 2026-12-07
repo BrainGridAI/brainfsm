@@ -106,7 +106,7 @@ export async function claimWithBrainFsm(
 
 ### 2. `xstate` v5 (`5.33.5`)
 
-`xstate` excels at hierarchical SCXML statecharts and browser actor trees. For database-backed entities, you must avoid `createActor` actions (which fire before your SQL write) and instead pair `setup()` + stateless `transition()` (`5,475.97` ns/op, `12,058` B gzipped) with a custom CAS loop, custom fence checks, and manual action filtering:
+`xstate` excels at hierarchical SCXML statecharts and browser actor trees. For database-backed entities, you must avoid `createActor` actions (which fire before your SQL write) and instead pair `setup()` + stateless `transition()` (`5,490.96` ns/op, `12,058` B gzipped) with a custom CAS loop, custom fence checks, and manual action filtering:
 
 ```ts
 import { createMachine, transition } from "xstate";
@@ -151,11 +151,11 @@ export function evaluateXStateStep(row: { status: string; synthAttempts: number 
 }
 ```
 
-Notice `changed = nextSnap.value !== row.status`: on a self-transition (`SYNTHESIZING -> SYNTHESIZING`), `nextSnap.value === row.status`. Telling an applied self-edge from an ignored invalid event requires reading XState action descriptors or transition definitions by hand. `@xstate/fsm` is deprecated.
+`changed = nextSnap.value !== row.status` fails on self-transitions (`SYNTHESIZING -> SYNTHESIZING`), where `nextSnap.value === row.status`. Telling an applied self-edge from an ignored invalid event requires reading XState action descriptors or transition definitions by hand. `@xstate/fsm` is deprecated.
 
 ### 3. `robot3` (`1.4.0`)
 
-`robot3` (`1,024` B gzipped, `477.48` ns/op) composes `state`, `transition`, `guard`, and `reduce` functions cleanly for small UI components. It lacks shared multi-source edges and `NoInfer` state narrowing, and it mutates state through a fresh interpreted service per call:
+`robot3` (`1,024` B gzipped, `477.58` ns/op) composes `state`, `transition`, `guard`, and `reduce` functions cleanly for small UI components. It lacks shared multi-source edges and `NoInfer` state narrowing, and it mutates state through a fresh interpreted service per call:
 
 ```ts
 import { createMachine, guard, interpret, state, transition } from "robot3";
@@ -192,7 +192,7 @@ export function evaluateRobotStep(currentStatus: string, synthAttempts: number) 
 
 ### 4. `@zag-js/core` (`1.49.0`)
 
-`@zag-js/core` (`747` B gzipped for `findTransition`, `104.18` ns/op) powers Zag and Ark UI headless DOM components. Its type system models DOM refs, `watch`, `effects`, and browser state schemas rather than pure domain payloads or backend CAS runners, and `findTransition(...).transitions` returns a union `Transition | Transition[]` without evaluating guard predicates for you:
+`@zag-js/core` (`747` B gzipped for `findTransition`, `101.08` ns/op) powers Zag and Ark UI headless DOM components. Its type system models DOM refs, `watch`, `effects`, and browser state schemas rather than pure domain payloads or backend CAS runners, and `findTransition(...).transitions` returns a union `Transition | Transition[]` without evaluating guard predicates for you:
 
 ```ts
 import { createMachine, findTransition } from "@zag-js/core";
@@ -226,7 +226,7 @@ export function evaluateZagStep(status: string, event: string): string | undefin
 
 ### 5. `typescript-fsm` (`1.6.0`)
 
-`typescript-fsm` (`1,232` B gzipped, `82.69` ns/op) is a lightweight class wrapper around a flat `ITransition[]` array scanned via `Array.prototype.find`. However:
+`typescript-fsm` (`1,232` B gzipped, `71.59` ns/op) is a lightweight class wrapper around a flat `ITransition[]` array scanned via `Array.prototype.find`. However:
 
 1. Calling `t("DRAFT", "ENQUEUE", "QUEUED")` infers `ITransition<string, string, unknown>`, which fails TypeScript assignment to `SyncStateMachine` unless every edge manually passes `<State, Event, SyncCallback>`.
 2. Inline transition callbacks run *during* `syncDispatch` (before your database CAS write), cannot express ordered guarded fallbacks cleanly without throwing inside callbacks, and require allocating a mutable `new SyncStateMachine(row.status, ...)` per request.
@@ -251,7 +251,7 @@ export function evaluateTypescriptFsmStep(status: string): string {
 
 ### 6. `ts-pattern` (`5.9.2`) + Hand-Rolled SQL `UPDATE`
 
-`ts-pattern` (`1,816` B gzipped, `228.93` ns/op) matches `[State, Event]` tuples cleanly, and `.exhaustive()` checks that every input case is handled (usually via `.otherwise(...)`). Because the graph lives inside opaque closures rather than a declarative edge table:
+`ts-pattern` (`1,816` B gzipped, `227.58` ns/op) matches `[State, Event]` tuples cleanly, and `.exhaustive()` checks that every input case is handled (usually via `.otherwise(...)`). Because the graph lives inside opaque closures rather than a declarative edge table:
 
 - Computing `validEvents(state)` for React buttons requires duplicating every transition rule.
 - Mermaid diagram export (`toMermaid`) and static trap-state verification (`verifyMachine`) have no edge table to inspect.
@@ -315,9 +315,9 @@ Suppose `run_42` is in `QUEUED` (`version = 1`) and two webhook deliveries (`Wor
 | Millisecond | Naive In-Memory FSM + `UPDATE` | `brainfsm/runner` (`createRunner`) |
 | --- | --- | --- |
 | `t = 0 ms` | `A` and `B` both `SELECT` `QUEUED (v1)`. | `A` and `B` both `load()` `QUEUED (v1)` and verify `isOwned`. |
-| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `13.5` ns (`0` logs, `0` effects). |
+| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `13.45` ns (`0` logs, `0` effects). |
 | `t = 3 ms` | `A` runs `UPDATE ... WHERE version = 1` (`1` row). `B` runs `UPDATE ... WHERE version = 1` (`0` rows, too late to undo `B`'s side effects). | `A`'s `compareAndSet` returns `{ applied: true }`; `B`'s returns `{ applied: false }`. |
-| `t = 4 ms` | Log aggregator shows two transitions; downstream provider runs twice. | **Only `A`** logs `"Transition committed"` and runs `START_PROVIDERS` (`1x` total). `B` reloads `DISPATCHING`, sees `CLAIMED` is invalid, and returns `{ ok: false, reason: "NO_TRANSITION" }` (`CONFLICT` when still valid). |
+| `t = 4 ms` | Log aggregator shows two transitions; downstream provider runs twice. | **Only `A`** logs `"Transition committed"` and runs `START_PROVIDERS` (`1x` total). `B` returns `{ ok: false, reason: "CONFLICT" }` at default `maxAttempts: 1` (or reloads `DISPATCHING` and returns `{ ok: false, reason: "NO_TRANSITION" }` when `maxAttempts >= 2`). |
 
 ## Compile-Time Type Safety Audit
 

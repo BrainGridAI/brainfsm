@@ -982,5 +982,71 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     });
     expect(unboundGuardMachine.transition("A", "GO", {}).ok).toBe(true);
     expect(observedGuardThis).toBeUndefined();
+
+    // Stateful branch `to` getter is read once (cannot inject undeclared state after validation)
+    let toReads = 0;
+    const singleToReadMachine = defineMachine({
+      name: "singleToRead",
+      events: { GO: null },
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            {
+              get to(): "B" {
+                toReads += 1;
+                return (toReads === 1 ? "B" : "UNDECLARED_GHOST") as "B";
+              },
+            },
+          ],
+        },
+        B: {},
+      },
+    });
+    expect(toReads).toBe(1);
+    expect(singleToReadMachine.transition("A", "GO", {})).toMatchObject({ ok: true, to: "B" });
+
+    // Object.prototype.guard pollution does not block unguarded transitions, and throwing Symbol.toStringTag still yields TypeError("non-boolean guard")
+    Object.defineProperty(Object.prototype, "guard", {
+      configurable: true,
+      writable: true,
+      value: () => false,
+    });
+    try {
+      const protoImmuneMachine = defineMachine({
+        name: "protoImmune",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      });
+      expect(protoImmuneMachine.transition("A", "GO", {})).toMatchObject({ ok: true, to: "B" });
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).guard;
+    }
+
+    const evilTagObj = Object.defineProperty({}, Symbol.toStringTag, {
+      get() {
+        throw new Error("evil-toStringTag");
+      },
+    });
+    const evilTagMachine = defineMachine({
+      name: "evilTag",
+      events: { GO: null },
+      initial: "A",
+      transitions: {
+        A: { GO: [{ to: "B", guard: () => evilTagObj as unknown as boolean }] },
+        B: {},
+      },
+    });
+    try {
+      evilTagMachine.assert("A", "GO", {});
+      expect.unreachable("Expected GuardBlockedError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(GuardBlockedError);
+      expect((err as GuardBlockedError).cause).toBeInstanceOf(TypeError);
+      expect(((err as GuardBlockedError).cause as TypeError).message).toContain(
+        "non-boolean guard",
+      );
+    }
   });
 });

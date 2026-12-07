@@ -40,18 +40,20 @@ const s = (v: unknown): string => {
 export class BrainFsmError<Code extends BrainFsmErrorCode = BrainFsmErrorCode> extends Error {
   declare readonly code: Code;
   constructor(code: Code, message: unknown, scope?: unknown, cause?: unknown) {
-    const m = scope !== undefined ? s(scope) : undefined;
-    const msg = s(message);
-    super(m !== undefined ? `[${m}] ${msg}` : msg, cause !== undefined ? { cause } : undefined);
+    const m = scope === undefined ? undefined : s(scope);
+    super(
+      m === undefined ? s(message) : `[${m}] ${s(message)}`,
+      cause === undefined ? undefined : { cause },
+    );
     this.code = code;
+    // Maps MACHINE_*_FAILED codes to Machine*Error while keeping EFFECTS_FAILED as EffectsFailedError.
     this.name =
       new.target === BrainFsmError
         ? "BrainFsmError"
         : `${code
             .replace(/N_FAILED$/, "N")
-            .split("_")
-            .map((w) => (w[0] ?? "") + w.slice(1).toLowerCase())
-            .join("")}Error`;
+            .toLowerCase()
+            .replace(/(?:^|_)(.)/g, (_, c: string) => c.toUpperCase())}Error`;
     // Assigned here when `scope` is passed so subclasses can type `declare readonly machineName: string`.
     if (m !== undefined) (this as { machineName?: string }).machineName = m;
   }
@@ -120,26 +122,26 @@ export class RunnerAttemptError<
   declare readonly attempts: number;
   constructor(code: Code, machineName: string, event: string, attempts = 1) {
     const ev = s(event);
-    super(code, `${code} on "${ev}" after ${attempts} attempt(s)`, machineName);
+    super(code, `${code} on "${ev}" (${attempts})`, machineName);
     this.event = ev;
     this.attempts = attempts;
   }
 }
 
 export class EntityNotFoundError extends RunnerAttemptError<"ENTITY_NOT_FOUND"> {
-  constructor(machineName: string, event: string, attempts = 1) {
+  constructor(machineName: string, event: string, attempts?: number) {
     super("ENTITY_NOT_FOUND", machineName, event, attempts);
   }
 }
 
 export class TransitionConflictError extends RunnerAttemptError<"TRANSITION_CONFLICT"> {
-  constructor(machineName: string, event: string, attempts = 1) {
+  constructor(machineName: string, event: string, attempts?: number) {
     super("TRANSITION_CONFLICT", machineName, event, attempts);
   }
 }
 
 export class OwnershipLostError extends RunnerAttemptError<"OWNERSHIP_LOST"> {
-  constructor(machineName: string, event: string, attempts = 1) {
+  constructor(machineName: string, event: string, attempts?: number) {
     super("OWNERSHIP_LOST", machineName, event, attempts);
   }
 }
@@ -150,11 +152,7 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
   declare readonly result: Result;
   declare readonly errors: readonly EffectFailureRecord[];
   constructor(machineName: string, result: Result, errors: readonly EffectFailureRecord[] = []) {
-    super(
-      "EFFECTS_FAILED",
-      `Committed, post-commit effect(s) failed: ${errors.map((e) => s(e.effect)).join(", ")}`,
-      machineName,
-    );
+    super("EFFECTS_FAILED", `Committed: ${errors.map((e) => s(e.effect)).join(", ")}`, machineName);
     this.result = result;
     this.errors = errors;
   }

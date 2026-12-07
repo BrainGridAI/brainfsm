@@ -52,6 +52,52 @@ export const FORBIDDEN_DYNAMIC_EXEC_IDS: ReadonlySet<string> = new Set([
   "compileFunction",
   "__lookupGetter__",
   "__defineGetter__",
+  "__lookupSetter__",
+  "__defineSetter__",
+  "getOwnPropertySymbols",
+]);
+
+export const BUILTIN_PROTOTYPE_OWNERS: ReadonlySet<string> = new Set([
+  "Object",
+  "Function",
+  "WeakSet",
+  "WeakMap",
+  "Set",
+  "Map",
+  "Array",
+  "Promise",
+  "Symbol",
+  "Reflect",
+]);
+
+export const SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS: ReadonlySet<string> = new Set([
+  "context",
+  "payload",
+  "safeCorrelate",
+  "PROTECTED_KEYS",
+  "MAX_CORRELATION_KEYS",
+  "BrainFsmError",
+  "InvalidMachineDefinitionError",
+  "InvalidRunnerConfigError",
+  "NoTransitionError",
+  "GuardBlockedError",
+  "RunnerAttemptError",
+  "EntityNotFoundError",
+  "TransitionConflictError",
+  "OwnershipLostError",
+  "EffectsFailedError",
+  "MachineVerificationError",
+  "MachineCorrelationError",
+  "createRunner",
+  "MAX_RUNNER_ATTEMPTS",
+  "verifyMachine",
+  "analyzeMachine",
+  "lexTypeScriptNonCode",
+  "scanCorrelatedMachines",
+  "scanCorrelatedMachinesInSource",
+  "assertCorrelatedMachines",
+  "inspectGraph",
+  "toMermaid",
 ]);
 
 export const FORBIDDEN_REFLECTION_STRINGS: ReadonlySet<string> = new Set([
@@ -126,7 +172,7 @@ export function isForbiddenUrlModuleSpecifier(spec: string): boolean {
 
 export function isForbiddenSourceImportSpecifier(spec: string): boolean {
   return (
-    /(?:^|[\\/])__(?:tests|evals)__(?:$|[\\/])/.test(spec) ||
+    /(?:^|[\\/])__tests__(?:$|[\\/])/.test(spec) ||
     /\.(?:test|spec)(?:\.[cm]?[jt]sx?)?$/i.test(spec) ||
     /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(spec)
   );

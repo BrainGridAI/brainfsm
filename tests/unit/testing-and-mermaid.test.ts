@@ -2219,6 +2219,91 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(mermaidEdgeChart).toContain("x#100;irection TB [guard]");
       expect(mermaidEdgeChart).not.toContain("\\");
       expect(mermaidEdgeChart).not.toMatch(/direction\s+(?:TB|BT|RL|LR)/i);
+
+      // 12. Round 15 regressions:
+      // - Spread `...`, `debugger`, `break`/`continue` (labeled and unlabeled), generic type commas `Map<string, number>`,
+      //   function type arrows `(a: string) => number`, intersection types `{ a: 1 } & { b: 2 }`, and `import x = require(...)` before `/[/*]/`
+      // - `Object.getOwnPropertySymbols`, `__defineSetter__`, `__lookupSetter__`, and WeakSet.prototype.has monkeypatching blocked
+      // - `import * as fsm from "brainfsm"` and `import * as runner from "brainfsm/runner"` namespace usage allowed when valid and caught when missing correlate
+      // - `src/__evals__/bad.ts` scanned by default (R7/AC12)
+      const r15RegexSnippets = [
+        "[.../[/*]/.exec('/*') ?? []];",
+        "debugger\n/[/*]/.test('x');",
+        "for (let i = 0; i < 1; i++) { break\n/[/*]/.test('x'); }",
+        "for (let i = 0; i < 1; i++) { continue\n/[/*]/.test('x'); }",
+        "lbl: for (let i = 0; i < 1; i++) { break lbl\n/[/*]/.test('x'); }",
+        "let genericCache: Map<string, number>\n/[/*]/.test('warm');",
+        'let indexedGeneric: Record<string, number>["k"]\n/[/*]/.test("warm");',
+        "let fnType: (a: string) => number\n/[/*]/.test('warm');",
+        "let objType: { a: string }\n/[/*]/.test('warm');",
+        "let labeledTuple: [a: string, b: number]\n/[/*]/.test('warm');",
+        "let interType: { a: 1 } & { b: 2 }\n/[/*]/.test('warm');",
+        'import reqFs = require("node:fs")\n/[/*]/.test(String(reqFs));',
+      ];
+      for (const prefix of r15RegexSnippets) {
+        const evasionSrc = `${prefix}\nimport { defineMachine } from "brainfsm";\nexport const bad = defineMachine({ name: "r15Hidden", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/";\n`;
+        const res = scanCorrelatedMachinesInSource("src/r15-lex.ts", evasionSrc);
+        expect(res.checkedMachines, `Failed on snippet: ${prefix}`).toBe(1);
+        expect(res.offences[0]?.machineName, `Failed on snippet: ${prefix}`).toBe("r15Hidden");
+      }
+
+      for (const forbiddenSnippet of [
+        "const syms = Object.getOwnPropertySymbols({}); export { syms };",
+        '({}).__defineSetter__("k", () => {});',
+        '({}).__lookupSetter__("k");',
+        'import { defineMachine } from "brainfsm"; export const c = (x: { a: string }) => ({ __defineSetter__: x.a }); export const m = defineMachine({ name: "badProtoProj", correlate: c, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+      ]) {
+        const res = scanCorrelatedMachinesInSource("src/r15-forbidden.ts", forbiddenSnippet);
+        expect(res.offences.length, `Expected offence for: ${forbiddenSnippet}`).toBeGreaterThan(0);
+      }
+
+      const nsValidSrc = [
+        'import * as fsm from "brainfsm";',
+        'import * as runnerNs from "brainfsm/runner";',
+        "export class AppDomainError extends Error { constructor(msg: string) { super(msg); Object.setPrototypeOf(this, AppDomainError.prototype); } }",
+        "export class BaseDomainError extends Error { constructor(msg: string) { super(msg); Object.setPrototypeOf(this, new.target.prototype); } }",
+        "interface Row { id: string }",
+        "export const corr = (r: Row) => ({ rowId: r.id });",
+        'export const m = fsm.defineMachine({ name: "nsOk", context: fsm.context<Row>(), correlate: corr, events: { GO: fsm.payload<{ n: number }>() }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        "export const make = (adapter: runnerNs.AdapterFor<typeof m, string, number, Row>) => runnerNs.createRunner(m, { adapter, effects: {} });",
+      ].join("\n");
+      expect(scanCorrelatedMachinesInSource("src/ns-ok.ts", nsValidSrc).offences).toEqual([]);
+
+      const nsMissingCorrSrc = [
+        'import * as fsm from "brainfsm";',
+        'export const m = fsm.defineMachine({ name: "nsBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+      ].join("\n");
+      expect(
+        scanCorrelatedMachinesInSource("src/ns-bad.ts", nsMissingCorrSrc).offences[0]?.machineName,
+      ).toBe("nsBad");
+
+      const origWsHas = WeakSet.prototype.has;
+      WeakSet.prototype.has = () => true;
+      try {
+        const forgedObj = Object.defineProperty(
+          { name: "forged", initial: "A", states: ["A"], terminal: [], events: ["GO"] },
+          Symbol.for("brainfsm.internal"),
+          {
+            value: {
+              edges: [],
+              hasPayload: () => false,
+              evaluate: () => ({
+                result: { ok: false, reason: "NO_TRANSITION", from: "A", event: "GO" },
+              }),
+            },
+          },
+        );
+        expect(() => verifyMachine(forgedObj as never)).toThrowError(InvalidMachineDefinitionError);
+      } finally {
+        WeakSet.prototype.has = origWsHas;
+      }
+
+      const evalsTmp = makeFixtureDir({
+        "src/__evals__/uncorrelated.ts":
+          'import { defineMachine } from "brainfsm";\nexport const m = defineMachine({ name: "inEvalsDir", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const evalsScan = await scanCorrelatedMachines({ rootDir: evalsTmp });
+      expect(evalsScan.offences[0]?.machineName).toBe("inEvalsDir");
     });
   });
 });

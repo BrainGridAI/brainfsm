@@ -11,6 +11,7 @@ import {
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
+  BUILTIN_PROTOTYPE_OWNERS,
   decodeCodePointEscapes,
   EXPRESSION_PREFIX_KEYWORDS,
   escapeRegExp,
@@ -19,6 +20,7 @@ import {
   FORBIDDEN_REFLECTION_STRINGS,
   GLOBAL_CONTAINER_ROOTS,
   isLikelyPathAliasSpecifier,
+  SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS,
 } from "./scanner-rules.js";
 import {
   type CodeToken,
@@ -830,6 +832,74 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
+      // Built-in `.prototype` tampering (`WeakSet.prototype.has = ...`, `Object.defineProperty(WeakSet.prototype, ...)`)
+      if (
+        BUILTIN_PROTOTYPE_OWNERS.has(tok.text) &&
+        !typeIndices.has(i) &&
+        tokens[i + 1]?.text === "." &&
+        tokens[i + 2]?.text === "prototype"
+      ) {
+        const directMemberAssign =
+          tokens[i + 3]?.text === "." &&
+          tokens[i + 4]?.kind === "id" &&
+          tokens[i + 5]?.text === "=" &&
+          tokens[i + 6]?.text !== "=";
+        const bracketOnProto = tokens[i + 3]?.text === "[";
+        const defineOnProto =
+          tokens[i - 1]?.text === "(" &&
+          (tokens[i - 2]?.text === "defineProperty" ||
+            tokens[i - 2]?.text === "defineProperties" ||
+            tokens[i - 2]?.text === "assign" ||
+            tokens[i - 2]?.text === "setPrototypeOf");
+        if (directMemberAssign || bracketOnProto || defineOnProto) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: `mutating built-in "${tok.text}.prototype" refused in correlation-audited source`,
+          });
+          continue;
+        }
+      }
+
+      // `Reflect.ownKeys(...)` / `Object.setPrototypeOf(...)` / `Reflect.setPrototypeOf(...)`
+      // (allow standard TypeScript Error subclass boilerplate `Object.setPrototypeOf(this, MyError.prototype)` / `new.target.prototype`)
+      const isTsErrorSubclassSetProto =
+        tok.text === "setPrototypeOf" &&
+        tokens[i - 2]?.text === "Object" &&
+        tokens[i - 1]?.text === "." &&
+        tokens[i + 1]?.text === "(" &&
+        tokens[i + 2]?.text === "this" &&
+        tokens[i + 3]?.text === "," &&
+        ((tokens[i + 4]?.kind === "id" &&
+          !GLOBAL_CONTAINER_ROOTS.has(tokens[i + 4]?.text ?? "") &&
+          !aliases.globalContainerAliases.has(tokens[i + 4]?.text ?? "") &&
+          tokens[i + 5]?.text === "." &&
+          tokens[i + 6]?.text === "prototype" &&
+          tokens[i + 7]?.text === ")") ||
+          (tokens[i + 4]?.text === "new" &&
+            tokens[i + 5]?.text === "." &&
+            tokens[i + 6]?.text === "target" &&
+            tokens[i + 7]?.text === "." &&
+            tokens[i + 8]?.text === "prototype" &&
+            tokens[i + 9]?.text === ")"));
+      if (
+        (tok.text === "ownKeys" || tok.text === "setPrototypeOf") &&
+        !isTsErrorSubclassSetProto &&
+        !typeIndices.has(i) &&
+        tokens[i + 1]?.text === "(" &&
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+        tokens[i - 2]?.kind === "id" &&
+        (GLOBAL_CONTAINER_ROOTS.has(tokens[i - 2]?.text ?? "") ||
+          aliases.globalContainerAliases.has(tokens[i - 2]?.text ?? ""))
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason: `forbidden reflection call "${tok.text}(...)" refused in correlation-audited source`,
+        });
+        continue;
+      }
+
       // Prototype / property-descriptor reflection on inline functions, globals, or string-concatenated keys
       if (
         (tok.text === "getPrototypeOf" ||
@@ -985,8 +1055,12 @@ export function scanCorrelatedMachinesInSourceInternal(
       }
     } else if (aliases.namespaceNames.has(tok.text) && !aliases.declarationTokenIndices.has(i)) {
       const prev = tokens[i - 1]?.text;
-      // Allow `typeof fsm` / `typeof fsm.defineMachine` in TypeScript type positions
-      if (typeIndices.has(i) && prev === "typeof") {
+      // Allow `typeof fsm` / `typeof fsm.defineMachine` and qualified TypeScript types (`fsm.Machine<...>`)
+      if (
+        typeIndices.has(i) &&
+        (prev === "typeof" ||
+          (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id" && typeIndices.has(i + 2)))
+      ) {
         accountedNamespaceIndices.add(i);
         if (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id" && typeIndices.has(i + 2)) {
           accountedCallNameIndices.add(i + 2);
@@ -995,16 +1069,20 @@ export function scanCorrelatedMachinesInSourceInternal(
       }
       const dot = tokens[i + 1]?.text;
       const member = tokens[i + 2];
-      if (
-        (dot === "." || dot === "?.") &&
-        member?.kind === "id" &&
-        member.text === "defineMachine"
-      ) {
-        const openParenCand = skipBalancedAngleBrackets(tokens, i + 3);
-        if (tokens[openParenCand]?.text === "(") {
+      if ((dot === "." || dot === "?.") && member?.kind === "id") {
+        if (member.text === "defineMachine") {
+          const openParenCand = skipBalancedAngleBrackets(tokens, i + 3);
+          if (tokens[openParenCand]?.text === "(") {
+            accountedNamespaceIndices.add(i);
+            callNameIdx = i + 2;
+            accountedCallNameIndices.add(callNameIdx);
+          }
+        } else if (
+          aliases.directBrainfsmNamespaceNames.has(tok.text) &&
+          SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS.has(member.text)
+        ) {
           accountedNamespaceIndices.add(i);
-          callNameIdx = i + 2;
-          accountedCallNameIndices.add(callNameIdx);
+          continue;
         }
       }
     } else if (
@@ -1183,12 +1261,7 @@ const DEFAULT_INCLUDE_EXTENSIONS: readonly string[] = [
   ".mjs",
   ".cjs",
 ];
-const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set([
-  "node_modules",
-  ".git",
-  "__tests__",
-  "__evals__",
-]);
+const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "__tests__"]);
 
 const MAX_PACKAGE_WRAPPER_PROBE_FILES = 64;
 

@@ -79,25 +79,31 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
     const runGc = globalThis.gc as () => void;
 
     const benchCtx = Object.freeze({ runId: "run-k5", synthAttempts: 0 });
+    const iterations = 1_000_000;
+    const runWindow = (): number => {
+      let count = 0;
+      for (let i = 0; i < iterations; i++) {
+        const res = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
+        if (res.ok) count += 1;
+      }
+      return count;
+    };
 
-    // Warmup JIT compiler
+    // Warmup JIT compiler (including OSR / TurboFan tier-up of runWindow itself)
     for (let i = 0; i < 50_000; i++) {
       researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
       researchRunMachine.transition("RUNNING", "ALL_PROVIDERS_DONE", benchCtx);
     }
+    expect(runWindow()).toBe(iterations);
 
     runGc();
     runGc();
     const heapBefore = process.memoryUsage().heapUsed;
 
-    const iterations = 1_000_000;
     let checksum = 0;
 
     // 1. Exact K5 = 1,000,000 unguarded transition window for forced-GC heap retention check
-    for (let i = 0; i < iterations; i++) {
-      const res = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
-      if (res.ok) checksum += 1;
-    }
+    checksum += runWindow();
 
     runGc();
     runGc();
@@ -108,10 +114,7 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
     const nsSamples: number[] = [];
     for (let sample = 0; sample < 5; sample++) {
       const startNs = process.hrtime.bigint();
-      for (let i = 0; i < iterations; i++) {
-        const res = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
-        if (res.ok) checksum += 1;
-      }
+      checksum += runWindow();
       const elapsedNs = Number(process.hrtime.bigint() - startNs);
       nsSamples.push(elapsedNs / iterations);
     }

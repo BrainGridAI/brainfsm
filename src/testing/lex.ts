@@ -15,6 +15,10 @@ export interface LexResult {
 const REGEX_PRECEDING_KEYWORDS = new Set([
   "return",
   "throw",
+  "break",
+  "continue",
+  "jump-label",
+  "debugger",
   "case",
   "case-colon",
   "label-colon",
@@ -138,7 +142,8 @@ function canStartRegex(prevToken: string): boolean {
     prevToken === "" ||
     prevToken === "()regex" ||
     prevToken === "{}regex" ||
-    prevToken === "type-cast"
+    prevToken === "type-cast" ||
+    prevToken === "..."
   ) {
     return true;
   }
@@ -1153,6 +1158,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   let inTypeAssertionDepth: number | null = null;
   let inColonTypeDepth: number | null = null;
   let inTypeAliasDepth: number | null = null;
+  let inImportEqualsDepth: number | null = null;
   let typeAliasSeenEq = false;
   let typeAliasAngleDepth = 0;
   let ternaryQuestionDepth = 0;
@@ -1801,7 +1807,12 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         typeAliasSeenEq = false;
         typeAliasAngleDepth = 0;
       }
-      prevSigToken = regexAfter ? "()regex" : ")";
+      const closesImportEquals =
+        inImportEqualsDepth !== null && depthAfterParen === inImportEqualsDepth;
+      if (inImportEqualsDepth !== null && depthAfterParen <= inImportEqualsDepth) {
+        inImportEqualsDepth = null;
+      }
+      prevSigToken = regexAfter || closesImportEquals ? "()regex" : ")";
       identAtStmtStart = false;
       sawNewlineSinceToken = false;
       i++;
@@ -1914,6 +1925,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
             braceKind = "type";
           } else {
             allowRegexAfterBrace = false;
+            inColonTypeDepth = null;
             exprDeclHeader = null;
           }
         }
@@ -2081,7 +2093,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (inTypeAssertionDepth !== null && depthAfterBrace < inTypeAssertionDepth) {
         inTypeAssertionDepth = null;
       }
-      if (inColonTypeDepth !== null && depthAfterBrace <= inColonTypeDepth) {
+      if (inColonTypeDepth !== null && depthAfterBrace < inColonTypeDepth) {
         inColonTypeDepth = null;
       }
       if (inTypeAliasDepth !== null && depthAfterBrace < inTypeAliasDepth) {
@@ -2098,6 +2110,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     const regexAfterTypeNewline =
       tsEnabled &&
       sawNewlineSinceToken &&
+      typeArgCloseIndices.size === 0 &&
       ((inColonTypeDepth !== null && currentTotalDepth() === inColonTypeDepth) ||
         (inTypeAliasDepth !== null &&
           typeAliasSeenEq &&
@@ -2351,6 +2364,23 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         }
         if (
           tsEnabled &&
+          word === "import" &&
+          (atStmtStart || prevSigToken === "export") &&
+          peekSameLineIdentAfterKeyword(source, i)
+        ) {
+          let scanImpEq = skipWsAndCommentsInSource(source, i);
+          if (scanImpEq >= 0 && isIdentStart(readCodePoint(source, scanImpEq))) {
+            while (scanImpEq < n && isIdentPart(readCodePoint(source, scanImpEq))) {
+              scanImpEq += readCodePoint(source, scanImpEq).length;
+            }
+            const eqPos = skipWsAndCommentsInSource(source, scanImpEq);
+            if (eqPos >= 0 && source[eqPos] === "=" && source[eqPos + 1] !== "=") {
+              inImportEqualsDepth = curDepthAtWord;
+            }
+          }
+        }
+        if (
+          tsEnabled &&
           word === "type" &&
           (atStmtStart || prevSigToken === "export" || prevSigToken === "declare") &&
           peekSameLineIdentAfterKeyword(source, i)
@@ -2454,14 +2484,18 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           pendingAsyncBeforeAngle = false;
           asyncInExprPos = false;
         }
+        const isJumpLabel =
+          !sawNewlineSinceToken && (prevSigToken === "break" || prevSigToken === "continue");
         identAtStmtStart = atStmtStart && !RESERVED_NON_LABEL_WORDS.has(word);
         prevSigToken = isExportDefault
           ? "export-default"
           : isTypeVoid
             ? "type-void"
-            : isContextualVarIdent
-              ? ".ident"
-              : word;
+            : isJumpLabel
+              ? "jump-label"
+              : isContextualVarIdent
+                ? ".ident"
+                : word;
       }
       sawNewlineSinceToken = false;
       continue;
@@ -2502,7 +2536,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       pendingAsyncArrowIdent = false;
       lastClosedCallAsync = null;
-      if (inColonTypeDepth !== null && curArrowDepth === inColonTypeDepth) {
+      if (!isTypeArrow && inColonTypeDepth !== null && curArrowDepth === inColonTypeDepth) {
         inColonTypeDepth = null;
       }
       prevSigToken = "=>";
@@ -2624,6 +2658,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (ch === ";" && pendingClassDepth === curDepth) {
         pendingClassDepth = null;
       }
+      if (ch === ";" && inImportEqualsDepth === curDepth) {
+        inImportEqualsDepth = null;
+      }
     }
     const topBraceForPunct = braceKindStack[braceKindStack.length - 1];
     const topMhForPunct = memberHeaderStack[memberHeaderStack.length - 1];
@@ -2644,11 +2681,17 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     if (
       inTypeAssertionDepth !== null &&
       curDepth === inTypeAssertionDepth &&
+      typeArgCloseIndices.size === 0 &&
       ";,/*%+=".includes(ch)
     ) {
       inTypeAssertionDepth = null;
     }
-    if (inColonTypeDepth !== null && curDepth === inColonTypeDepth && ";,=".includes(ch)) {
+    if (
+      inColonTypeDepth !== null &&
+      curDepth === inColonTypeDepth &&
+      typeArgCloseIndices.size === 0 &&
+      ";,=".includes(ch)
+    ) {
       inColonTypeDepth = null;
     }
     if (inTypeAliasDepth !== null && curDepth === inTypeAliasDepth && typeAliasAngleDepth === 0) {
@@ -2739,7 +2782,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           topBraceAtColon !== undefined &&
           topBraceAtColon.kind === "obj" &&
           topBraceAtColon.depth + 1 === curDepth;
-        if (!inObjLiteral) {
+        if (!inObjLiteral && (inColonTypeDepth === null || curDepth < inColonTypeDepth)) {
           inColonTypeDepth = curDepth;
         }
       }

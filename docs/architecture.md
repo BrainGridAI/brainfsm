@@ -15,11 +15,11 @@ See [README.md](../README.md) for quickstart usage, [docs/adapters.md](./adapter
 
 At `defineMachine` boot time, `brainfsm` compiles the state graph once into flat integer-indexed structures:
 
-1. States in `Object.keys(config.transitions)` map to contiguous indices `0 .. S - 1` via a frozen null-prototype dictionary (`Object.create(null)`).
-2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a frozen null-prototype dictionary (`Object.create(null)`).
-3. Two flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits and `cells` for guarded branch lists) store compiled branches for cell `(sIdx * E + eIdx)`, merging state-local `transitions[state][event]` rules ahead of expanded `shared` rules.
+1. States in `Object.keys(config.transitions)` map to contiguous indices `0 .. S - 1` via a private null-prototype dictionary (`Object.create(null)`).
+2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a private null-prototype dictionary (`Object.create(null)`).
+3. Three flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits, `cells` for guarded branch lists, and `failCells` for pre-allocated failure singletons) store compiled dispatch entries for cell `(sIdx * E + eIdx)`, merging state-local `transitions[state][event]` rules ahead of expanded `shared` rules.
 4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, effects }` at boot.
-5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons at boot, empty cells pre-allocate frozen `NO_TRANSITION` `TransitionFailure` singletons at boot, and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
+5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons in `failCells` at boot, empty cells pre-allocate frozen `NO_TRANSITION` `TransitionFailure` singletons in `failCells` at boot, and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
 
 At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call performs:
 
@@ -60,6 +60,6 @@ Only `brainfsm/runner` emits transition telemetry:
 Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed correlation rules:
 
 1. **No getter execution.** `safeCorrelate` iterates `Object.keys(raw)` up to `K4` (`32` kept properties) and inspects `Object.getOwnPropertyDescriptor(raw, key)`. Accessor descriptors (`get` / `set`) are skipped without invoking the getter.
-2. **Protected key stripping (`K3`).** Any key in the `21` reserved tenancy, envelope, and engine keys (`requestId`, `route`, `method`, `action`, `userId`, `organizationId`, `clientAgent`, `timestamp`, `level`, `message`, `component`, `service`, `env`, `_time`, `from`, `event`, `to`, `machineName`, `effects`, `guardError`, `attempts`) is dropped so row data cannot forge request or tenant fields in structured logs.
+2. **Protected and prototype key stripping (`K3` + `Object.prototype`).** Any key in the `21` reserved tenancy, envelope, and engine keys (`requestId`, `route`, `method`, `action`, `userId`, `organizationId`, `clientAgent`, `timestamp`, `level`, `message`, `component`, `service`, `env`, `_time`, `from`, `event`, `to`, `machineName`, `effects`, `guardError`, `attempts`) or `Object.getOwnPropertyNames(Object.prototype)` (`__proto__`, `constructor`, `toString`, `valueOf`, `hasOwnProperty`, and legacy accessor methods) is dropped into a null-prototype buffer before spreading onto `{}` via `CreateDataProperty` so row data cannot forge tenant fields or trigger `Object.prototype` setters.
 3. **Flat JSON primitives only.** Only `string`, finite `number` (`Number.isFinite`), `boolean`, and `null` values are copied onto a fresh shallow object (`{}`). Objects, arrays, functions, symbols, `undefined`, `BigInt`, `NaN`, and `Infinity` are dropped without calling `JSON.stringify`.
 4. **Static source enforcement.** In CI, `assertCorrelatedMachines({ rootDir })` lexes `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` files, tracks aliased `defineMachine` imports, fails closed on unterminated strings or token-count mismatches, and verifies that every machine passes an exported named projection returning static member-access keys free of `K3` collisions.

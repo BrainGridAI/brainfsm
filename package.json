@@ -113,6 +113,14 @@
   "engines": {
     "node": ">=22"
   },
+  "peerDependencies": {
+    "typescript": ">=5.4.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
   "lint-staged": {
     "*.{ts,mjs,json}": [
       "biome check --write --no-errors-on-unmatched"

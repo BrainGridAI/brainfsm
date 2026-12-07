@@ -9,11 +9,27 @@ import type {
 
 const freeze = Object.freeze;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
+const wsHas = WeakSet.prototype.has;
 const gReg = globalThis as unknown as Record<symbol, unknown>;
-if (!(gReg[INTERNAL_SYMBOL] instanceof WeakSet)) {
-  Object.defineProperty(gReg, INTERNAL_SYMBOL, { value: new WeakSet() });
+let MACHINE_REGISTRY = gReg[INTERNAL_SYMBOL] as WeakSet<object> | null;
+try {
+  if (!MACHINE_REGISTRY || Object.getPrototypeOf(MACHINE_REGISTRY) !== WeakSet.prototype) throw 0;
+  wsHas.call(MACHINE_REGISTRY, WeakSet);
+} catch {
+  const fresh = new WeakSet();
+  try {
+    Object.defineProperty(gReg, INTERNAL_SYMBOL, { value: fresh });
+  } catch {}
+  MACHINE_REGISTRY = gReg[INTERNAL_SYMBOL] === fresh ? fresh : null;
 }
-const MACHINE_REGISTRY = gReg[INTERNAL_SYMBOL] as WeakSet<object>;
+
+const safeName = (v: unknown): string => {
+  try {
+    return String(v);
+  } catch {
+    return "[object]";
+  }
+};
 
 export interface VerifiedMachineBundle<
   State extends string,
@@ -32,8 +48,8 @@ export interface VerifiedMachineBundle<
 }
 
 /**
- * Verifies that `machine` was created by `defineMachine` (registered in `MACHINE_REGISTRY`
- * and holding frozen internal descriptors) and returns frozen metadata snapshots.
+ * Verifies the cross-module `defineMachine` brand and structural metadata invariants,
+ * returning frozen metadata snapshots.
  */
 export function unwrapDefinedMachine<M extends AnyMachine>(
   machine: M,
@@ -44,8 +60,13 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   type Ctx = MachineCtx<M>;
   type Effect = MachineEffect<M>;
 
-  const fallbackName = String((machine as { name?: unknown } | null)?.name ?? "<invalid>");
-  if (machine === null || typeof machine !== "object" || !MACHINE_REGISTRY.has(machine)) {
+  const fallbackName = safeName((machine as { name?: unknown } | null)?.name ?? "<invalid>");
+  if (
+    machine === null ||
+    typeof machine !== "object" ||
+    !MACHINE_REGISTRY ||
+    !wsHas.call(MACHINE_REGISTRY, machine)
+  ) {
     throw createError(fallbackName);
   }
 

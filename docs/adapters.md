@@ -10,7 +10,7 @@ See [README.md](../README.md#persistence-adapters) for full copy-paste recipes a
 export interface LoadedSnapshot<State extends string, Ctx, Token, Row> {
   readonly state: State;
   readonly ctx: Ctx;
-  readonly token?: Token;
+  readonly token?: Token | undefined;
   readonly row: Row;
 }
 
@@ -18,7 +18,7 @@ export type CasWriteResult<State extends string, Ctx, Token, Row> =
   | { readonly applied: true; readonly row: Row }
   | {
       readonly applied: false;
-      readonly current?: LoadedSnapshot<State, Ctx, Token, Row> | null;
+      readonly current?: LoadedSnapshot<State, Ctx, Token, Row> | null | undefined;
     };
 ```
 

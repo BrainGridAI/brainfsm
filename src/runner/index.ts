@@ -239,12 +239,12 @@ function safeStr(v: unknown): string {
 
 /** Silences unhandled rejections when a synchronous callback (such as `isOwned`) accidentally returns a native Promise. */
 function silencePromise(v: unknown): void {
-  if (
-    v !== null &&
-    typeof v === "object" &&
-    Object.prototype.toString.call(v) === "[object Promise]"
-  ) {
-    (v as Promise<unknown>).catch(() => {});
+  if (v !== null && typeof v === "object") {
+    try {
+      if (Object.prototype.toString.call(v) === "[object Promise]") {
+        (v as Promise<unknown>).catch(() => {});
+      }
+    } catch {}
   }
 }
 
@@ -347,15 +347,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   );
   const { name: machineName, declaredStates, internal } = verified;
 
-  if (
-    !config ||
-    typeof config.adapter?.load !== "function" ||
-    typeof config.adapter?.compareAndSet !== "function"
-  ) {
+  if (!config || typeof config !== "object") {
+    throw new InvalidRunnerConfigError("adapter must provide load and compareAndSet functions");
+  }
+  const adapter = config.adapter;
+  const adapterLoad = adapter?.load;
+  const adapterCas = adapter?.compareAndSet;
+  if (typeof adapterLoad !== "function" || typeof adapterCas !== "function") {
     throw new InvalidRunnerConfigError("adapter must provide load and compareAndSet functions");
   }
 
-  const maxAttempts = config.maxAttempts === undefined ? 1 : config.maxAttempts;
+  const rawMaxAttempts = config.maxAttempts;
+  const maxAttempts = rawMaxAttempts === undefined ? 1 : rawMaxAttempts;
   if (
     typeof maxAttempts !== "number" ||
     !Number.isInteger(maxAttempts) ||
@@ -363,7 +366,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     maxAttempts > MAX_RUNNER_ATTEMPTS
   ) {
     throw new InvalidRunnerConfigError(
-      `maxAttempts must be an integer between 1 and ${MAX_RUNNER_ATTEMPTS} (got ${formatErr(config.maxAttempts)})`,
+      `maxAttempts must be an integer between 1 and ${MAX_RUNNER_ATTEMPTS} (got ${formatErr(rawMaxAttempts)})`,
     );
   }
 
@@ -386,7 +389,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   }
   freeze(handlerTable);
 
-  const { adapter, logger } = config;
+  const logger = config.logger;
 
   const safeLog = (
     level: "info" | "warn" | "error",
@@ -481,7 +484,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     attempts: number,
   ): DispatchFailure<State, Ev> => {
-    logCorrelated("warn", `[${machine.name}] Ownership lost on "${safeStr(event)}"`, ctx, {
+    logCorrelated("warn", `[${machineName}] Ownership lost on "${safeStr(event)}"`, ctx, {
       from,
       event,
       attempts,
@@ -495,7 +498,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     attempts: number,
   ): DispatchFailure<State, Ev> => {
-    logCorrelated("warn", `[${machine.name}] Transition conflict exhausted`, ctx, {
+    logCorrelated("warn", `[${machineName}] Transition conflict exhausted`, ctx, {
       from,
       event,
       attempts,
@@ -509,7 +512,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     attempt: number,
   ): Promise<LoadedSnapshot<State, Ctx, Token, Row> | null> => {
     try {
-      const loaded = await adapter.load(key);
+      const loaded = await adapterLoad.call(adapter, key);
       if (loaded === null || loaded === undefined) {
         return null;
       }
@@ -521,8 +524,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       return normalized;
     } catch (err) {
-      safeLog("error", `[${machine.name}] Adapter failed`, {
-        machineName: machine.name,
+      safeLog("error", `[${machineName}] Adapter failed`, {
+        machineName,
         event,
         attempts: attempt,
         error: formatErr(err),
@@ -562,7 +565,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     const emitCommittedLog = (): void => {
       logWithCorrelation(
         "info",
-        `[${machine.name}] Transition committed: ${committedFrom} ->(${safeStr(event)})-> ${committedTo}`,
+        `[${machineName}] Transition committed: ${committedFrom} ->(${safeStr(event)})-> ${committedTo}`,
         committedCorr,
         {
           from: committedFrom,
@@ -599,7 +602,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         } catch (err) {
           logWithCorrelation(
             "error",
-            `[${machine.name}] Effect failed: ${effectTag}`,
+            `[${machineName}] Effect failed: ${effectTag}`,
             committedCorr,
             {
               from: committedFrom,
@@ -628,23 +631,17 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         effectErrors: EMPTY_FAILURES,
       });
 
-      // State machine invariant for synchronous deferEffects(runPostCommit) registration:
-      // 1. Synchronous calls to runPostCommit() inside deferEffects() yield one microtask until
-      //    registrationDone flips true, so if deferEffects() synchronously throws or returns an
-      //    unissued thenable, onDeferRegFailure() sets abortedRegistration = true BEFORE the
-      //    microtask resumes and before any commit log or effect handler executes.
-      // 2. issuedDeferredPromises tracks promises returned by runPostCommit() itself so
-      //    `deferEffects: (fn) => fn()` is accepted while `async (fn) => ...` is rejected.
-      // 3. alreadyRan guarantees committed log + effect handlers execute at most once.
-      let alreadyRan = false;
-      let abortedRegistration = false;
-      let registrationDone = false;
+      // Explicit 4-phase lifecycle for synchronous deferEffects(runPostCommit) registration:
+      // - "registering": deferEffects() is executing on the stack; runPostCommit() yields 1 microtask.
+      // - "staged":      deferEffects() returned synchronously; first runPostCommit() transitions -> "executed".
+      // - "executed":    committed log and effect handlers ran once; subsequent runPostCommit() calls no-op.
+      // - "aborted":     deferEffects() threw or returned a foreign thenable; runPostCommit() stays silent.
+      let phase: "registering" | "staged" | "executed" | "aborted" = "registering";
       const issuedDeferredPromises = new Set<Promise<void>>();
 
       const onDeferRegFailure = (deferErr: unknown): void => {
-        if (abortedRegistration) return;
-        abortedRegistration = true;
-        alreadyRan = true;
+        if (phase === "aborted") return;
+        phase = "aborted";
         logWithCorrelation(
           "warn",
           `[${machineName}] deferEffects registration failed after CAS write`,
@@ -662,11 +659,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       try {
         const regResult: unknown = deferEffects(() => {
           const deferredPromise = (async () => {
-            if (!registrationDone) {
+            if (phase === "registering") {
               await Promise.resolve();
             }
-            if (abortedRegistration || alreadyRan) return;
-            alreadyRan = true;
+            if (phase !== "staged") return;
+            phase = "executed";
             emitCommittedLog();
             const failures = await runHandlers();
             if (failures.length > 0) {
@@ -702,13 +699,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               // Ignore hostile .then invocation errors and reject synchronously below.
             }
             const asyncDeferErr = new InvalidRunnerConfigError(
-              `[${machine.name}] deferEffects must register synchronously and must not return a Promise`,
+              `[${machineName}] deferEffects must register synchronously and must not return a Promise`,
             );
             onDeferRegFailure(asyncDeferErr);
             throw asyncDeferErr;
           }
         }
-        registrationDone = true;
+        phase = "staged";
       } catch (deferErr) {
         onDeferRegFailure(deferErr);
         throw deferErr;
@@ -737,27 +734,32 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     optionArgs: DispatchOptionArgs<M, Token, Row, Ev>,
   ): Promise<{
     readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
+    readonly hasDeferEffects: boolean;
     readonly hasGuardError: boolean;
     readonly guardError?: unknown;
   }> => {
     const opts = optionArgs[0];
     const isOwned = opts?.isOwned;
     const deferEffects = opts?.deferEffects;
+    const hasDeferEffects = deferEffects !== undefined;
     if (isOwned !== undefined && typeof isOwned !== "function") {
       throw new InvalidRunnerConfigError("isOwned must be a function when provided");
     }
-    if (deferEffects !== undefined) {
+    if (hasDeferEffects) {
       if (typeof deferEffects !== "function") {
         throw new InvalidRunnerConfigError("deferEffects must be a function when provided");
       }
-      const deferTag = Object.prototype.toString.call(deferEffects);
+      let deferTag = "";
+      try {
+        deferTag = Object.prototype.toString.call(deferEffects);
+      } catch {}
       if (
         deferTag === "[object AsyncFunction]" ||
         deferTag === "[object AsyncGeneratorFunction]" ||
         deferTag === "[object GeneratorFunction]"
       ) {
         throw new InvalidRunnerConfigError(
-          `[${machine.name}] deferEffects must register synchronously and must not be an async or generator function`,
+          `[${machineName}] deferEffects must register synchronously and must not be an async or generator function`,
         );
       }
     }
@@ -767,7 +769,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       (opts === undefined || opts === null || typeof opts !== "object" || !("payload" in opts))
     ) {
       throw new InvalidRunnerConfigError(
-        `Event "${safeStr(event)}" on machine "${machine.name}" requires a { payload } option`,
+        `Event "${safeStr(event)}" on machine "${machineName}" requires a { payload } option`,
       );
     }
     const payloadVal = (requiresPayload ? opts?.payload : undefined) as EventPayload<EventsMap, Ev>;
@@ -775,7 +777,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     let attempt = 1;
     const initialSnapshot = await loadSafe(key, event, attempt);
     if (initialSnapshot === null) {
-      return { outcome: failSimple("NOT_FOUND", event, 1), hasGuardError: false };
+      return {
+        outcome: failSimple("NOT_FOUND", event, 1),
+        hasDeferEffects,
+        hasGuardError: false,
+      };
     }
     let snapshot: LoadedSnapshot<State, Ctx, Token, Row> = initialSnapshot;
     let alreadyCheckedOwned = false;
@@ -784,6 +790,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (isOwned && !alreadyCheckedOwned && !checkOwnedStrict(isOwned, snapshot, event, attempt)) {
         return {
           outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt),
+          hasDeferEffects,
           hasGuardError: false,
         };
       }
@@ -797,14 +804,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         if (evalRes.reason === "NO_TRANSITION") {
           logCorrelated(
             attempt > 1 ? "info" : "warn",
-            `[${machine.name}] NoTransition from "${snapshot.state}" on "${safeStr(event)}"`,
+            `[${machineName}] NoTransition from "${snapshot.state}" on "${safeStr(event)}"`,
             snapshot.ctx,
             { from: snapshot.state, event, attempts: attempt },
           );
         } else {
           logCorrelated(
             "warn",
-            `[${machine.name}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
+            `[${machineName}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
             snapshot.ctx,
             {
               from: snapshot.state,
@@ -822,6 +829,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             event,
             attempts: attempt,
           }),
+          hasDeferEffects,
           hasGuardError,
           ...(hasGuardError ? { guardError: evalOutcome.guardError } : {}),
         };
@@ -841,7 +849,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       let casRow: Row = undefined as Row;
       let normalizedCasCurrent: LoadedSnapshot<State, Ctx, Token, Row> | null | undefined;
       try {
-        const casRes = await adapter.compareAndSet({
+        const casRes = await adapterCas.call(adapter, {
           key,
           from: evalRes.from,
           to: evalRes.to,
@@ -904,11 +912,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           committedAttempts: attempt,
           deferEffects,
         });
-        return { outcome, hasGuardError: false };
+        return { outcome, hasDeferEffects, hasGuardError: false };
       }
 
       if (normalizedCasCurrent === null) {
-        return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
+        return {
+          outcome: failSimple("NOT_FOUND", event, attempt),
+          hasDeferEffects,
+          hasGuardError: false,
+        };
       }
 
       if (normalizedCasCurrent !== undefined) {
@@ -920,6 +932,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               event,
               attempt,
             ),
+            hasDeferEffects,
             hasGuardError: false,
           };
         }
@@ -931,12 +944,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               event,
               attempt,
             ),
+            hasDeferEffects,
             hasGuardError: false,
           };
         }
         logCorrelated(
           "warn",
-          `[${machine.name}] Retryable CAS contention on "${safeStr(event)}"`,
+          `[${machineName}] Retryable CAS contention on "${safeStr(event)}"`,
           normalizedCasCurrent.ctx,
           { from: normalizedCasCurrent.state, event, attempts: attempt },
         );
@@ -949,14 +963,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (attempt < maxAttempts) {
         logCorrelated(
           "warn",
-          `[${machine.name}] Retryable CAS contention on "${safeStr(event)}"`,
+          `[${machineName}] Retryable CAS contention on "${safeStr(event)}"`,
           snapshot.ctx,
           { from: snapshot.state, event, attempts: attempt },
         );
         attempt += 1;
         const reloaded = await loadSafe(key, event, attempt);
         if (reloaded === null) {
-          return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
+          return {
+            outcome: failSimple("NOT_FOUND", event, attempt),
+            hasDeferEffects,
+            hasGuardError: false,
+          };
         }
         snapshot = reloaded;
         continue;
@@ -964,16 +982,22 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
       const terminalSnap = isOwned ? await loadSafe(key, event, attempt) : snapshot;
       if (terminalSnap === null) {
-        return { outcome: failSimple("NOT_FOUND", event, attempt), hasGuardError: false };
+        return {
+          outcome: failSimple("NOT_FOUND", event, attempt),
+          hasDeferEffects,
+          hasGuardError: false,
+        };
       }
       if (isOwned && !checkOwnedStrict(isOwned, terminalSnap, event, attempt)) {
         return {
           outcome: failOwnershipLost(terminalSnap.ctx, terminalSnap.state, event, attempt),
+          hasDeferEffects,
           hasGuardError: false,
         };
       }
       return {
         outcome: failConflictExhausted(terminalSnap.ctx, terminalSnap.state, event, attempt),
+        hasDeferEffects,
         hasGuardError: false,
       };
     }
@@ -993,27 +1017,31 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
-    const opts = optionArgs[0];
-    const { outcome: res, hasGuardError, guardError } = await dispatchCore(key, event, optionArgs);
+    const {
+      outcome: res,
+      hasDeferEffects,
+      hasGuardError,
+      guardError,
+    } = await dispatchCore(key, event, optionArgs);
     if (res.ok) {
-      if (!opts?.deferEffects && res.effectErrors.length > 0) {
-        throw new EffectsFailedError(machine.name, res, res.effectErrors);
+      if (!hasDeferEffects && res.effectErrors.length > 0) {
+        throw new EffectsFailedError(machineName, res, res.effectErrors);
       }
       return res;
     }
 
     switch (res.reason) {
       case "NOT_FOUND":
-        throw new EntityNotFoundError(machine.name, event, res.attempts);
+        throw new EntityNotFoundError(machineName, event, res.attempts);
       case "CONFLICT":
-        throw new TransitionConflictError(machine.name, event, res.attempts);
+        throw new TransitionConflictError(machineName, event, res.attempts);
       case "OWNERSHIP_LOST":
-        throw new OwnershipLostError(machine.name, event, res.attempts);
+        throw new OwnershipLostError(machineName, event, res.attempts);
       case "NO_TRANSITION":
-        throw new NoTransitionError(machine.name, res.from, event, machine.validEvents(res.from));
+        throw new NoTransitionError(machineName, res.from, event, machine.validEvents(res.from));
       case "GUARD_BLOCKED":
         throw new GuardBlockedError(
-          machine.name,
+          machineName,
           res.from,
           event,
           hasGuardError ? guardError : undefined,

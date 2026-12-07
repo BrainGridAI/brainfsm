@@ -17,6 +17,7 @@ export interface AliasScanOptions {
 export interface AliasCollection {
   readonly directNames: ReadonlySet<string>;
   readonly namespaceNames: ReadonlySet<string>;
+  readonly directBrainfsmNamespaceNames: ReadonlySet<string>;
   readonly starNamespaceNames: ReadonlySet<string>;
   readonly defaultImportNames: ReadonlySet<string>;
   readonly globalContainerAliases: ReadonlySet<string>;
@@ -63,6 +64,7 @@ export function collectDefineMachineAliases(
 ): AliasCollection {
   const directNames = new Set<string>(["defineMachine"]);
   const namespaceNames = new Set<string>();
+  const directBrainfsmNamespaceNames = new Set<string>();
   const starNamespaceNames = new Set<string>();
   const defaultImportNames = new Set<string>();
   const globalContainerAliases = new Set<string>(GLOBAL_CONTAINER_ROOTS);
@@ -350,7 +352,11 @@ export function collectDefineMachineAliases(
               const reqSpec = tokens[openReq + 1]?.text ?? "";
               recordSpecifier(reqSpec, "import = require(...)");
               if (isKnownMachineSpecifier(reqSpec)) {
-                namespaceNames.add(tokens[idx]?.text ?? "");
+                const targetName = tokens[idx]?.text ?? "";
+                namespaceNames.add(targetName);
+                if (isDirectBrainfsmModuleSpecifier(reqSpec)) {
+                  directBrainfsmNamespaceNames.add(targetName);
+                }
               } else if (!isStaticAssetSpecifier(reqSpec)) {
                 defaultImportNames.add(tokens[idx]?.text ?? "");
               }
@@ -404,6 +410,7 @@ export function collectDefineMachineAliases(
         declarationIndices.add(defaultImportIdx);
         if (isMachineMod) {
           namespaceNames.add(defName);
+          if (isDirectBrainfsm) directBrainfsmNamespaceNames.add(defName);
         } else if (!isJsonImport) {
           defaultImportNames.add(defName);
         }
@@ -414,6 +421,7 @@ export function collectDefineMachineAliases(
         declarationIndices.add(starImportIdx);
         if (isMachineMod) {
           namespaceNames.add(starName);
+          if (isDirectBrainfsm) directBrainfsmNamespaceNames.add(starName);
         } else if (!isJsonImport) {
           starNamespaceNames.add(starName);
         }
@@ -624,6 +632,13 @@ export function collectDefineMachineAliases(
               namespaceNames.add(lhs);
               changed = true;
             }
+            if (
+              isDirectBrainfsmModuleSpecifier(reqSpec) &&
+              !directBrainfsmNamespaceNames.has(lhs)
+            ) {
+              directBrainfsmNamespaceNames.add(lhs);
+              changed = true;
+            }
           } else if (!isStaticAssetSpecifier(reqSpec) && !defaultImportNames.has(lhs)) {
             defaultImportNames.add(lhs);
             changed = true;
@@ -643,6 +658,13 @@ export function collectDefineMachineAliases(
           if (isKnownMachineSpecifier(impSpec)) {
             if (!namespaceNames.has(lhs)) {
               namespaceNames.add(lhs);
+              changed = true;
+            }
+            if (
+              isDirectBrainfsmModuleSpecifier(impSpec) &&
+              !directBrainfsmNamespaceNames.has(lhs)
+            ) {
+              directBrainfsmNamespaceNames.add(lhs);
               changed = true;
             }
           } else if (!isStaticAssetSpecifier(impSpec) && !starNamespaceNames.has(lhs)) {
@@ -674,6 +696,9 @@ export function collectDefineMachineAliases(
           }
           if (namespaceNames.has(rhsTok.text) && !namespaceNames.has(lhs)) {
             namespaceNames.add(lhs);
+            if (directBrainfsmNamespaceNames.has(rhsTok.text)) {
+              directBrainfsmNamespaceNames.add(lhs);
+            }
             declarationIndices.add(i);
             declarationIndices.add(rhs);
             changed = true;
@@ -891,6 +916,9 @@ export function collectDefineMachineAliases(
             if (propName === "default") {
               if (namespaceNames.has(rhsTok.text) && !namespaceNames.has(lhs)) {
                 namespaceNames.add(lhs);
+                if (directBrainfsmNamespaceNames.has(rhsTok.text)) {
+                  directBrainfsmNamespaceNames.add(lhs);
+                }
                 declarationIndices.add(i);
                 declarationIndices.add(rhs);
                 changed = true;
@@ -1142,6 +1170,7 @@ export function collectDefineMachineAliases(
   return {
     directNames,
     namespaceNames,
+    directBrainfsmNamespaceNames,
     starNamespaceNames,
     defaultImportNames,
     globalContainerAliases,

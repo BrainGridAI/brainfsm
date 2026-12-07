@@ -398,6 +398,27 @@ export const r = createRunner(m, {
     expect(heroLine).toContain(`\`${brainTreeFmt}\``);
     expect(heroLine).toContain(`\`${brainClosureFmt}\``);
 
+    // Verify Ecosystem Comparison Matrix rows never drift from the benchmark table / bench:report
+    const matrixLatencyLine = readme
+      .split("\n")
+      .find((line) => line.startsWith("| **2. Latency (`ns/op`)** |"));
+    const matrixGzipLine = readme
+      .split("\n")
+      .find((line) => line.startsWith("| **3. Tree-shaken gzip** |"));
+    expect(matrixLatencyLine).toBeDefined();
+    expect(matrixGzipLine).toBeDefined();
+    expect(matrixGzipLine).toContain(`\`${brainTreeFmt}\` B`);
+    const brainNsInTable = /\*\*`([0-9.]+)`\*\*/.exec(brainRowLine ?? "")?.[1];
+    expect(brainNsInTable).toBeDefined();
+    expect(matrixLatencyLine).toContain(`**\`${brainNsInTable}\`**`);
+
+    const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+    };
+    expect(pkgJson.peerDependencies?.typescript).toBe(">=5.4.0");
+    expect(pkgJson.peerDependenciesMeta?.typescript?.optional).toBe(true);
+
     for (const rivalId of [
       "xstate-transition",
       "xstate-actor",
