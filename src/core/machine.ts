@@ -230,8 +230,15 @@ export function defineMachine<
     }
   }
 
-  const staticValidEvents = stateList.map((_, s) =>
-    freeze(eventList.filter((__, e) => cells[s * E + e] !== undefined)),
+  const staticValidEvents = stateList.map((sName, s) =>
+    freeze(
+      eventList.filter((evName, e) => {
+        const idx = s * E + e;
+        if (cells[idx] !== undefined) return true;
+        noTransitionSingletons[idx] = failSingle(sName, evName, "NO_TRANSITION");
+        return false;
+      }),
+    ),
   );
 
   freeze(stateLookup);
@@ -255,12 +262,7 @@ export function defineMachine<
     if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
     const branches = cells[cellIdx];
     if (branches === undefined) {
-      let cached = noTransitionSingletons[cellIdx];
-      if (cached === undefined) {
-        cached = failSingle(state, event, "NO_TRANSITION");
-        noTransitionSingletons[cellIdx] = cached;
-      }
-      return cached as TransitionFailure<State, Ev>;
+      return noTransitionSingletons[cellIdx] as TransitionFailure<State, Ev>;
     }
     const input = freeze({ ctx, event, payload: payloadVal });
     for (let i = 0; i < branches.length; i++) {
@@ -268,10 +270,10 @@ export function defineMachine<
       if (!b) continue;
       if (b.guard === null) return b.result as TransitionSuccess<State, Ev, Effect>;
       try {
-        const ok = b.guard(input);
+        const ok: unknown = b.guard(input);
         if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
         if (ok !== false) {
-          Promise.resolve(ok).catch(() => {});
+          if (ok instanceof Promise) ok.catch(() => {});
           throw new TypeError("non-boolean guard");
         }
       } catch (err) {
@@ -297,20 +299,18 @@ export function defineMachine<
     return hasErr ? { result, guardError } : { result };
   };
 
-  const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {
+  const validEvents = (state: State, ...ctxArgs: [ctx?: Ctx]): readonly Event[] => {
     const sIdx = stateLookup[state];
     if (sIdx === undefined) return EMPTY_FROZEN;
-    if (ctx === undefined) return staticValidEvents[sIdx] ?? EMPTY_FROZEN;
-    const matched: Event[] = [];
-    for (let e = 0; e < E; e++) {
-      if (cells[sIdx * E + e] === undefined) continue;
-      const ev = eventList[e];
-      if (ev === undefined) continue;
-      if (eventRequiresPayload[e] || transitionFast(state, ev, ctx, undefined).ok) {
-        matched.push(ev);
-      }
-    }
-    return freeze(matched);
+    if (!ctxArgs.length) return staticValidEvents[sIdx] ?? EMPTY_FROZEN;
+    const ctx = ctxArgs[0] as Ctx;
+    return freeze(
+      eventList.filter(
+        (ev, e) =>
+          cells[sIdx * E + e] !== undefined &&
+          (eventRequiresPayload[e] || transitionFast(state, ev, ctx, undefined).ok),
+      ),
+    );
   };
 
   const internal: MachineInternal<State, Event, Ctx, Effect> = freeze({

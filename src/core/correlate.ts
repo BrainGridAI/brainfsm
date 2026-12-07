@@ -34,7 +34,7 @@ export const MAX_CORRELATION_KEYS = 32;
 const PROTECTED_SET: ReadonlySet<string> = new Set<string>(PROTECTED_KEYS);
 
 export function safeCorrelate<Ctx>(
-  correlate: ((ctx: Ctx) => Record<string, unknown>) | undefined,
+  correlate: ((ctx: Ctx) => object) | undefined,
   ctx: Ctx,
 ): Record<string, CorrelationPrimitive> {
   if (typeof correlate !== "function") return {};
@@ -46,7 +46,7 @@ export function safeCorrelate<Ctx>(
     if (c === null || typeof c !== "object" || Array.isArray(c)) return {};
     const p = Object.getPrototypeOf(c);
     if (p !== Object.prototype && p !== null) {
-      Promise.resolve(c).catch(() => {});
+      if (c instanceof Promise) c.catch(() => {});
       return {};
     }
     raw = c as Record<string, unknown>;

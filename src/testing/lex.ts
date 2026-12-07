@@ -31,6 +31,8 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "for-of",
   "else",
   "do",
+  "extends",
+  "prefix-incdec",
 ]);
 
 const RESERVED_NON_LABEL_WORDS = new Set([
@@ -157,6 +159,7 @@ export interface LexOptions {
   readonly jsx?: boolean | undefined;
   readonly htmlComments?: boolean | undefined;
   readonly ts?: boolean | undefined;
+  readonly cjs?: boolean | undefined;
 }
 
 const EXPRESSION_BRACE_KEYWORDS = new Set([
@@ -259,7 +262,59 @@ function decodeStringEscape(
   }
 }
 
-function skipTemplateInScan(source: string, backtickIdx: number): number {
+const MAX_JSX_LOOKAHEAD_DEPTH = 96;
+
+interface JsxOpenTagMatch {
+  readonly nameEnd: number;
+  readonly tagName: string;
+  readonly elementEnd: number;
+}
+
+function skipRegexLiteralInScan(source: string, slashIdx: number): number {
+  const n = source.length;
+  let i = slashIdx + 1;
+  if (i >= n || source[i] === "/" || source[i] === "*") return -1;
+  let inClass = false;
+  while (i < n) {
+    const c = source[i] ?? "";
+    if (c === "\\") {
+      if (i + 1 >= n || isEcmaLineTerminator(source[i + 1] ?? "")) return -1;
+      i += 2;
+      continue;
+    }
+    if (isEcmaLineTerminator(c)) return -1;
+    if (c === "[") {
+      inClass = true;
+      i++;
+      continue;
+    }
+    if (c === "]" && inClass) {
+      inClass = false;
+      i++;
+      continue;
+    }
+    if (c === "/" && !inClass) {
+      i++;
+      while (i < n) {
+        const flagCp = readCodePoint(source, i);
+        if (!isIdentPart(flagCp)) break;
+        i += flagCp.length;
+      }
+      return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function skipTemplateInScan(
+  source: string,
+  backtickIdx: number,
+  jsxEnabled: boolean,
+  jsxCache: Map<number, JsxOpenTagMatch | null>,
+  depth: number,
+): number {
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return -1;
   const n = source.length;
   let i = backtickIdx + 1;
   while (i < n) {
@@ -270,196 +325,416 @@ function skipTemplateInScan(source: string, backtickIdx: number): number {
     }
     if (c === "`") return i + 1;
     if (c === "$" && source[i + 1] === "{") {
-      i += 2;
-      let bd = 1;
-      while (i < n && bd > 0) {
-        const tc = source[i] ?? "";
-        if (tc === "'" || tc === '"') {
-          const q = tc;
-          i++;
-          while (i < n && source[i] !== q) {
-            if (source[i] === "\\") i++;
-            i++;
-          }
-          i++;
-          continue;
-        }
-        if (tc === "`") {
-          i = skipTemplateInScan(source, i);
-          continue;
-        }
-        if (tc === "/" && source[i + 1] === "/") {
-          i += 2;
-          while (i < n && !isEcmaLineTerminator(source[i] ?? "")) i++;
-          continue;
-        }
-        if (tc === "/" && source[i + 1] === "*") {
-          const endBlock = source.indexOf("*/", i + 2);
-          i = endBlock === -1 ? n : endBlock + 2;
-          continue;
-        }
-        if (tc === "{") bd++;
-        else if (tc === "}") bd--;
-        i++;
-      }
+      const afterExpr = skipBalancedJsBracesInScan(source, i + 2, jsxEnabled, jsxCache, depth + 1);
+      if (afterExpr === -1) return -1;
+      i = afterExpr;
       continue;
     }
     i++;
   }
-  return n;
+  return -1;
 }
 
-function hasMatchingJsxCloseTag(source: string, fromIdx: number, tagName: string): boolean {
-  const closeNeedle = `</${tagName}>`;
+function skipBalancedJsBracesInScan(
+  source: string,
+  startIdx: number,
+  jsxEnabled: boolean,
+  jsxCache: Map<number, JsxOpenTagMatch | null>,
+  depth: number,
+): number {
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return -1;
   const n = source.length;
-  let i = fromIdx;
-  let exprBraceDepth = 0;
-  while (i < n) {
-    const c = source[i] ?? "";
-    if (exprBraceDepth === 0) {
-      if (source.startsWith(closeNeedle, i)) return true;
-      if (c === "{") {
-        exprBraceDepth = 1;
-      }
+  let i = startIdx;
+  let bd = 1;
+  let prevTok = "{";
+  let sawNl = false;
+  const pRegexStack: boolean[] = [];
+  const pForStack: boolean[] = [];
+
+  while (i < n && bd > 0) {
+    const tc = source[i] ?? "";
+    const tn = source[i + 1] ?? "";
+    if (isEcmaWhitespace(tc)) {
+      if (isEcmaLineTerminator(tc)) sawNl = true;
       i++;
       continue;
     }
-    if (c === "'" || c === '"') {
-      const q = c;
-      i++;
-      while (i < n && source[i] !== q) {
-        if (source[i] === "\\") i++;
-        i++;
-      }
-      i++;
-      continue;
-    }
-    if (c === "`") {
-      i = skipTemplateInScan(source, i);
-      continue;
-    }
-    if (c === "/" && source[i + 1] === "/") {
+    if (tc === "/" && tn === "/") {
       i += 2;
       while (i < n && !isEcmaLineTerminator(source[i] ?? "")) i++;
+      sawNl = true;
       continue;
     }
-    if (c === "/" && source[i + 1] === "*") {
+    if (tc === "/" && tn === "*") {
       const endBlock = source.indexOf("*/", i + 2);
-      if (endBlock === -1) return false;
+      if (endBlock === -1) return -1;
+      for (let k = i + 2; k < endBlock; k++) {
+        if (isEcmaLineTerminator(source[k] ?? "")) {
+          sawNl = true;
+          break;
+        }
+      }
       i = endBlock + 2;
       continue;
     }
-    if (c === "{") exprBraceDepth++;
-    else if (c === "}") exprBraceDepth--;
+    if (tc === "'" || tc === '"') {
+      const q = tc;
+      i++;
+      let closed = false;
+      while (i < n) {
+        const sc = source[i] ?? "";
+        if (sc === "\\") {
+          i += 2;
+          continue;
+        }
+        if (sc === "\n" || sc === "\r") return -1;
+        if (sc === q) {
+          closed = true;
+          i++;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return -1;
+      prevTok = '""';
+      sawNl = false;
+      continue;
+    }
+    if (tc === "`") {
+      const afterTmpl = skipTemplateInScan(source, i, jsxEnabled, jsxCache, depth + 1);
+      if (afterTmpl === -1) return -1;
+      i = afterTmpl;
+      prevTok = '""';
+      sawNl = false;
+      continue;
+    }
+    if (tc === "/" && canStartRegex(prevTok)) {
+      const afterRe = skipRegexLiteralInScan(source, i);
+      if (afterRe !== -1) {
+        i = afterRe;
+        prevTok = "0";
+        sawNl = false;
+        continue;
+      }
+    }
+    if (jsxEnabled && tc === "<" && canStartRegex(prevTok)) {
+      const nestedJsx = findJsxOpeningTagEnd(source, i, jsxCache, depth + 1);
+      if (nestedJsx !== null) {
+        i = nestedJsx.elementEnd;
+        prevTok = "0";
+        sawNl = false;
+        continue;
+      }
+    }
+    if (tc === "(") {
+      pForStack.push(prevTok === "for" || prevTok === "for-await");
+      pRegexStack.push(PAREN_REGEX_KEYWORDS.has(prevTok));
+      prevTok = "(";
+      sawNl = false;
+      i++;
+      continue;
+    }
+    if (tc === ")") {
+      pForStack.pop();
+      const reAfter = pRegexStack.pop() ?? false;
+      prevTok = reAfter ? "()regex" : ")";
+      sawNl = false;
+      i++;
+      continue;
+    }
+    if (tc === "{") {
+      bd++;
+      prevTok = "{";
+      sawNl = false;
+      i++;
+      continue;
+    }
+    if (tc === "}") {
+      bd--;
+      if (bd === 0) return i + 1;
+      prevTok = "}";
+      sawNl = false;
+      i++;
+      continue;
+    }
+    const cp = readCodePoint(source, i);
+    if (isIdentStart(cp)) {
+      const wStart = i;
+      i += cp.length;
+      while (i < n) {
+        const ncp = readCodePoint(source, i);
+        if (!isIdentPart(ncp)) break;
+        i += ncp.length;
+      }
+      const word = source.slice(wStart, i);
+      if (prevTok === "." || prevTok === "?.") {
+        prevTok = ".prop";
+      } else if (word === "await" && prevTok === "for") {
+        prevTok = "for-await";
+      } else if (word === "of" && pForStack[pForStack.length - 1] === true) {
+        prevTok = "for-of";
+      } else {
+        prevTok = word;
+      }
+      sawNl = false;
+      continue;
+    }
+    if (tc >= "0" && tc <= "9") {
+      i++;
+      while (i < n && (isIdentPart(source[i] ?? "") || source[i] === ".")) i++;
+      prevTok = "0";
+      sawNl = false;
+      continue;
+    }
+    if (tc === "=" && tn === ">") {
+      prevTok = "=>";
+      sawNl = false;
+      i += 2;
+      continue;
+    }
+    const afterDot = source[i + 2];
+    if (
+      tc === "?" &&
+      tn === "." &&
+      !(afterDot !== undefined && afterDot >= "0" && afterDot <= "9")
+    ) {
+      prevTok = "?.";
+      sawNl = false;
+      i += 2;
+      continue;
+    }
+    if (tc === "!" && tn === "=" && source[i + 2] === "=") {
+      prevTok = "!==";
+      sawNl = false;
+      i += 3;
+      continue;
+    }
+    if (tc === "!" && tn === "=") {
+      prevTok = "!=";
+      sawNl = false;
+      i += 2;
+      continue;
+    }
+    if (tc === "!") {
+      prevTok = canStartRegex(prevTok) || sawNl ? "!" : "nonnull";
+      sawNl = false;
+      i++;
+      continue;
+    }
+    if ((tc === "+" && tn === "+") || (tc === "-" && tn === "-")) {
+      prevTok = canStartRegex(prevTok) || sawNl ? "prefix-incdec" : tc + tn;
+      sawNl = false;
+      i += 2;
+      continue;
+    }
+    if ((tc === "&" && tn === "&") || (tc === "|" && tn === "|") || (tc === "?" && tn === "?")) {
+      prevTok = tc + tn;
+      sawNl = false;
+      i += 2;
+      continue;
+    }
+    if (tc === "." && tn === "." && source[i + 2] === ".") {
+      prevTok = "...";
+      sawNl = false;
+      i += 3;
+      continue;
+    }
+    prevTok = tc;
+    sawNl = false;
     i++;
   }
-  return false;
+  return -1;
+}
+
+function scanJsxCloseTagAfterSlash(
+  source: string,
+  afterSlashIdx: number,
+): { readonly tagName: string; readonly closeGtIdx: number } | null {
+  const n = source.length;
+  let k = skipWsAndCommentsInSource(source, afterSlashIdx);
+  if (k === -1 || k >= n) return null;
+  const nameStart = k;
+  if (source[k] !== ">") {
+    const firstCp = readCodePoint(source, k);
+    if (!isIdentStart(firstCp)) return null;
+    k += firstCp.length;
+    while (k < n) {
+      const cp = readCodePoint(source, k);
+      if (isIdentPart(cp) || cp === "." || cp === "-" || cp === ":") {
+        k += cp.length;
+      } else {
+        break;
+      }
+    }
+  }
+  const tagName = source.slice(nameStart, k);
+  const gtIdx = skipWsAndCommentsInSource(source, k);
+  if (gtIdx === -1 || gtIdx >= n || source[gtIdx] !== ">") return null;
+  return { tagName, closeGtIdx: gtIdx };
+}
+
+function scanJsxChildrenUntilCloseTag(
+  source: string,
+  fromIdx: number,
+  tagName: string,
+  jsxCache: Map<number, JsxOpenTagMatch | null>,
+  depth: number,
+): number {
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return -1;
+  const n = source.length;
+  let i = fromIdx;
+  while (i < n) {
+    const c = source[i] ?? "";
+    if (c === "{") {
+      const afterBrace = skipBalancedJsBracesInScan(source, i + 1, true, jsxCache, depth + 1);
+      if (afterBrace === -1) return -1;
+      i = afterBrace;
+      continue;
+    }
+    if (c === "<") {
+      if (source[i + 1] === "/") {
+        const closeTag = scanJsxCloseTagAfterSlash(source, i + 2);
+        if (!closeTag || closeTag.tagName !== tagName) return -1;
+        return closeTag.closeGtIdx + 1;
+      }
+      const childJsx = findJsxOpeningTagEnd(source, i, jsxCache, depth + 1);
+      if (!childJsx) return -1;
+      i = childJsx.elementEnd;
+      continue;
+    }
+    i++;
+  }
+  return -1;
 }
 
 function findJsxOpeningTagEnd(
   source: string,
   ltIndex: number,
-): { nameEnd: number; tagName: string } | null {
-  const n = source.length;
-  let i = ltIndex + 1;
-  if (i >= n) return null;
+  jsxCache: Map<number, JsxOpenTagMatch | null>,
+  depth = 0,
+): JsxOpenTagMatch | null {
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return null;
+  const cached = jsxCache.get(ltIndex);
+  if (cached !== undefined) return cached;
 
-  if (source[i] === ">") {
-    if (hasMatchingJsxCloseTag(source, i + 1, "")) {
-      return { nameEnd: i, tagName: "" };
-    }
-    return null;
-  }
+  const compute = (): JsxOpenTagMatch | null => {
+    const n = source.length;
+    let i = ltIndex + 1;
+    if (i >= n) return null;
 
-  const firstCp = readCodePoint(source, i);
-  if (!isIdentStart(firstCp)) return null;
-  const nameStart = i;
-  i += firstCp.length;
-  while (i < n) {
-    const cp = readCodePoint(source, i);
-    if (isIdentPart(cp) || cp === "." || cp === "-") {
-      i += cp.length;
-    } else {
-      break;
-    }
-  }
-  const nameEnd = i;
-  const tagName = source.slice(nameStart, nameEnd);
-
-  // Reject TypeScript `.tsx` generic type parameter lists: `<T,>(...)`, `<T = U>(...)`, `<T extends U>(...)`
-  let ws = i;
-  while (ws < n && isEcmaWhitespace(source[ws] ?? "")) ws++;
-  const afterTagChar = source[ws] ?? "";
-  if (afterTagChar === "," || afterTagChar === "=") return null;
-  if (source.startsWith("extends", ws) && !isIdentPart(readCodePoint(source, ws + 7))) {
-    let afterExt = ws + 7;
-    while (afterExt < n && isEcmaWhitespace(source[afterExt] ?? "")) afterExt++;
-    const extNext = source[afterExt] ?? "";
-    if (extNext !== "=" && extNext !== ">" && extNext !== "/") {
+    if (source[i] === ">") {
+      const elementEnd = scanJsxChildrenUntilCloseTag(source, i + 1, "", jsxCache, depth + 1);
+      if (elementEnd !== -1) {
+        return { nameEnd: i, tagName: "", elementEnd };
+      }
       return null;
     }
-  }
 
-  let braceDepth = 0;
-  while (i < n) {
-    const ch = source[i] ?? "";
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      i++;
-      // JSX attribute strings (braceDepth === 0) have no backslash escapes; JS expressions inside {...} do
-      while (i < n && source[i] !== quote) {
-        if (braceDepth > 0 && source[i] === "\\") i++;
-        i++;
+    const firstCp = readCodePoint(source, i);
+    if (!isIdentStart(firstCp)) return null;
+    const nameStart = i;
+    i += firstCp.length;
+    while (i < n) {
+      const cp = readCodePoint(source, i);
+      if (isIdentPart(cp) || cp === "." || cp === "-" || cp === ":") {
+        i += cp.length;
+      } else {
+        break;
       }
-      i++;
-      continue;
     }
-    if (braceDepth > 0) {
-      if (ch === "`") {
-        i = skipTemplateInScan(source, i);
+    let nameEnd = i;
+    const tagName = source.slice(nameStart, nameEnd);
+
+    // Support TypeScript generic JSX elements: `<NodeViewContent<'code'> as="code" />` or `<Select<Item> ...>`
+    if (source[i] === "<") {
+      const closeTypeArg = scanTypeAngleBracketGroup(source, i, false, true);
+      if (closeTypeArg === null) return null;
+      i = closeTypeArg + 1;
+      nameEnd = i;
+    }
+
+    // Reject TypeScript `.tsx` generic type parameter lists: `<T,>(...)`, `<T = U>(...)`, `<T extends U>(...)`
+    const ws = skipWsAndCommentsInSource(source, i);
+    if (ws === -1) return null;
+    const afterTagChar = source[ws] ?? "";
+    if (afterTagChar === "," || afterTagChar === "=") return null;
+    if (source.startsWith("extends", ws) && !isIdentPart(readCodePoint(source, ws + 7))) {
+      const afterExt = skipWsAndCommentsInSource(source, ws + 7);
+      if (afterExt === -1) return null;
+      const extNext = source[afterExt] ?? "";
+      if (extNext !== "=" && extNext !== ">" && extNext !== "/") {
+        return null;
+      }
+    }
+
+    while (i < n) {
+      const ch = source[i] ?? "";
+      const nextCh = source[i + 1] ?? "";
+      if (isEcmaWhitespace(ch)) {
+        i++;
         continue;
       }
-      if (ch === "/" && source[i + 1] === "/") {
+      if (ch === "/" && nextCh === "/") {
         i += 2;
         while (i < n && !isEcmaLineTerminator(source[i] ?? "")) i++;
         continue;
       }
-      if (ch === "/" && source[i + 1] === "*") {
+      if (ch === "/" && nextCh === "*") {
         const endBlock = source.indexOf("*/", i + 2);
         if (endBlock === -1) return null;
         i = endBlock + 2;
         continue;
       }
-    }
-    if (ch === "{") {
-      braceDepth++;
-      i++;
-      continue;
-    }
-    if (ch === "}") {
-      if (braceDepth > 0) braceDepth--;
-      i++;
-      continue;
-    }
-    if (braceDepth === 0) {
-      if (ch === "/" && source[i + 1] === ">") {
-        return { nameEnd, tagName };
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i++;
+        let closed = false;
+        while (i < n) {
+          if (source[i] === quote) {
+            closed = true;
+            i++;
+            break;
+          }
+          i++;
+        }
+        if (!closed) return null;
+        continue;
+      }
+      if (ch === "{") {
+        const afterAttrExpr = skipBalancedJsBracesInScan(source, i + 1, true, jsxCache, depth + 1);
+        if (afterAttrExpr === -1) return null;
+        i = afterAttrExpr;
+        continue;
+      }
+      if (ch === "/" && nextCh === ">") {
+        return { nameEnd, tagName, elementEnd: i + 2 };
       }
       if (ch === ">") {
         if (source[i - 1] === "=") return null;
-        if (hasMatchingJsxCloseTag(source, i + 1, tagName)) {
-          return { nameEnd, tagName };
+        const elementEnd = scanJsxChildrenUntilCloseTag(
+          source,
+          i + 1,
+          tagName,
+          jsxCache,
+          depth + 1,
+        );
+        if (elementEnd !== -1) {
+          return { nameEnd, tagName, elementEnd };
         }
         return null;
       }
       if (ch === "<" || ch === ";") {
         return null;
       }
+      i++;
     }
-    i++;
-  }
 
-  return null;
+    return null;
+  };
+
+  const result = compute();
+  jsxCache.set(ltIndex, result);
+  return result;
 }
 
 const NON_TYPE_ANGLE_KEYWORDS = new Set([
@@ -747,19 +1022,37 @@ function scanTypeAngleBracketGroup(
 
 type ScopeFrame =
   | { kind: "template"; braceDepth: number }
-  | { kind: "jsx-tag"; tagName: string; attrBraceDepth: number }
-  | { kind: "jsx-children"; tagName: string; exprBraceDepth: number };
+  | {
+      kind: "jsx-tag";
+      tagName: string;
+      attrBraceDepth: number;
+      isRootJsx: boolean;
+      openContainerIdx: number;
+      hadTokenInContainer: boolean;
+    }
+  | {
+      kind: "jsx-children";
+      tagName: string;
+      exprBraceDepth: number;
+      isRootJsx: boolean;
+      openContainerIdx: number;
+      hadTokenInContainer: boolean;
+    };
 
 export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexResult {
   const jsxEnabled = options?.jsx ?? true;
   const htmlCommentsEnabled = options?.htmlComments ?? true;
   const tsEnabled = options?.ts ?? true;
+  const cjsEnabled = options?.cjs ?? false;
   const n = source.length;
   const out = source.split("");
   const spans: LexedSpan[] = [];
   const stringLiterals = new Map<number, string>();
   const typeCastCloseIndices = new Set<number>();
   const typeArgCloseIndices = new Set<number>();
+  const jsxTagCache = new Map<number, JsxOpenTagMatch | null>();
+  const boundContextualVars = new Set<string>();
+  let sawAsyncKeyword = false;
 
   const blankRange = (start: number, endExclusive: number): void => {
     for (let k = start; k < endExclusive; k++) {
@@ -814,8 +1107,41 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     const topFrame = scopeStack[scopeStack.length - 1];
     if (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth === 0) {
       const c = source[i] ?? "";
+      const nextCh = source[i + 1] ?? "";
       if (isEcmaWhitespace(c)) {
+        if (c === "\u2028" || c === "\u2029") {
+          out[i] = "\n";
+        } else if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n") {
+          out[i] = " ";
+        }
         i++;
+        continue;
+      }
+      if (c === "/" && nextCh === "/") {
+        const start = i;
+        i += 2;
+        while (i < n && !isEcmaLineTerminator(source[i] ?? "")) {
+          i++;
+        }
+        spans.push({ kind: "line-comment", start, end: i });
+        blankRange(start, i);
+        continue;
+      }
+      if (c === "/" && nextCh === "*") {
+        const start = i;
+        const closeIdx = source.indexOf("*/", i + 2);
+        if (closeIdx === -1) {
+          return {
+            ok: false,
+            code: out.join(""),
+            spans,
+            stringLiterals,
+            error: "unterminated block comment in JSX opening tag",
+          };
+        }
+        spans.push({ kind: "block-comment", start, end: closeIdx + 2 });
+        blankRange(start, closeIdx + 2);
+        i = closeIdx + 2;
         continue;
       }
       if (c === '"' || c === "'") {
@@ -850,31 +1176,55 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       if (c === "{") {
         topFrame.attrBraceDepth = 1;
-        out[i] = "(";
-        parenForHeaderStack.push(false);
-        parenRegexStack.push(false);
-        prevSigToken = "(";
+        topFrame.openContainerIdx = i;
+        topFrame.hadTokenInContainer = false;
+        out[i] = ",";
+        prevSigToken = ",";
+        identAtStmtStart = false;
+        sawNewlineSinceToken = false;
         i++;
         continue;
       }
-      if (c === "/" && source[i + 1] === ">") {
+      if (c === "/" && nextCh === ">") {
         spans.push({ kind: "jsx-text", start: i, end: i + 2 });
         blankRange(i, i + 2);
+        if (topFrame.isRootJsx) {
+          out[i + 1] = ")";
+          parenForHeaderStack.pop();
+          parenRegexStack.pop();
+          prevSigToken = ")";
+          identAtStmtStart = false;
+          sawNewlineSinceToken = false;
+        }
         scopeStack.pop();
-        prevSigToken = ")";
         i += 2;
         continue;
       }
       if (c === ">") {
         spans.push({ kind: "jsx-text", start: i, end: i + 1 });
         blankRange(i, i + 1);
+        if (topFrame.isRootJsx && topFrame.tagName === "") {
+          out[i] = "0";
+        }
         scopeStack[scopeStack.length - 1] = {
           kind: "jsx-children",
           tagName: topFrame.tagName,
           exprBraceDepth: 0,
+          isRootJsx: topFrame.isRootJsx,
+          openContainerIdx: -1,
+          hadTokenInContainer: false,
         };
         i++;
         continue;
+      }
+      if (c === "<" || c === ";") {
+        return {
+          ok: false,
+          code: out.join(""),
+          spans,
+          stringLiterals,
+          error: "unexpected token inside JSX opening tag",
+        };
       }
       const attrStart = i;
       while (
@@ -884,7 +1234,12 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         source[i] !== "'" &&
         source[i] !== "{" &&
         source[i] !== ">" &&
-        !(source[i] === "/" && source[i + 1] === ">")
+        source[i] !== "<" &&
+        source[i] !== ";" &&
+        !(
+          source[i] === "/" &&
+          (source[i + 1] === ">" || source[i + 1] === "/" || source[i + 1] === "*")
+        )
       ) {
         i++;
       }
@@ -912,34 +1267,53 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       if (source[i] === "{") {
         topFrame.exprBraceDepth = 1;
-        out[i] = " ";
-        prevSigToken = "{";
+        topFrame.openContainerIdx = i;
+        topFrame.hadTokenInContainer = false;
+        out[i] = ",";
+        prevSigToken = ",";
+        identAtStmtStart = false;
+        sawNewlineSinceToken = false;
         i++;
         continue;
       }
       if (source[i + 1] === "/") {
-        const closeEnd = source.indexOf(">", i + 2);
-        if (closeEnd === -1) {
+        const closeTag = scanJsxCloseTagAfterSlash(source, i + 2);
+        if (!closeTag || closeTag.tagName !== topFrame.tagName) {
           return {
             ok: false,
             code: out.join(""),
             spans,
             stringLiterals,
-            error: "unterminated JSX closing tag",
+            error: "unterminated or mismatched JSX closing tag",
           };
         }
+        const closeEnd = closeTag.closeGtIdx;
         spans.push({ kind: "jsx-text", start: i, end: closeEnd + 1 });
         blankRange(i, closeEnd + 1);
+        if (topFrame.isRootJsx) {
+          out[closeEnd] = ")";
+          parenForHeaderStack.pop();
+          parenRegexStack.pop();
+          prevSigToken = ")";
+          identAtStmtStart = false;
+          sawNewlineSinceToken = false;
+        }
         scopeStack.pop();
-        prevSigToken = ")";
         i = closeEnd + 1;
         continue;
       }
-      const nestedJsx = findJsxOpeningTagEnd(source, i);
+      const nestedJsx = findJsxOpeningTagEnd(source, i, jsxTagCache);
       if (nestedJsx) {
         spans.push({ kind: "jsx-text", start: i, end: nestedJsx.nameEnd });
         blankRange(i, nestedJsx.nameEnd);
-        scopeStack.push({ kind: "jsx-tag", tagName: nestedJsx.tagName, attrBraceDepth: 0 });
+        scopeStack.push({
+          kind: "jsx-tag",
+          tagName: nestedJsx.tagName,
+          attrBraceDepth: 0,
+          isRootJsx: false,
+          openContainerIdx: -1,
+          hadTokenInContainer: false,
+        });
         i = nestedJsx.nameEnd;
         continue;
       }
@@ -1034,6 +1408,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       blankRange(start, closeIdx + 2);
       i = closeIdx + 2;
       continue;
+    }
+
+    if (
+      (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth > 0 && ch !== "}") ||
+      (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0 && ch !== "}")
+    ) {
+      topFrame.hadTokenInContainer = true;
     }
 
     // String literal '...' or "..."
@@ -1306,18 +1687,24 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       } else if (topFrame?.kind === "jsx-tag" && topFrame.attrBraceDepth > 0) {
         topFrame.attrBraceDepth--;
         if (topFrame.attrBraceDepth === 0) {
-          parenForHeaderStack.pop();
-          parenRegexStack.pop();
-          out[i] = ")";
-          prevSigToken = ")";
+          if (!topFrame.hadTokenInContainer && topFrame.openContainerIdx >= 0) {
+            out[topFrame.openContainerIdx] = " ";
+          }
+          out[i] = " ";
+          inTypeAssertionDepth = null;
+          inColonTypeDepth = null;
           i++;
           continue;
         }
       } else if (topFrame?.kind === "jsx-children" && topFrame.exprBraceDepth > 0) {
         topFrame.exprBraceDepth--;
         if (topFrame.exprBraceDepth === 0) {
-          // JSX child `{` did not push onto braceRegexStack, so do not pop braceRegexStack here
+          if (!topFrame.hadTokenInContainer && topFrame.openContainerIdx >= 0) {
+            out[topFrame.openContainerIdx] = " ";
+          }
           out[i] = " ";
+          inTypeAssertionDepth = null;
+          inColonTypeDepth = null;
           i++;
           continue;
         }
@@ -1396,14 +1783,28 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // JSX opening tag <p ...>...</p> or <p ... /> in expression context (.tsx/.jsx only)
     if (jsxEnabled && ch === "<" && canStartRegex(prevSigToken)) {
-      const jsxOpen = findJsxOpeningTagEnd(source, i);
+      const jsxOpen = findJsxOpeningTagEnd(source, i, jsxTagCache);
       if (jsxOpen) {
         spans.push({ kind: "jsx-text", start: i, end: jsxOpen.nameEnd });
         blankRange(i, jsxOpen.nameEnd);
-        out[i] = "0";
-        scopeStack.push({ kind: "jsx-tag", tagName: jsxOpen.tagName, attrBraceDepth: 0 });
+        out[i] = "(";
+        if (jsxOpen.nameEnd > i + 1) {
+          out[i + 1] = "0";
+        }
+        parenForHeaderStack.push(false);
+        parenRegexStack.push(false);
+        scopeStack.push({
+          kind: "jsx-tag",
+          tagName: jsxOpen.tagName,
+          attrBraceDepth: 0,
+          isRootJsx: true,
+          openContainerIdx: -1,
+          hadTokenInContainer: false,
+        });
         i = jsxOpen.nameEnd;
         prevSigToken = "0";
+        identAtStmtStart = false;
+        sawNewlineSinceToken = false;
         continue;
       }
     }
@@ -1504,11 +1905,27 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         ) {
           inTypeAssertionDepth = currentTotalDepth();
         }
+        if (
+          (word === "await" || word === "yield") &&
+          (prevSigToken === "var" ||
+            prevSigToken === "let" ||
+            prevSigToken === "const" ||
+            prevSigToken === "function" ||
+            prevSigToken === "class" ||
+            prevSigToken === "catch")
+        ) {
+          boundContextualVars.add(word);
+        }
+        const isContextualVarIdent =
+          (word === "await" &&
+            (boundContextualVars.has("await") || (cjsEnabled && !sawAsyncKeyword))) ||
+          (word === "yield" && boundContextualVars.has("yield"));
         const isTypeVoid =
           tsEnabled &&
           word === "void" &&
           (inTypeAssertionDepth !== null || prevSigToken === "as" || prevSigToken === "satisfies");
         if (word === "async") {
+          sawAsyncKeyword = true;
           asyncInExprPos = isObjectLiteralOpener(prevSigToken);
         } else if (word === "function" || word === "class") {
           const isExprDecl =
@@ -1526,7 +1943,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           asyncInExprPos = false;
         }
         identAtStmtStart = atStmtStart && !RESERVED_NON_LABEL_WORDS.has(word);
-        prevSigToken = isTypeVoid ? "type-void" : word;
+        prevSigToken = isTypeVoid ? "type-void" : isContextualVarIdent ? ".ident" : word;
       }
       sawNewlineSinceToken = false;
       continue;
@@ -1589,16 +2006,33 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       continue;
     }
     if (ch === "!") {
-      // Distinguish prefix logical NOT (`!/re/`) from postfix TS non-null assertion (`a! / b`)
-      prevSigToken = canStartRegex(prevSigToken) ? "!" : "nonnull";
+      // Distinguish prefix logical NOT (`!/re/`, or `s\n!/re/` after ASI) from postfix TS non-null assertion (`a! / b`)
+      const isPrefixNot = canStartRegex(prevSigToken) || sawNewlineSinceToken;
+      if (
+        isPrefixNot &&
+        inTypeAssertionDepth !== null &&
+        currentTotalDepth() === inTypeAssertionDepth
+      ) {
+        inTypeAssertionDepth = null;
+      }
+      prevSigToken = isPrefixNot ? "!" : "nonnull";
       identAtStmtStart = false;
       sawNewlineSinceToken = false;
       i++;
       continue;
     }
+    if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
+      if (inTypeAssertionDepth !== null && currentTotalDepth() === inTypeAssertionDepth) {
+        inTypeAssertionDepth = null;
+      }
+      const isPrefixIncDec = canStartRegex(prevSigToken) || sawNewlineSinceToken;
+      prevSigToken = isPrefixIncDec ? "prefix-incdec" : ch + next;
+      identAtStmtStart = false;
+      sawNewlineSinceToken = false;
+      i += 2;
+      continue;
+    }
     if (
-      (ch === "+" && next === "+") ||
-      (ch === "-" && next === "-") ||
       (ch === "&" && next === "&") ||
       (ch === "|" && next === "|") ||
       (ch === "?" && next === "?")

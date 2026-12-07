@@ -269,6 +269,9 @@ function validateProjectionObjectTokens(
     }
 
     const keyName = first.text;
+    if (keyName === "__proto__") {
+      return 'prototype-mutating key "__proto__" is refused in correlation projection';
+    }
     if (PROTECTED_SET.has(keyName)) {
       return `protected key "${keyName}" is reserved for engine and request telemetry`;
     }

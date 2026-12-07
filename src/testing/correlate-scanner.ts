@@ -11,6 +11,7 @@ import {
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
+  decodeCodePointEscapes,
   escapeRegExp,
   FORBIDDEN_DYNAMIC_EXEC_IDS,
   FORBIDDEN_PROCESS_PROPS,
@@ -37,7 +38,7 @@ export interface CorrelatedMachinesOptions {
   readonly rootDir: string;
   /** Optional relative path substrings or extensions to include (defaults to `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`). */
   readonly include?: readonly string[] | undefined;
-  /** Optional directory or path substrings to exclude (defaults to `node_modules`, `dist`, `.git`, `tests`, `__tests__`, `*.test.*`, `*.spec.*`). */
+  /** Optional directory or path segments to exclude (defaults to `node_modules`, `.git`, `__tests__`, `*.d.ts`, `*.test.*`, `*.spec.*`). */
   readonly exclude?: readonly string[] | undefined;
 }
 
@@ -225,6 +226,7 @@ function inspectComputedBracketBase(
     readonly namespaceNames: ReadonlySet<string>;
     readonly starNamespaceNames: ReadonlySet<string>;
     readonly defaultImportNames: ReadonlySet<string>;
+    readonly globalContainerAliases: ReadonlySet<string>;
   },
   closeBracketIdx: number,
 ): string | null {
@@ -267,6 +269,7 @@ function inspectComputedBracketBase(
           taintedSets.directNames.has(mt.text) ||
           taintedSets.namespaceNames.has(mt.text) ||
           taintedSets.starNamespaceNames.has(mt.text) ||
+          taintedSets.globalContainerAliases.has(mt.text) ||
           GLOBAL_CONTAINER_ROOTS.has(mt.text)
         ) {
           return `computed bracket access on "${mt.text}" refused`;
@@ -312,7 +315,11 @@ function inspectComputedBracketBase(
     if (taintedSets.defaultImportNames.has(baseName) && tokens[closeBracketIdx + 1]?.text === "(") {
       return `computed bracket call on imported binding "${baseName}" refused`;
     }
-    if (GLOBAL_CONTAINER_ROOTS.has(baseName) || baseName === "process") {
+    if (
+      taintedSets.globalContainerAliases.has(baseName) ||
+      GLOBAL_CONTAINER_ROOTS.has(baseName) ||
+      baseName === "process"
+    ) {
       return `computed bracket access on "${baseName}" refused`;
     }
   }
@@ -333,6 +340,7 @@ export function scanCorrelatedMachinesInSourceInternal(
     jsx: file.endsWith(".tsx") || file.endsWith(".jsx"),
     htmlComments: /\.(?:cjs|cts|js|jsx)$/i.test(file),
     ts: !isJsOnlyFile,
+    cjs: /\.(?:cjs|cts)$/i.test(file),
   });
 
   if (!lexed.ok) {
@@ -390,7 +398,8 @@ export function scanCorrelatedMachinesInSourceInternal(
     if (!hasMachineImport) break;
     if (span.kind === "regex" || span.kind === "jsx-text") {
       const rawSlice = source.slice(span.start, span.end);
-      if (suspiciousSpanPattern.test(rawSlice)) {
+      const decodedSlice = decodeCodePointEscapes(rawSlice);
+      if (suspiciousSpanPattern.test(rawSlice) || suspiciousSpanPattern.test(decodedSlice)) {
         offences.push({
           file,
           machineName: "<lexer-parity>",
@@ -400,7 +409,11 @@ export function scanCorrelatedMachinesInSourceInternal(
       }
     } else if (span.kind === "string" || span.kind === "template") {
       const rawSlice = source.slice(span.start, span.end);
-      if (stringMachineConfigPattern.test(rawSlice)) {
+      const decodedSlice = decodeCodePointEscapes(rawSlice);
+      if (
+        stringMachineConfigPattern.test(rawSlice) ||
+        stringMachineConfigPattern.test(decodedSlice)
+      ) {
         offences.push({
           file,
           machineName: "<lexer-parity>",
@@ -450,14 +463,86 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
-      // `arguments`: refused inside `correlate` projections; outside, indexed `arguments[...]` is caught by bracket check
-      if (tok.text === "arguments" && isInsideCorrelateBody(i) && !typeIndices.has(i)) {
+      // `arguments`: refused inside `correlate` projections when accessed as a free variable (not `.arguments` or `{ arguments: ... }`)
+      if (
+        tok.text === "arguments" &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        tokens[i + 1]?.text !== ":" &&
+        isInsideCorrelateBody(i) &&
+        !typeIndices.has(i)
+      ) {
         offences.push({
           file,
           machineName: "<dynamic-evasion>",
           reason: '"arguments" access refused inside correlation projection',
         });
         continue;
+      }
+
+      // `Reflect.apply(...)`, `Reflect.construct(...)`, and `Reflect.get(globalOrNamespace, ...)` (including aliased `const R = Reflect`)
+      if (
+        (tok.text === "apply" || tok.text === "construct" || tok.text === "get") &&
+        !typeIndices.has(i) &&
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+        tokens[i + 1]?.text === "("
+      ) {
+        const objBase = tokens[i - 2];
+        const isReflectOrGlobalBase =
+          objBase?.kind === "id" &&
+          (objBase.text === "Reflect" || aliases.globalContainerAliases.has(objBase.text));
+        if (isReflectOrGlobalBase) {
+          if (tok.text === "apply" || tok.text === "construct") {
+            if (objBase.text === "Reflect" || aliases.globalContainerAliases.has(objBase.text)) {
+              // Allow `fn.apply(this, args)` on ordinary identifiers, only refuse `Reflect` / global container aliases
+              offences.push({
+                file,
+                machineName: "<dynamic-evasion>",
+                reason: `dynamic reflection call "${objBase.text}.${tok.text}(...)" refused in correlation-audited source`,
+              });
+              continue;
+            }
+          } else if (tok.text === "get") {
+            // Only treat `.get(...)` as `Reflect.get(target, prop)` (2+ args, unlike `Map.get(key)`) when base is `Reflect` or a non-Map global alias with comma
+            const closeGet = findMatchingIndex(tokens, i + 1, "(", ")");
+            if (closeGet !== -1) {
+              let topCommaCount = 0;
+              let pd = 0;
+              let bd = 0;
+              let kd = 0;
+              let suspiciousGet = objBase.text === "Reflect";
+              for (let k = i + 2; k < closeGet; k++) {
+                const kt = tokens[k];
+                if (!kt) continue;
+                if (kt.text === "(") pd++;
+                else if (kt.text === ")") pd = Math.max(0, pd - 1);
+                else if (kt.text === "{") bd++;
+                else if (kt.text === "}") bd = Math.max(0, bd - 1);
+                else if (kt.text === "[") kd++;
+                else if (kt.text === "]") kd = Math.max(0, kd - 1);
+                else if (kt.text === "," && pd === 0 && bd === 0 && kd === 0) topCommaCount++;
+                if (
+                  kt.kind === "id" &&
+                  (aliases.globalContainerAliases.has(kt.text) ||
+                    GLOBAL_CONTAINER_ROOTS.has(kt.text) ||
+                    aliases.namespaceNames.has(kt.text) ||
+                    aliases.starNamespaceNames.has(kt.text) ||
+                    aliases.directNames.has(kt.text))
+                ) {
+                  suspiciousGet = true;
+                }
+              }
+              if (suspiciousGet && topCommaCount >= 1) {
+                offences.push({
+                  file,
+                  machineName: "<dynamic-evasion>",
+                  reason: `dynamic reflection call "${objBase.text}.get(...)" refused in correlation-audited source`,
+                });
+                continue;
+              }
+            }
+          }
+        }
       }
 
       // `module.constructor` / `*.constructor(...)`
@@ -801,14 +886,7 @@ const DEFAULT_INCLUDE_EXTENSIONS: readonly string[] = [
   ".mjs",
   ".cjs",
 ];
-const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set([
-  "node_modules",
-  "dist",
-  ".git",
-  "tests",
-  "__tests__",
-  "coverage",
-]);
+const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "__tests__"]);
 
 const MAX_PACKAGE_WRAPPER_PROBE_FILES = 64;
 
@@ -902,11 +980,25 @@ export async function scanCorrelatedMachines(
 
   const isRelPathExcluded = (relNormalized: string): boolean => {
     for (const ex of extraExclude) {
+      if (ex.length === 0) continue;
+      if (ex.startsWith(".")) {
+        if (
+          relNormalized === ex ||
+          relNormalized.startsWith(`${ex}/`) ||
+          relNormalized.includes(`/${ex}/`) ||
+          relNormalized.endsWith(ex)
+        ) {
+          return true;
+        }
+        continue;
+      }
+      const norm = ex.replace(/^\/+|\/+$/g, "");
+      if (norm.length === 0) continue;
       if (
-        relNormalized === ex ||
-        relNormalized.startsWith(`${ex}/`) ||
-        relNormalized.includes(`/${ex}/`) ||
-        relNormalized.includes(ex)
+        relNormalized === norm ||
+        relNormalized.startsWith(`${norm}/`) ||
+        relNormalized.endsWith(`/${norm}`) ||
+        relNormalized.includes(`/${norm}/`)
       ) {
         return true;
       }

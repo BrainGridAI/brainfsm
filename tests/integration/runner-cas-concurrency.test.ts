@@ -931,6 +931,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       let midTransactionAttemptStatus: string | undefined;
       let midTransactionEffectsCount = -1;
       let midTransactionCommitLogsCount = -1;
+      let stagedCountBeforeRollback = 0;
       async function runCoordinatedTransaction(): Promise<void> {
         const staged: Array<() => Promise<void>> = [];
         const deferEffects = (fn: () => Promise<void>) => {
@@ -942,6 +943,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           await attemptRunner.dispatchOrThrow({ tenantId: "kernos", id: "att-1" }, "MARK_READY", {
             deferEffects,
           });
+          stagedCountBeforeRollback = staged.length;
           midTransactionAttemptStatus = (
             db
               .prepare(
@@ -949,6 +951,10 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
               )
               .get() as { status: string }
           ).status;
+          midTransactionEffectsCount = executedEffects.length;
+          midTransactionCommitLogsCount = logger.infos.filter((entry) =>
+            entry.message.includes("Transition committed"),
+          ).length;
           await wsRunner.dispatchOrThrow({ tenantId: "kernos", id: "ws-1" }, "DEPLOY_READY", {
             deferEffects,
           });
@@ -973,6 +979,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         executedEffects,
         runCoordinatedTransaction,
         getMidTransactionAttemptStatus: () => midTransactionAttemptStatus,
+        getStagedCountBeforeRollback: () => stagedCountBeforeRollback,
         getMidTransactionCounts: () => ({
           effects: midTransactionEffectsCount,
           commitLogs: midTransactionCommitLogsCount,
@@ -1016,10 +1023,14 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         executedEffects,
         runCoordinatedTransaction,
         getMidTransactionAttemptStatus,
+        getStagedCountBeforeRollback,
+        getMidTransactionCounts,
       } = setupMultiMachineDb(false);
 
       await expect(runCoordinatedTransaction()).rejects.toThrowError(GuardBlockedError);
+      expect(getStagedCountBeforeRollback()).toBe(1);
       expect(getMidTransactionAttemptStatus()).toBe("READY");
+      expect(getMidTransactionCounts()).toEqual({ effects: 0, commitLogs: 0 });
 
       const attemptRow = db
         .prepare("SELECT status FROM publish_attempts WHERE tenant_id = 'kernos' AND id = 'att-1'")
@@ -1522,7 +1533,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(readStatus("kernos", "ord-1")).toBe("PAYMENT_PENDING");
     });
 
-    it("disarms captured deferEffects thunk on registration error, isolates hostile Error.message getters, and preserves GuardBlockedError.cause", async () => {
+    function createHostileRunnerHarness() {
       const guardRootErr = new Error("guard-boom");
       const hostileMachine = defineMachine({
         name: "hostileRunner",
@@ -1598,6 +1609,21 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         },
       });
 
+      return {
+        guardRootErr,
+        logger,
+        fired,
+        runner,
+        getBadAdapterErr: () => badAdapterErr,
+        setThrowHostileAdapter: (v: boolean) => {
+          shouldThrowHostileAdapter = v;
+        },
+      };
+    }
+
+    it("FSM-1 AC8.3: enforces synchronous deferEffects registration and disarms captured thunks on sync throw, async return, or hostile thenable", async () => {
+      const { logger, fired, runner } = createHostileRunnerHarness();
+
       // 1. deferEffects registration pushes fn then throws -> flushing queue afterwards runs 0 effects & 0 commit logs
       const leakedQueue: Array<() => Promise<void>> = [];
       await expect(
@@ -1615,15 +1641,19 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         logger.infos.filter((entry) => entry.message.includes("Transition committed")),
       ).toHaveLength(0);
 
-      // 1b. async deferEffects that rejects does not trigger unhandledRejection, disarms thunk, and logs warn (0 errors)
+      // 2. async deferEffects passed via cast rejects synchronously with InvalidRunnerConfigError, suppresses unhandledRejection, and disarms thunk even across multiple microtasks
       const asyncLeakedQueue: Array<() => Promise<void>> = [];
-      const asyncRegRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
-        deferEffects: (async (fn: () => Promise<void>) => {
-          asyncLeakedQueue.push(fn);
-          throw new Error("async-reg-rejected");
-        }) as unknown as (fn: () => Promise<void>) => void,
-      });
-      expect(asyncRegRes.ok).toBe(true);
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: (async (fn: () => Promise<void>) => {
+            asyncLeakedQueue.push(fn);
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            throw new Error("async-reg-rejected-after-3-ticks");
+          }) as unknown as (fn: () => Promise<void>) => void,
+        }),
+      ).rejects.toThrow(/deferEffects must register synchronously/);
       await new Promise((resolve) => setImmediate(resolve));
       await asyncLeakedQueue[0]?.();
       expect(fired).toEqual([]);
@@ -1634,7 +1664,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         ),
       ).toBe(true);
 
-      // 1c. Hostile thenable getter logs warn once (no duplicate warn) and async sync-thunk-then-reject disarms effects
+      // 3. Hostile thenable getter logs warn once and disarms effects
       const warnCountBeforeHostileThen = logger.warns.length;
       // biome-ignore lint/suspicious/noThenProperty: intentional hostile thenable test fixture
       const hostileThenable = Object.defineProperty({}, "then", {
@@ -1650,58 +1680,20 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(logger.warns.length - warnCountBeforeHostileThen).toBe(1);
       expect(fired).toEqual([]);
 
-      await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
-        deferEffects: (async (fn: () => Promise<void>) => {
-          void fn();
-          throw new Error("async-sync-call-then-reject");
-        }) as unknown as (fn: () => Promise<void>) => void,
-      });
+      // 4. Async deferEffects that invokes fn() synchronously before returning a Promise is also rejected and disarmed
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: (async (fn: () => Promise<void>) => {
+            void fn();
+            await Promise.resolve();
+            throw new Error("async-sync-call-then-reject");
+          }) as unknown as (fn: () => Promise<void>) => void,
+        }),
+      ).rejects.toThrow(/deferEffects must register synchronously/);
       await new Promise((resolve) => setImmediate(resolve));
       expect(fired).toEqual([]);
-      expect(logger.errors).toHaveLength(0);
 
-      // 2. Hostile Error.message getter in E1 does not abort E2 and resolves cleanly with effectErrors
-      const effRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
-      expect(effRes.ok).toBe(true);
-      if (effRes.ok) {
-        expect(effRes.effectErrors).toHaveLength(1);
-      }
-      expect(fired).toEqual(["E1", "E2"]);
-
-      // 3. Hostile Error.message getter on adapter error rethrows the exact original adapter error instance
-      shouldThrowHostileAdapter = true;
-      let rethrownAdapterErr: unknown;
-      try {
-        await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
-      } catch (err) {
-        rethrownAdapterErr = err;
-      }
-      expect(rethrownAdapterErr).toBe(badAdapterErr);
-      shouldThrowHostileAdapter = false;
-
-      // 4. Async/Promise-returning isOwned passed via cast fails closed as OWNERSHIP_LOST (never truthy-passes)
-      const asyncOwnedRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
-        isOwned: (async () => true) as unknown as () => boolean,
-      });
-      expect(asyncOwnedRes).toEqual({
-        ok: false,
-        reason: "OWNERSHIP_LOST",
-        event: "GO",
-        attempts: 1,
-      });
-
-      // 5. dispatchOrThrow GuardBlockedError preserves thrown guard error on .cause
-      try {
-        await runner.dispatchOrThrow({ tenantId: "kernos", id: "1" }, "GUARD_THROW");
-        expect.unreachable("Expected GuardBlockedError");
-      } catch (err) {
-        expect(err).toBeInstanceOf(GuardBlockedError);
-        expect((err as GuardBlockedError).cause).toBe(guardRootErr);
-      }
-
-      // 6. Synchronous-then-throw deferEffects fires 0 effects and 0 commit logs
-      fired.length = 0;
-      logger.infos.length = 0;
+      // 5. Synchronous fn()-then-throw deferEffects fires 0 effects and 0 commit logs
       await expect(
         runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
           deferEffects: (fn) => {
@@ -1716,9 +1708,67 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(
         logger.infos.filter((entry) => entry.message.includes("Transition committed")),
       ).toHaveLength(0);
+    });
 
-      // 7. Missing { payload } option on payload-requiring event throws InvalidRunnerConfigError at runtime,
-      // and control characters in untrusted DB state strings are stripped from log messages
+    it("FSM-1 AC13.2: isolates hostile Error.message getters in effects and adapters, fails closed on async isOwned, and preserves GuardBlockedError.cause", async () => {
+      const { guardRootErr, fired, runner, getBadAdapterErr, setThrowHostileAdapter } =
+        createHostileRunnerHarness();
+
+      // 1. Hostile Error.message getter in E1 does not abort E2 and resolves cleanly with effectErrors
+      const effRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
+      expect(effRes.ok).toBe(true);
+      if (effRes.ok) {
+        expect(effRes.effectErrors).toHaveLength(1);
+      }
+      expect(fired).toEqual(["E1", "E2"]);
+
+      // 2. Hostile Error.message getter on adapter error rethrows the exact original adapter error instance
+      setThrowHostileAdapter(true);
+      let rethrownAdapterErr: unknown;
+      try {
+        await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
+      } catch (err) {
+        rethrownAdapterErr = err;
+      }
+      expect(rethrownAdapterErr).toBe(getBadAdapterErr());
+      setThrowHostileAdapter(false);
+
+      // 3. Async/Promise-returning isOwned and non-Promise lazy thenables fail closed as OWNERSHIP_LOST without touching .then getters
+      const asyncOwnedRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+        isOwned: (async () => true) as unknown as () => boolean,
+      });
+      expect(asyncOwnedRes).toEqual({
+        ok: false,
+        reason: "OWNERSHIP_LOST",
+        event: "GO",
+        attempts: 1,
+      });
+
+      let lazyThenTouched = false;
+      // biome-ignore lint/suspicious/noThenProperty: intentional lazy thenable test fixture
+      const lazyThenable = Object.defineProperty({}, "then", {
+        get() {
+          lazyThenTouched = true;
+          throw new Error("should-not-read-then");
+        },
+      });
+      const lazyOwnedRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+        isOwned: (() => lazyThenable) as unknown as () => boolean,
+      });
+      expect(lazyOwnedRes.ok).toBe(false);
+      expect(lazyThenTouched).toBe(false);
+
+      // 4. dispatchOrThrow GuardBlockedError preserves thrown guard error on .cause
+      try {
+        await runner.dispatchOrThrow({ tenantId: "kernos", id: "1" }, "GUARD_THROW");
+        expect.unreachable("Expected GuardBlockedError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(GuardBlockedError);
+        expect((err as GuardBlockedError).cause).toBe(guardRootErr);
+      }
+    });
+
+    it("FSM-1 AC13.3: rejects missing payload options, malformed adapter snapshots/CAS shapes, and null maxAttempts while sanitizing log control characters", async () => {
       const payloadMachine = defineMachine({
         name: "payloadCheck",
         context: context<{ readonly id: string }>(),
@@ -1762,14 +1812,14 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
 
       // Union of payload-free and payload-requiring event is rejected at compile time on runner.dispatch
       const mixedRunnerEv = "WITH_PAYLOAD" as "PLAIN" | "WITH_PAYLOAD";
-      if (Math.random() < -1) {
+      const neverRun = false as boolean;
+      if (neverRun) {
         // @ts-expect-error Mixed payload/non-payload event union must not allow omitting { payload }
         await payloadRunner.dispatch("p-1", mixedRunnerEv);
         // @ts-expect-error Mixed payload/non-payload event union must not allow omitting { payload }
         await payloadRunner.dispatchOrThrow("p-1", mixedRunnerEv);
       }
 
-      // maxAttempts: null via cast throws InvalidRunnerConfigError
       expect(() =>
         createRunner(payloadMachine, {
           maxAttempts: null as unknown as number,
@@ -1780,12 +1830,35 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }),
       ).toThrow(/maxAttempts must be an integer/);
 
-      // Malformed compareAndSet return shapes (`null`, `{ applied: "yes" }`, `{ applied: 1 }`) throw TypeError and log Adapter failed
+      // Snapshot missing `ctx` property on load() fails as TypeError ("Adapter failed")
+      const missingCtxLogs = createSpyLogger();
+      const missingCtxRunner = createRunner(payloadMachine, {
+        logger: missingCtxLogs,
+        adapter: {
+          async load() {
+            return { state: "A" } as unknown as {
+              state: "A";
+              ctx: { id: string };
+              row: { id: string };
+            };
+          },
+          async compareAndSet() {
+            return { applied: true, row: { id: "p-1" } };
+          },
+        },
+      });
+      await expect(
+        missingCtxRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
+      ).rejects.toThrow(TypeError);
+      expect(missingCtxLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
+
+      // Malformed compareAndSet return shapes (including current snapshot missing `ctx`) throw TypeError and log Adapter failed
       for (const malformedCas of [
         null,
         { applied: "yes" },
         { applied: 1 },
         { applied: false, current: 42 },
+        { applied: false, current: { state: "A" } },
       ]) {
         const casLogs = createSpyLogger();
         const badCasRunner = createRunner(payloadMachine, {
@@ -1807,16 +1880,16 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         ).rejects.toThrow(TypeError);
         expect(casLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
       }
+    });
 
-      // Inline `deferEffects: (run) => run()` does NOT log false "deferEffects registration failed" warning when effect throws,
-      // mutating `ctx` inside an effect cannot spoof committed correlation fields, and control chars in meta strings are sanitized
+    it("FSM-1 AC13.4: freezes committed correlation before effects, preserves meta prototype under __proto__ keys, and supports class-instance effect handlers", async () => {
       const mutMachine = defineMachine({
         name: "mutCorr",
         context: context<{ id: string }>(),
         events: { GO: null },
         initial: "A",
         transitions: { A: { GO: [{ to: "B", effects: ["MUTATE_AND_FAIL"] }] }, B: {} },
-        correlate: (c) => ({ rowId: c.id }),
+        correlate: (c) => ({ rowId: c.id, ["__proto__"]: "proto-tag" }),
       });
       const mutLogs = createSpyLogger();
       const mutRow = { id: "clean-id\nFORGED_META_LINE" };
@@ -1851,10 +1924,55 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(
         mutLogs.warns.some((w) => w.message.includes("deferEffects registration failed")),
       ).toBe(false);
-      expect(mutLogs.infos[0]?.meta?.rowId).toBe("clean-id FORGED_META_LINE");
+      const committedMeta = mutLogs.infos[0]?.meta;
+      expect(committedMeta?.rowId).toBe("clean-id FORGED_META_LINE");
+      expect(Object.getPrototypeOf(committedMeta)).toBe(Object.prototype);
+      expect(typeof committedMeta?.hasOwnProperty).toBe("function");
+      expect(Object.getOwnPropertyDescriptor(committedMeta, "__proto__")?.value).toBe("proto-tag");
       expect(mutLogs.errors[0]?.meta?.rowId).toBe("clean-id FORGED_META_LINE");
       expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\n");
       expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\r");
+
+      // Class-instance effect handlers bind `this` while still rejecting inherited `constructor` and `Object.prototype` methods
+      class OrderEffects {
+        readonly sent: string[] = [];
+        constructor(private readonly prefix: string) {}
+        async SEND({ ctx }: { readonly ctx: { readonly id: string } }) {
+          this.sent.push(`${this.prefix}:${ctx.id}`);
+          return { messageId: "msg-1" };
+        }
+      }
+      const classMachine = defineMachine({
+        name: "classEff",
+        context: context<{ readonly id: string }>(),
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", effects: ["SEND"] }] }, B: {} },
+      });
+      const handlers = new OrderEffects("mail");
+      const classRunner = createRunner(classMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: { id: "42" }, row: { id: "42" } }),
+          compareAndSet: async () => ({ applied: true as const, row: { id: "42" } }),
+        },
+        effects: handlers,
+      });
+      const classRes = await classRunner.dispatch("42", "GO");
+      expect(classRes.ok).toBe(true);
+      expect(handlers.sent).toEqual(["mail:42"]);
+
+      const ctorMachine = defineMachine({
+        name: "ctorEff",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", effects: ["constructor"] }] }, B: {} },
+      });
+      expect(() =>
+        createRunner(ctorMachine, {
+          adapter: { load: async () => null, compareAndSet: async () => ({ applied: false }) },
+          effects: handlers as never,
+        }),
+      ).toThrow(/missing effect handler for "constructor"/);
     });
   });
 });

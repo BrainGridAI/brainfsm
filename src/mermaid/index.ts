@@ -104,12 +104,32 @@ export function inspectGraph<M extends AnyMachine>(
     );
   }
 
+  const declaredStates = new Set<string>(machine.states);
+  const declaredEvents = new Set<string>(machine.events);
+  if (
+    !declaredStates.has(machine.initial) ||
+    !machine.terminal.every((t) => typeof t === "string" && declaredStates.has(t))
+  ) {
+    throw new InvalidMachineDefinitionError(
+      machine.name,
+      "inspectGraph requires a machine created by defineMachine",
+    );
+  }
+
   const edges: GraphEdge<State, Event, Effect>[] = internal.edges.map((edge) => {
     if (
       !edge ||
       typeof edge.from !== "string" ||
       typeof edge.to !== "string" ||
-      !Array.isArray(edge.effects)
+      typeof edge.event !== "string" ||
+      !declaredStates.has(edge.from) ||
+      !declaredStates.has(edge.to) ||
+      !declaredEvents.has(edge.event) ||
+      typeof edge.branchIndex !== "number" ||
+      !Number.isInteger(edge.branchIndex) ||
+      edge.branchIndex < 0 ||
+      !Array.isArray(edge.effects) ||
+      !edge.effects.every((ef: unknown) => typeof ef === "string")
     ) {
       throw new InvalidMachineDefinitionError(
         machine.name,

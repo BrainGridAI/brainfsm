@@ -24,6 +24,8 @@ import {
 } from "../core/types.js";
 
 export {
+  BrainFsmError,
+  type BrainFsmErrorCode,
   type EffectFailureRecord,
   EffectsFailedError,
   EntityNotFoundError,
@@ -120,7 +122,7 @@ export type EffectHandler<
   readonly payload: EventPayload<EventsMap, Event>;
   readonly row: Row;
   readonly attempts: number;
-}) => Promise<void> | void;
+}) => PromiseLike<unknown> | unknown;
 
 export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
   readonly adapter: BrainFsmAdapter<
@@ -246,13 +248,33 @@ function swallowThenableRejection(value: unknown): void {
   }
 }
 
-function isValidSnapshotShape(value: unknown): value is { readonly state: string } {
+function isValidSnapshotShape(
+  value: unknown,
+): value is { readonly state: string; readonly ctx: unknown } {
   return (
     value !== null &&
     typeof value === "object" &&
     !Array.isArray(value) &&
-    typeof (value as { readonly state?: unknown }).state === "string"
+    typeof (value as { readonly state?: unknown }).state === "string" &&
+    "ctx" in value
   );
+}
+
+function lookupEffectHandler(
+  rawEffects: unknown,
+  effectName: string,
+): ((...args: never[]) => unknown) | undefined {
+  if (rawEffects === null || typeof rawEffects !== "object") return undefined;
+  let proto: object | null = rawEffects;
+  while (proto !== null && proto !== Object.prototype && proto !== Function.prototype) {
+    if (Object.hasOwn(proto, effectName)) {
+      if (effectName === "constructor" && proto !== rawEffects) return undefined;
+      const fn = (rawEffects as Record<string, unknown>)[effectName];
+      return typeof fn === "function" ? fn.bind(rawEffects) : undefined;
+    }
+    proto = Object.getPrototypeOf(proto);
+  }
+  return undefined;
 }
 
 export function createRunner<M extends AnyMachine, Key, Token = undefined, Row = unknown>(
@@ -302,21 +324,43 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     );
   }
 
-  const rawEffects = (config as { readonly effects?: Record<string, unknown> }).effects;
+  const rawEffects = (config as { readonly effects?: unknown }).effects;
   const handlerTable: Record<
     string,
     EffectHandler<State, Event, Ctx, Key, Row, EventsMap> | undefined
   > = Object.create(null);
 
+  const declaredStates = new Set<string>(machine.states);
+  const declaredEvents = new Set<string>(machine.events);
+  if (
+    typeof machine.initial !== "string" ||
+    !declaredStates.has(machine.initial) ||
+    !machine.terminal.every((t) => typeof t === "string" && declaredStates.has(t))
+  ) {
+    throw new InvalidRunnerConfigError("machine must be created with defineMachine");
+  }
+
   for (const edge of internal.edges) {
-    if (!edge || !Array.isArray(edge.effects)) {
+    if (
+      !edge ||
+      typeof edge.from !== "string" ||
+      typeof edge.to !== "string" ||
+      typeof edge.event !== "string" ||
+      !declaredStates.has(edge.from) ||
+      !declaredStates.has(edge.to) ||
+      !declaredEvents.has(edge.event) ||
+      typeof edge.branchIndex !== "number" ||
+      !Number.isInteger(edge.branchIndex) ||
+      edge.branchIndex < 0 ||
+      !Array.isArray(edge.effects)
+    ) {
       throw new InvalidRunnerConfigError("machine must be created with defineMachine");
     }
     for (const ef of edge.effects) {
-      const candidate =
-        rawEffects !== null && typeof rawEffects === "object" && Object.hasOwn(rawEffects, ef)
-          ? rawEffects[ef]
-          : undefined;
+      if (typeof ef !== "string") {
+        throw new InvalidRunnerConfigError("machine must be created with defineMachine");
+      }
+      const candidate = lookupEffectHandler(rawEffects, ef);
       if (typeof candidate !== "function") {
         throw new InvalidRunnerConfigError(`[${machine.name}] missing effect handler for "${ef}"`);
       }
@@ -336,7 +380,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     const cleanMessage = sanitizeControlChars(message);
     const cleanMeta: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(meta)) {
-      cleanMeta[k] = typeof v === "string" ? sanitizeControlChars(v) : v;
+      Object.defineProperty(cleanMeta, sanitizeControlChars(k), {
+        value: typeof v === "string" ? sanitizeControlChars(v) : v,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     try {
       const maybePromise = logger[level](cleanMessage, cleanMeta) as unknown;
@@ -352,7 +401,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   ): boolean => {
     if (!ownedFn) return true;
     const ownedRes = ownedFn(snap) as unknown;
-    swallowThenableRejection(ownedRes);
+    if (ownedRes instanceof Promise) ownedRes.catch(() => {});
     return ownedRes === true;
   };
 
@@ -546,6 +595,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
       let alreadyRan = false;
       let abortedRegistration = false;
+      let registrationDone = false;
       let effectsStarted = false;
       let lastDeferredPromise: Promise<void> | null = null;
 
@@ -570,8 +620,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       try {
         const regResult: unknown = deferEffects(() => {
           const deferredPromise = (async () => {
-            await Promise.resolve();
-            await Promise.resolve();
+            if (!registrationDone) {
+              await Promise.resolve();
+            }
             if (abortedRegistration || alreadyRan) return;
             alreadyRan = true;
             effectsStarted = true;
@@ -605,12 +656,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             try {
               (
                 thenFn as (onFulfilled: undefined, onRejected: (reason: unknown) => void) => unknown
-              ).call(regResult, undefined, onDeferRegFailure);
-            } catch (attachErr) {
-              onDeferRegFailure(attachErr);
+              ).call(regResult, undefined, () => {});
+            } catch {
+              // Ignore hostile .then invocation errors and reject synchronously below.
             }
+            const asyncDeferErr = new InvalidRunnerConfigError(
+              `[${machine.name}] deferEffects must register synchronously and must not return a Promise`,
+            );
+            onDeferRegFailure(asyncDeferErr);
+            throw asyncDeferErr;
           }
         }
+        registrationDone = true;
       } catch (deferErr) {
         onDeferRegFailure(deferErr);
         throw deferErr;

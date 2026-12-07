@@ -113,7 +113,7 @@ if (effectFailures.length > 0) {
 }
 ```
 
-If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run.
+If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` must register synchronously (`(run: () => Promise<void>) => void`); throwing or returning a `Promise` from `deferEffects` disarms the staged thunk and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async return) so the enclosing SQL transaction rolls back.
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 

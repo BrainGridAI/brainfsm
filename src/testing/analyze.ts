@@ -60,6 +60,16 @@ export function analyzeMachine<M extends AnyMachine>(
   }
 
   const declaredStates = new Set<string>(machine.states);
+  const declaredEvents = new Set<string>(machine.events);
+  if (
+    !declaredStates.has(machine.initial) ||
+    !machine.terminal.every((t) => typeof t === "string" && declaredStates.has(t))
+  ) {
+    throw new InvalidMachineDefinitionError(
+      machine.name,
+      "analyzeMachine requires a machine created by defineMachine",
+    );
+  }
   const allowSet = new Set<string>();
   if (options?.allowUnreachable !== undefined) {
     if (!Array.isArray(options.allowUnreachable)) {
@@ -90,7 +100,15 @@ export function analyzeMachine<M extends AnyMachine>(
       !edge ||
       typeof edge.from !== "string" ||
       typeof edge.to !== "string" ||
-      typeof edge.event !== "string"
+      typeof edge.event !== "string" ||
+      !declaredStates.has(edge.from) ||
+      !declaredStates.has(edge.to) ||
+      !declaredEvents.has(edge.event) ||
+      typeof edge.branchIndex !== "number" ||
+      !Number.isInteger(edge.branchIndex) ||
+      edge.branchIndex < 0 ||
+      !Array.isArray(edge.effects) ||
+      !edge.effects.every((ef: unknown) => typeof ef === "string")
     ) {
       throw new InvalidMachineDefinitionError(
         machine.name,

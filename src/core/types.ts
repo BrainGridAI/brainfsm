@@ -91,7 +91,7 @@ export interface MachineConfig<
     };
   };
   readonly shared?: readonly SharedTransitionBlock<State, EventsMap, Ctx, Effect>[] | undefined;
-  readonly correlate?: ((ctx: Ctx) => Record<string, unknown>) | undefined;
+  readonly correlate?: ((ctx: Ctx) => object) | undefined;
 }
 
 export type TransitionSuccess<State extends string, Event extends string, Effect extends string> = {
@@ -115,7 +115,7 @@ export type TransitionResult<State extends string, Event extends string, Effect 
   | TransitionSuccess<State, Event, Effect>
   | TransitionFailure<State, Event>;
 
-export interface Machine<
+export interface MachineBase<
   State extends string,
   Event extends string,
   Ctx,
@@ -128,6 +128,29 @@ export interface Machine<
   readonly states: readonly State[];
   readonly terminal: readonly Terminal[];
   readonly events: readonly Event[];
+  validEvents(state: State): readonly Event[];
+  validEvents(state: State, ctx: Ctx): readonly Event[];
+  isTerminal(state: State): state is Terminal;
+  readonly __machineTypes?:
+    | {
+        readonly state: State;
+        readonly event: Event;
+        readonly ctx: Ctx;
+        readonly effect: Effect;
+        readonly terminal: Terminal;
+        readonly eventsMap: EventsMap;
+      }
+    | undefined;
+}
+
+export interface Machine<
+  State extends string,
+  Event extends string,
+  Ctx,
+  Effect extends string,
+  Terminal extends State,
+  EventsMap,
+> extends MachineBase<State, Event, Ctx, Effect, Terminal, EventsMap> {
   transition<E extends Event>(
     state: State,
     event: E,
@@ -146,24 +169,28 @@ export interface Machine<
     ctx: Ctx,
     ...payload: PayloadArgs<EventsMap, E>
   ): boolean;
-  validEvents(state: State, ctx?: Ctx): readonly Event[];
+  validEvents(state: State): readonly Event[];
+  validEvents(state: State, ctx: Ctx): readonly Event[];
   isTerminal(state: State): state is Terminal;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: variance helper across generic machine parameters
-export type AnyMachine = Machine<any, any, any, any, any, any>;
+// biome-ignore lint/suspicious/noExplicitAny: structural variance base shared across ESM (.d.mts) and CJS (.d.cts)
+export type AnyMachine = MachineBase<any, any, any, any, any, any>;
 // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
-export type MachineState<M> = M extends Machine<infer S, any, any, any, any, any> ? S : never;
+export type MachineState<M> = M extends MachineBase<infer S, any, any, any, any, any> ? S : never;
 // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
-export type MachineEvent<M> = M extends Machine<any, infer E, any, any, any, any> ? E : never;
+export type MachineEvent<M> = M extends MachineBase<any, infer E, any, any, any, any> ? E : never;
 // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
-export type MachineCtx<M> = M extends Machine<any, any, infer C, any, any, any> ? C : never;
-// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
-export type MachineEffect<M> = M extends Machine<any, any, any, infer Ef, any, any> ? Ef : never;
-// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
-export type MachineTerminal<M> = M extends Machine<any, any, any, any, infer T, any> ? T : never;
-// biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
-export type MachineEventsMap<M> = M extends Machine<any, any, any, any, any, infer EM> ? EM : never;
+export type MachineCtx<M> = M extends MachineBase<any, any, infer C, any, any, any> ? C : never;
+export type MachineEffect<M> =
+  // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+  M extends MachineBase<any, any, any, infer Ef, any, any> ? Ef : never;
+export type MachineTerminal<M> =
+  // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+  M extends MachineBase<any, any, any, any, infer T, any> ? T : never;
+export type MachineEventsMap<M> =
+  // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
+  M extends MachineBase<any, any, any, any, any, infer EM> ? EM : never;
 
 export const INTERNAL_SYMBOL: unique symbol = Symbol.for("brainfsm.internal") as never;
 
@@ -193,7 +220,7 @@ export interface MachineInternal<
   Ctx,
   Effect extends string,
 > {
-  readonly correlate: ((ctx: Ctx) => Record<string, unknown>) | undefined;
+  readonly correlate: ((ctx: Ctx) => object) | undefined;
   readonly edges: readonly InternalEdgeDescriptor[];
   hasPayload(event: Event): boolean;
   evaluate<E extends Event>(

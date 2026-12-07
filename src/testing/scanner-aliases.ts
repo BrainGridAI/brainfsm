@@ -1,5 +1,7 @@
 import {
   FORBIDDEN_LOADER_MODULES,
+  FORBIDDEN_REFLECTION_STRINGS,
+  GLOBAL_CONTAINER_ROOTS,
   isDirectBrainfsmModuleSpecifier,
   isForbiddenSourceImportSpecifier,
   isForbiddenUrlModuleSpecifier,
@@ -17,6 +19,7 @@ export interface AliasCollection {
   readonly namespaceNames: ReadonlySet<string>;
   readonly starNamespaceNames: ReadonlySet<string>;
   readonly defaultImportNames: ReadonlySet<string>;
+  readonly globalContainerAliases: ReadonlySet<string>;
   readonly declarationTokenIndices: ReadonlySet<number>;
   readonly localModuleSpecifiers: ReadonlySet<string>;
   readonly bareModuleSpecifiers: ReadonlySet<string>;
@@ -60,6 +63,8 @@ export function collectDefineMachineAliases(
   const namespaceNames = new Set<string>();
   const starNamespaceNames = new Set<string>();
   const defaultImportNames = new Set<string>();
+  const globalContainerAliases = new Set<string>(GLOBAL_CONTAINER_ROOTS);
+  globalContainerAliases.add("process");
   const declarationIndices = new Set<number>();
   const localModuleSpecifiers = new Set<string>();
   const bareModuleSpecifiers = new Set<string>();
@@ -129,9 +134,11 @@ export function collectDefineMachineAliases(
         if (tokens[idx]?.text === "from" && tokens[idx + 1]?.kind === "str") {
           const spec = tokens[idx + 1]?.text ?? "";
           recordSpecifier(spec, "export *");
-          evasionReasons.push(
-            `wildcard re-export from "${spec}" refused; re-export explicit named symbols instead of barrel star exports`,
-          );
+          if (knownMachineSpecs === undefined || isKnownMachineSpecifier(spec)) {
+            evasionReasons.push(
+              `wildcard re-export from "${spec}" refused; re-export explicit named symbols instead of barrel star exports`,
+            );
+          }
           continue;
         }
       }
@@ -296,7 +303,8 @@ export function collectDefineMachineAliases(
           }
           if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
             if (tokens[k + 1]?.text === "as" && tokens[k + 2]?.kind === "id") {
-              directNames.add(tokens[k + 2]?.text ?? "");
+              const aliasTarget = tokens[k + 2]?.text ?? "";
+              if (aliasTarget.length > 0) directNames.add(aliasTarget);
               declarationIndices.add(k);
               declarationIndices.add(k + 2);
               k += 2;
@@ -307,11 +315,12 @@ export function collectDefineMachineAliases(
           } else if (isWrapperMachineMod && (tok.kind === "id" || tok.kind === "str")) {
             // Re-exported alias from a known machine wrapper (e.g. `import { buildMachine } from "my-fsm-shim"`)
             if (tokens[k + 1]?.text === "as" && tokens[k + 2]?.kind === "id") {
-              directNames.add(tokens[k + 2]?.text ?? "");
+              const aliasTarget = tokens[k + 2]?.text ?? "";
+              if (aliasTarget.length > 0) directNames.add(aliasTarget);
               declarationIndices.add(k);
               declarationIndices.add(k + 2);
               k += 2;
-            } else if (tok.kind === "id") {
+            } else if (tok.kind === "id" && tok.text.length > 0) {
               directNames.add(tok.text);
               declarationIndices.add(k);
             }
@@ -491,6 +500,54 @@ export function collectDefineMachineAliases(
           }
         }
 
+        // Propagate global/reflection container aliases (`const g = globalThis`, `const g = (0, globalThis)`, `const g = globalThis as any`)
+        if (lhs.length > 0 && !globalContainerAliases.has(lhs)) {
+          let pd = 0;
+          let bd = 0;
+          let kd = 0;
+          for (let gIdx = rhs; gIdx < tokens.length; gIdx++) {
+            const gt = tokens[gIdx];
+            if (!gt) break;
+            if (pd === 0 && bd === 0 && kd === 0) {
+              if (gt.text === ";" || gt.text === "," || gt.text === ")" || gt.text === "}") break;
+            }
+            if (gt.text === "(") pd++;
+            else if (gt.text === ")") {
+              if (pd === 0) break;
+              pd--;
+            } else if (gt.text === "{") bd++;
+            else if (gt.text === "}") {
+              if (bd === 0) break;
+              bd--;
+            } else if (gt.text === "[") kd++;
+            else if (gt.text === "]") {
+              if (kd === 0) break;
+              kd--;
+            } else if (
+              gt.kind === "id" &&
+              !typeIndices.has(gIdx) &&
+              globalContainerAliases.has(gt.text)
+            ) {
+              const prevG = tokens[gIdx - 1]?.text;
+              if (prevG === "." || prevG === "?.") continue;
+              const nextG = tokens[gIdx + 1]?.text;
+              if (nextG === "." || nextG === "?.") {
+                const memberG = tokens[gIdx + 2]?.text ?? "";
+                if (GLOBAL_CONTAINER_ROOTS.has(memberG) || memberG === "process") {
+                  globalContainerAliases.add(lhs);
+                  changed = true;
+                  break;
+                }
+                continue;
+              }
+              if (nextG === "(") continue;
+              globalContainerAliases.add(lhs);
+              changed = true;
+              break;
+            }
+          }
+        }
+
         // `const dm = fsm.defineMachine` or `const d = cjsNs.default`
         if (
           rhsTok?.kind === "id" &&
@@ -569,6 +626,8 @@ export function collectDefineMachineAliases(
         if (tokens[rhs]?.text === "await") rhs++;
 
         let isNsSource = false;
+        const isGlobalSource =
+          tokens[rhs]?.kind === "id" && globalContainerAliases.has(tokens[rhs]?.text ?? "");
         if (tokens[rhs]?.kind === "id" && namespaceNames.has(tokens[rhs]?.text ?? "")) {
           isNsSource = true;
           declarationIndices.add(rhs);
@@ -586,6 +645,41 @@ export function collectDefineMachineAliases(
           isKnownMachineSpecifier(tokens[rhs + 2]?.text ?? "")
         ) {
           isNsSource = true;
+        }
+        if (isGlobalSource) {
+          for (let k = i + 1; k < closeBrace; k++) {
+            const tok = tokens[k];
+            if (!tok || tok.text === ",") continue;
+            if (tok.text === "..." || tok.text === "[") {
+              evasionReasons.push(
+                "rest or computed destructuring of global/reflection container refused",
+              );
+              break;
+            }
+            if (tok.kind === "id" || tok.kind === "str") {
+              if (FORBIDDEN_REFLECTION_STRINGS.has(tok.text)) {
+                evasionReasons.push(
+                  `destructuring "${tok.text}" from global/reflection container refused`,
+                );
+                break;
+              }
+              if (GLOBAL_CONTAINER_ROOTS.has(tok.text) || tok.text === "process") {
+                const target =
+                  tokens[k + 1]?.text === ":" && tokens[k + 2]?.kind === "id"
+                    ? (tokens[k + 2]?.text ?? "")
+                    : tok.kind === "id"
+                      ? tok.text
+                      : "";
+                if (target.length > 0 && !globalContainerAliases.has(target)) {
+                  globalContainerAliases.add(target);
+                  changed = true;
+                }
+              }
+              if (tokens[k + 1]?.text === ":" && tokens[k + 2]?.kind === "id") {
+                k += 2;
+              }
+            }
+          }
         }
         if (!isNsSource) continue;
 
@@ -697,6 +791,7 @@ export function collectDefineMachineAliases(
     namespaceNames,
     starNamespaceNames,
     defaultImportNames,
+    globalContainerAliases,
     declarationTokenIndices: declarationIndices,
     localModuleSpecifiers,
     bareModuleSpecifiers,

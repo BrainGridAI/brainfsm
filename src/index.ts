@@ -31,6 +31,7 @@ export type {
   EventsRecord,
   GuardInput,
   Machine,
+  MachineBase,
   MachineConfig,
   MachineCtx,
   MachineEffect,

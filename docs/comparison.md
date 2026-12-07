@@ -315,7 +315,7 @@ Suppose `run_42` is in `QUEUED` (`version = 1`) and two webhook deliveries (`Wor
 | Millisecond | Naive In-Memory FSM + `UPDATE` | `brainfsm/runner` (`createRunner`) |
 | --- | --- | --- |
 | `t = 0 ms` | `A` and `B` both `SELECT` `QUEUED (v1)`. | `A` and `B` both `load()` `QUEUED (v1)` and verify `isOwned`. |
-| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `11.9` ns (`0` logs, `0` effects). |
+| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `11.7` ns (`0` logs, `0` effects). |
 | `t = 3 ms` | `A` runs `UPDATE ... WHERE version = 1` (`1` row). `B` runs `UPDATE ... WHERE version = 1` (`0` rows, too late to undo `B`'s side effects). | `A`'s `compareAndSet` returns `{ applied: true }`; `B`'s returns `{ applied: false }`. |
 | `t = 4 ms` | Log aggregator shows two transitions; downstream provider runs twice. | **Only `A`** logs `"Transition committed"` and runs `START_PROVIDERS` (`1x` total). `B` reloads `DISPATCHING`, sees `CLAIMED` is invalid, and returns `{ ok: false, reason: "NO_TRANSITION" }` (`CONFLICT` when still valid). |
 

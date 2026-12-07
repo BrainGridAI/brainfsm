@@ -10,6 +10,7 @@ import {
   lexTypeScriptNonCode,
   MachineCorrelationError,
   MachineVerificationError,
+  scanCorrelatedMachines,
   scanCorrelatedMachinesInSource,
   verifyMachine,
 } from "../../src/testing/index.js";
@@ -1766,6 +1767,108 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       const analysis = analyzeMachine(nulMachine);
       expect(analysis.violations).toEqual([]);
+      expect(() => analyzeMachine(forged as unknown as typeof directiveStateMachine)).toThrowError(
+        InvalidMachineDefinitionError,
+      );
+    });
+
+    it("Hardens lexer and correlation scanner against ASI prefix !/++/--, extends /re/, sloppy CJS await, JSX tag comments, generic JSX, __proto__ projections, Reflect/globalThis aliases, and R7 exclusions", async () => {
+      // 1. ASI newline before `!` and `++` / `--` plus `extends /[/*]/`
+      for (const snippet of [
+        'import { defineMachine } from "brainfsm";\nconst s = "x"\n!/[/*]/.test(s);\nexport const m = defineMachine({ name: "asiNot", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+        'import { defineMachine } from "brainfsm";\nlet n = 0\n++/[/*]/.lastIndex;\nvoid ++/[/*]/.lastIndex;\nexport const m = defineMachine({ name: "asiInc", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+        'import { defineMachine } from "brainfsm";\nclass R extends /[/*]/.constructor {}\nvoid R;\nexport const m = defineMachine({ name: "extRe", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+      ]) {
+        const res = scanCorrelatedMachinesInSource("src/asi.ts", snippet);
+        expect(res.offences).toHaveLength(1);
+      }
+
+      // 2. Sloppy CJS `var await = 1; exports.x = await / defineMachine(...).states.length / 1;` AND unicode-escaped `\u0064efineMachine`
+      const cjsAwaitSrc = [
+        'const { defineMachine } = require("brainfsm");',
+        "var await = 1;",
+        'exports.x = await / defineMachine({ name: "cjsHidden", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }).states.length / 1;',
+      ].join("\n");
+      const cjsRes = scanCorrelatedMachinesInSource("src/legacy.cjs", cjsAwaitSrc);
+      expect(cjsRes.offences).toHaveLength(1);
+      expect(cjsRes.offences[0]?.machineName).toBe("cjsHidden");
+
+      const esmEscapedSpanSrc = [
+        'import { defineMachine } from "brainfsm";',
+        String.raw`export async function f() { return await / \u0064efineMachine({ name: "escSpan", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) /; }`,
+      ].join("\n");
+      expect(
+        scanCorrelatedMachinesInSource("src/esc-span.mjs", esmEscapedSpanSrc).offences,
+      ).toHaveLength(1);
+
+      // 3. TSX comments with apostrophes and semicolons inside JSX opening tags, generic JSX, nested JSX text with apostrophes, and adjacent JSX containers
+      const tsxSrc = [
+        'import { defineMachine } from "brainfsm";',
+        "function NodeViewContent<T>(_p: { as: T }) { return null; }",
+        "export function Toolbar(props: { items: string[]; text: string }) {",
+        "  return (",
+        "    <div",
+        "      // website's first comment; with semicolon",
+        "      /* another tag's block comment */",
+        '      data-re={props.text.replace(/\'/g, "")}',
+        "    >",
+        '      <NodeViewContent<"code"> as="code" />',
+        "      {props.items.length > 0 && <p>Let's ship</p>}",
+        "      <span data-fn={(v: string) => v} />{[...props.items].map((x) => <i key={x}>{x}</i>)}",
+        "    </div>",
+        "  );",
+        "}",
+        'export const uiMachine = defineMachine({ name: "tsxHidden", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        "export function Footer() { return <p> team's footer </p>; }",
+      ].join("\n");
+      const tsxRes = scanCorrelatedMachinesInSource("src/Toolbar.tsx", tsxSrc);
+      expect(tsxRes.offences).toHaveLength(1);
+      expect(tsxRes.offences[0]?.machineName).toBe("tsxHidden");
+
+      // 4. `{ __proto__: c.parent }` and `{ ["__proto__"]: c.parent }` rejected as static projection keys
+      const protoProjSrc = [
+        'import { defineMachine } from "brainfsm";',
+        'export const m = defineMachine({ name: "protoProj", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: (c: { p: { id: string } }) => ({ __proto__: c.p }) });',
+      ].join("\n");
+      expect(scanCorrelatedMachinesInSource("src/proto.ts", protoProjSrc).offences).toHaveLength(1);
+
+      // 5. `const g = globalThis; g[k]("...")` and `Reflect.get(globalThis, k)` refused, while `call.arguments` member read is allowed
+      const globalAliasSrc = [
+        'const g = globalThis; const k = ["ev", "al"].join("");',
+        'g[k]("1 + 1");',
+      ].join("\n");
+      expect(scanCorrelatedMachinesInSource("src/ev1.ts", globalAliasSrc).offences).toHaveLength(1);
+
+      const reflectGetSrc = 'const k = "eval"; Reflect.get(globalThis, k)("1 + 1");';
+      expect(scanCorrelatedMachinesInSource("src/ev2.ts", reflectGetSrc).offences).toHaveLength(1);
+
+      const memberArgumentsSrc = [
+        'import { defineMachine } from "brainfsm";',
+        "export function inspectCall(call: { arguments: string[] }) { return call.arguments.length; }",
+        "export const corr = (c: { id: string }) => ({ rowId: c.id });",
+        'export const m = defineMachine({ name: "argPropOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+      ].join("\n");
+      const argPropRes = scanCorrelatedMachinesInSource("src/arg-prop.ts", memberArgumentsSrc);
+      expect(argPropRes.offences).toEqual([]);
+      expect(argPropRes.checkedMachines).toBe(1);
+
+      // 6. R7 filesystem exclusions: `src/billing/tests/invoice-machine.ts` is NOT skipped, `exclude: ["test"]` does NOT skip `src/latest-order.ts`, and non-machine `export * from "./button"` barrel is allowed
+      const fixtureRoot = makeFixtureDir({
+        "src/billing/tests/invoice-machine.ts":
+          'import { defineMachine } from "brainfsm";\nexport const inv = defineMachine({ name: "invUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/button.ts": "export const Button = () => null;\n",
+        "src/index.ts": 'export * from "./button";\n',
+        "src/latest-order.ts":
+          'import { defineMachine } from "brainfsm";\nexport const ord = defineMachine({ name: "latestUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const r7Report = await scanCorrelatedMachines({
+        rootDir: join(fixtureRoot, "src"),
+        exclude: ["test"],
+      });
+      expect(r7Report.offences.map((o) => o.machineName).sort()).toEqual([
+        "invUncorr",
+        "latestUncorr",
+      ]);
     });
   });
 });

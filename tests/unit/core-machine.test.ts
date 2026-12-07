@@ -823,5 +823,53 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       { effect: sym as unknown as string, error: new Error("boom") },
     ]);
     expect(symEffErr.message).toContain("Symbol(untrusted)");
+
+    // Named TypeScript interface return type on `correlate`, `validEvents("A", undefined)` guard evaluation, and lazy thenable safety
+    interface NamedCorrelation {
+      readonly orderId: string;
+    }
+    let thenGetterRead = 0;
+    // biome-ignore lint/suspicious/noThenProperty: intentional lazy thenable test fixture
+    const lazyQueryBuilder = Object.defineProperty(Object.create({ query: true }), "then", {
+      get() {
+        thenGetterRead += 1;
+        throw new Error("lazy-then-executed");
+      },
+    });
+    const optCtxMachine = defineMachine({
+      name: "optCtx",
+      context: context<number | undefined>(),
+      events: {
+        GUARDED: null,
+        LAZY_GUARD: null,
+      },
+      initial: "A",
+      terminal: ["B"],
+      transitions: {
+        A: {
+          GUARDED: [{ to: "B", guard: ({ ctx }) => ctx !== undefined && ctx > 0 }],
+          LAZY_GUARD: [{ to: "B", guard: () => lazyQueryBuilder as unknown as boolean }],
+        },
+        B: {},
+      },
+      correlate: (c): NamedCorrelation => ({ orderId: String(c ?? "none") }),
+    });
+    expect(optCtxMachine.validEvents("A")).toEqual(["GUARDED", "LAZY_GUARD"]);
+    expect(optCtxMachine.validEvents("A", undefined)).toEqual([]);
+    expect(optCtxMachine.validEvents("A", 5)).toEqual(["GUARDED"]);
+    expect(optCtxMachine.transition("A", "LAZY_GUARD", 1)).toEqual({
+      ok: false,
+      from: "A",
+      event: "LAZY_GUARD",
+      reason: "GUARD_BLOCKED",
+    });
+    expect(safeCorrelate(() => lazyQueryBuilder as object, 1)).toEqual({});
+    expect(thenGetterRead).toBe(0);
+
+    // Boot-allocated NO_TRANSITION singletons return identical frozen object references on first and subsequent calls
+    const miss1 = optCtxMachine.transition("B", "GUARDED", undefined);
+    const miss2 = optCtxMachine.transition("B", "GUARDED", 1);
+    expect(miss1).toBe(miss2);
+    expect(Object.isFrozen(miss1)).toBe(true);
   });
 });

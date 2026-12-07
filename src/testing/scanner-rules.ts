@@ -8,6 +8,21 @@ export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export function decodeCodePointEscapes(raw: string): string {
+  if (!raw.includes("\\")) return raw;
+  return raw
+    .replace(/\\u\{([0-9A-Fa-f]{1,6})\}/g, (full, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+    })
+    .replace(/\\u([0-9A-Fa-f]{4})/g, (_full, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+    .replace(/\\x([0-9A-Fa-f]{2})/g, (_full, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+}
+
 export const FORBIDDEN_LOADER_MODULES: ReadonlySet<string> = new Set([
   "module",
   "node:module",
@@ -42,27 +57,11 @@ export const FORBIDDEN_DYNAMIC_EXEC_IDS: ReadonlySet<string> = new Set([
 ]);
 
 export const FORBIDDEN_REFLECTION_STRINGS: ReadonlySet<string> = new Set([
-  "eval",
+  ...FORBIDDEN_DYNAMIC_EXEC_IDS,
   "Function",
-  "AsyncFunction",
-  "GeneratorFunction",
-  "AsyncGeneratorFunction",
   "constructor",
   "__proto__",
-  "createRequire",
-  "getBuiltinModule",
-  "_load",
-  "_compile",
-  "dlopen",
-  "_linkedBinding",
-  "mainModule",
-  "runInThisContext",
-  "runInNewContext",
-  "runInContext",
-  "compileFunction",
   "require",
-  "__lookupGetter__",
-  "__defineGetter__",
 ]);
 
 export const FORBIDDEN_PROCESS_PROPS: ReadonlySet<string> = new Set([

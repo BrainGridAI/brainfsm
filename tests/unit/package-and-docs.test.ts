@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -35,12 +44,13 @@ function collectEsmClosure(entryPath: string, seen = new Set<string>()): string[
   if (seen.has(abs)) return [];
   seen.add(abs);
   const src = readFileSync(abs, "utf8");
-  const files = [abs];
-  const importRegex = /(?:from|import)\s*['"](\.[^'"]+)['"]/g;
+  const files: string[] = [];
+  const importRegex = /(?:from|import)\s*(?:\(\s*)?['"](\.[^'"]+)['"]/g;
   for (let m = importRegex.exec(src); m !== null; m = importRegex.exec(src)) {
     const dep = resolve(dirname(abs), m[1] ?? "");
     files.push(...collectEsmClosure(dep, seen));
   }
+  files.push(abs);
   return files;
 }
 
@@ -697,6 +707,158 @@ export const r = createRunner(m, {
           }
         }
       }
+    }
+
+    // Pin CHANGELOG.md and docs/changelog.md core gzip byte figure to live dist/index.mjs closure measurement
+    const closureContents = collectEsmClosure(join(ROOT, "dist", "index.mjs"))
+      .map((f) => readFileSync(f, "utf8"))
+      .join("\n");
+    const liveCoreGzip = gzipSync(Buffer.from(closureContents, "utf8"), { level: 9 }).byteLength;
+    const formattedBytes = liveCoreGzip.toLocaleString("en-US");
+    for (const chgPath of [join(ROOT, "CHANGELOG.md"), join(ROOT, "docs", "changelog.md")]) {
+      const chg = readFileSync(chgPath, "utf8");
+      expect(chg).toContain(`\`${formattedBytes}\` B`);
+    }
+  });
+
+  it("FSM-1 AC16.3: Bidirectional ESM (.mts) and CJS (.cts) consumer code plus README quickstart compile with zero diagnostics under strict NodeNext", async () => {
+    const runnerMod = await import("../../dist/runner/index.mjs");
+    const testingMod = await import("../../dist/testing/index.mjs");
+    expect(typeof runnerMod.BrainFsmError).toBe("function");
+    expect(typeof testingMod.BrainFsmError).toBe("function");
+
+    const tmpDir = resolve(ROOT, ".context", "test-dual-pkg-tsc");
+    rmSync(tmpDir, { recursive: true, force: true });
+    mkdirSync(join(tmpDir, "node_modules"), { recursive: true });
+    try {
+      symlinkSync(ROOT, join(tmpDir, "node_modules", "brainfsm"), "dir");
+
+      writeFileSync(
+        join(tmpDir, "machine.mts"),
+        `import { context, defineMachine, payload } from "brainfsm";
+export interface OrderCorrelation { readonly orderId: string; }
+export const orderMachine = defineMachine({
+  name: "order",
+  context: context<{ readonly id: string; readonly paidCents: number }>(),
+  events: {
+    PAY: payload<{ readonly receiptId: string }>(),
+    SHIP: null,
+    CANCEL: null,
+  },
+  initial: "PENDING",
+  terminal: ["SHIPPED", "CANCELLED"],
+  transitions: {
+    PENDING: {
+      PAY: [{ to: "PAID", guard: ({ ctx }) => ctx.paidCents > 0, effects: ["SEND_RECEIPT"] }],
+    },
+    PAID: {
+      SHIP: [{ to: "SHIPPED", effects: ["DISPATCH_COURIER"] }],
+    },
+    SHIPPED: {},
+    CANCELLED: {},
+  },
+  shared: [{ from: ["PENDING", "PAID"], on: { CANCEL: [{ to: "CANCELLED" }] } }],
+  correlate: (ctx): OrderCorrelation => ({ orderId: ctx.id }),
+});
+`,
+      );
+
+      writeFileSync(
+        join(tmpDir, "worker.cts"),
+        `import { createRunner } from "brainfsm/runner";
+import { toMermaid } from "brainfsm/mermaid";
+import { verifyMachine } from "brainfsm/testing";
+import type { orderMachine as OrderMachineType } from "./machine.mjs";
+
+export function startCjsWorker(m: typeof OrderMachineType) {
+  verifyMachine(m);
+  const diagram: string = toMermaid(m);
+  const runner = createRunner(m, {
+    maxAttempts: 4,
+    adapter: {
+      load: async () => ({
+        state: "PENDING" as const,
+        ctx: { id: "ord-1", paidCents: 1000 },
+        token: 1,
+        row: { id: "ord-1" },
+      }),
+      compareAndSet: async ({ row }) => ({ applied: true as const, row }),
+    },
+    effects: {
+      SEND_RECEIPT: async ({ ctx, payload }) => ({ sentTo: ctx.id, receiptId: payload?.receiptId }),
+      DISPATCH_COURIER: async ({ ctx }) => ({ tracking: ctx.id }),
+    },
+  });
+  void runner.dispatch("ord-1", "PAY", { payload: { receiptId: "rcpt_1" } });
+  void runner.dispatch("ord-1", "SHIP");
+  // @ts-expect-error PAY requires { payload } across ESM -> CJS boundary
+  void runner.dispatch("ord-1", "PAY");
+  return diagram;
+}
+`,
+      );
+
+      writeFileSync(
+        join(tmpDir, "cjs-machine.cts"),
+        `import { context, defineMachine, payload } from "brainfsm";
+export const cjsMachine = defineMachine({
+  name: "cjsM",
+  context: context<{ readonly id: string }>(),
+  events: { GO: payload<{ readonly ok: boolean }>() },
+  initial: "A",
+  terminal: ["B"],
+  transitions: { A: { GO: [{ to: "B", effects: ["NOTIFY"] }] }, B: {} },
+  correlate: (c) => ({ rowId: c.id }),
+});
+`,
+      );
+
+      writeFileSync(
+        join(tmpDir, "esm-worker.mts"),
+        `import { createRunner } from "brainfsm/runner";
+import { toMermaid } from "brainfsm/mermaid";
+import { verifyMachine } from "brainfsm/testing";
+import type { cjsMachine as CjsMachineType } from "./cjs-machine.cjs";
+
+export function startEsmWorker(m: typeof CjsMachineType) {
+  verifyMachine(m);
+  const diagram: string = toMermaid(m);
+  const runner = createRunner(m, {
+    adapter: {
+      load: async () => ({ state: "A" as const, ctx: { id: "1" }, row: { id: "1" } }),
+      compareAndSet: async ({ row }) => ({ applied: true as const, row }),
+    },
+    effects: {
+      NOTIFY: async ({ payload }) => ({ notified: payload.ok }),
+    },
+  });
+  void runner.dispatch("1", "GO", { payload: { ok: true } });
+  // @ts-expect-error GO requires { payload } across CJS -> ESM boundary
+  void runner.dispatch("1", "GO");
+  return diagram;
+}
+`,
+      );
+
+      const prog = ts.createProgram(
+        ["machine.mts", "worker.cts", "cjs-machine.cts", "esm-worker.mts"].map((f) =>
+          join(tmpDir, f),
+        ),
+        {
+          strict: true,
+          exactOptionalPropertyTypes: true,
+          noUncheckedIndexedAccess: true,
+          module: ts.ModuleKind.NodeNext,
+          moduleResolution: ts.ModuleResolutionKind.NodeNext,
+          target: ts.ScriptTarget.ES2022,
+          noEmit: true,
+          skipLibCheck: false,
+        },
+      );
+      const diags = ts.getPreEmitDiagnostics(prog);
+      expect(diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual([]);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

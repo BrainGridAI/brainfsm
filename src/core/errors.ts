@@ -67,16 +67,16 @@ export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
     event: string,
     validEvents: readonly string[] = [],
   ) {
-    from = String(from);
-    event = String(event);
+    const f = String(from);
+    const ev = String(event);
     super(
       "NO_TRANSITION",
       "NoTransitionError",
-      `[${machineName}] No transition from "${from}" on "${event}" (valid: ${validEvents.join(", ") || "none"})`,
+      `[${machineName}] No transition from "${f}" on "${ev}" (valid: ${validEvents.join(", ") || "none"})`,
     );
     this.machineName = machineName;
-    this.from = from;
-    this.event = event;
+    this.from = f;
+    this.event = ev;
     this.validEvents = validEvents;
   }
 }
@@ -86,17 +86,17 @@ export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
   readonly from: string;
   readonly event: string;
   constructor(machineName: string, from: string, event: string, cause?: unknown) {
-    from = String(from);
-    event = String(event);
+    const f = String(from);
+    const ev = String(event);
     super(
       "GUARD_BLOCKED",
       "GuardBlockedError",
-      `[${machineName}] Guard blocked "${event}" from "${from}"`,
+      `[${machineName}] Guard blocked "${ev}" from "${f}"`,
       cause,
     );
     this.machineName = machineName;
-    this.from = from;
-    this.event = event;
+    this.from = f;
+    this.event = ev;
   }
 }
 
@@ -107,10 +107,10 @@ export class RunnerAttemptError<
   readonly event: string;
   readonly attempts: number;
   constructor(code: Code, name: string, machineName: string, event: string, attempts = 1) {
-    event = String(event);
-    super(code, name, `[${machineName}] ${code} on "${event}" after ${attempts} attempt(s)`);
+    const ev = String(event);
+    super(code, name, `[${machineName}] ${code} on "${ev}" after ${attempts} attempt(s)`);
     this.machineName = machineName;
-    this.event = event;
+    this.event = ev;
     this.attempts = attempts;
   }
 }

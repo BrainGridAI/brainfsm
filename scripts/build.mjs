@@ -183,6 +183,7 @@ function assertIsomorphicPurity(parsedIsoConfig) {
 function rewriteRelativeSpecifiers(code, ext) {
   return code
     .replace(/(from\s+["'])(\.\.?\/[^"']+?)\.js(["'])/g, `$1$2.${ext}$3`)
+    .replace(/(import\s+["'])(\.\.?\/[^"']+?)\.js(["'])/g, `$1$2.${ext}$3`)
     .replace(/(import\s*\(\s*["'])(\.\.?\/[^"']+?)\.js(["']\s*\))/g, `$1$2.${ext}$3`)
     .replace(/(require\s*\(\s*["'])(\.\.?\/[^"']+?)\.js(["']\s*\))/g, `$1$2.${ext}$3`);
 }
@@ -275,8 +276,18 @@ function main() {
     types: ["node"],
   };
 
+  for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
+    if (
+      entry.isDirectory() &&
+      (entry.name.startsWith(".dist-stage-") || entry.name.startsWith(".dist-old-"))
+    ) {
+      rmSync(join(ROOT, entry.name), { recursive: true, force: true });
+    }
+  }
+
   const stagedDistDir = mkdtempSync(join(ROOT, ".dist-stage-"));
   chmodSync(stagedDistDir, 0o755);
+  let oldDistDir = null;
   try {
     emitVariant(
       allSrcFiles,
@@ -312,14 +323,35 @@ function main() {
       );
     }
 
-    rmSync(DIST_DIR, { recursive: true, force: true });
-    renameSync(stagedDistDir, DIST_DIR);
+    try {
+      statSync(DIST_DIR);
+      oldDistDir = mkdtempSync(join(ROOT, ".dist-old-"));
+      rmSync(oldDistDir, { recursive: true, force: true });
+      renameSync(DIST_DIR, oldDistDir);
+    } catch {
+      oldDistDir = null;
+    }
+    try {
+      renameSync(stagedDistDir, DIST_DIR);
+    } catch (swapErr) {
+      if (oldDistDir) {
+        try {
+          renameSync(oldDistDir, DIST_DIR);
+        } catch {
+          // Best-effort restore when swap fails.
+        }
+      }
+      throw swapErr;
+    }
 
     process.stdout.write(
       `brainfsm build ok: core closure ${coreGzipBytes} B gzipped (budget <= ${K1_MAX_GZIP_BYTES} B)\n`,
     );
   } finally {
     rmSync(stagedDistDir, { recursive: true, force: true });
+    if (oldDistDir) {
+      rmSync(oldDistDir, { recursive: true, force: true });
+    }
   }
 }
 

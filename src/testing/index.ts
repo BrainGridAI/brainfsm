@@ -1,4 +1,6 @@
 export {
+  BrainFsmError,
+  type BrainFsmErrorCode,
   type CorrelationOffenceRecord,
   type GraphViolationRecord,
   MachineCorrelationError,
