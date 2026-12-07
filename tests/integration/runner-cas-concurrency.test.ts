@@ -1908,6 +1908,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         { applied: 1 },
         { applied: false, current: 42 },
         { applied: false, current: { state: "A" } },
+        { applied: false, current: { state: "A", ctx: { id: "p-1" } } },
         {
           applied: false,
           current: { state: "LEGACY_REMOVED", ctx: { id: "p-1" }, row: { id: "p-1" } },

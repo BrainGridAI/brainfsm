@@ -46,7 +46,9 @@ export class BrainFsmError<Code extends BrainFsmErrorCode = BrainFsmErrorCode> e
       cause === undefined ? undefined : { cause },
     );
     this.code = code;
-    // Maps MACHINE_*_FAILED codes to Machine*Error while keeping EFFECTS_FAILED as EffectsFailedError.
+    // Maps `MACHINE_VERIFICATION_FAILED` -> `MachineVerificationError` and
+    // `MACHINE_CORRELATION_FAILED` -> `MachineCorrelationError` (ending in `ION_FAILED`),
+    // while preserving `EFFECTS_FAILED` -> `EffectsFailedError` (ending in `TS_FAILED`).
     this.name =
       new.target === BrainFsmError
         ? "BrainFsmError"

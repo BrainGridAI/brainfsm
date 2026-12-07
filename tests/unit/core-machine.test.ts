@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   type AnyMachine,
   BrainFsmError,
+  type CorrelationObject,
   context,
   defineMachine,
   EffectsFailedError,
@@ -1293,6 +1294,34 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       event: "SUBMIT",
       effects: ["SENT"],
     });
+    // Explicit CorrelationObject return annotations, `satisfies CorrelationObject`, named interfaces, and Record<string, unknown> all compile cleanly
+    interface ExplicitCorrShape {
+      readonly runId: string;
+    }
+    const annotatedCorr = (c: {
+      readonly id: string;
+      readonly fence: number;
+    }): CorrelationObject => ({
+      runId: c.id,
+      fence: c.fence,
+    });
+    const satisfiesCorr = (c: { readonly id: string }) =>
+      ({ runId: c.id }) satisfies CorrelationObject;
+    const namedIfaceCorr = (c: { readonly id: string }): ExplicitCorrShape => ({ runId: c.id });
+    const recordCorr = (c: { readonly id: string }): Record<string, unknown> => ({ runId: c.id });
+
+    for (const corrFn of [annotatedCorr, satisfiesCorr, namedIfaceCorr, recordCorr]) {
+      const cm = defineMachine({
+        name: "explicitCorrTypes",
+        context: context<{ readonly id: string; readonly fence: number }>(),
+        correlate: corrFn,
+        events: { GO: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      });
+      expect(cm.transition("A", "GO", { id: "r-1", fence: 3 }).ok).toBe(true);
+    }
     expect(registry[2]?.isTerminal("B")).toBe(true);
   });
 });

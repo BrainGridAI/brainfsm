@@ -22,6 +22,8 @@ const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
 const toStr = CONTEXT_MARKER.toString;
 const wsAdd = WeakSet.prototype.add;
+// Cross-copy machine registry stored as a non-writable, non-configurable WeakSet on `globalThis`.
+// Mutable descriptors are ignored (`0`) so untrusted code cannot swap the registry after load.
 let REGISTRY: unknown;
 try {
   const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);

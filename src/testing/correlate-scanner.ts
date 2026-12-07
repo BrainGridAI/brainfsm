@@ -7,6 +7,7 @@ import { type LexResult, lexTypeScriptNonCode } from "./lex.js";
 import { collectDefineMachineAliases } from "./scanner-aliases.js";
 import {
   collectParamListSpans,
+  collectSingleAssignedCjsExports,
   isAssignmentOrUpdateAfter,
   isProjectionNameShadowed,
   parseExportedProjections,
@@ -70,6 +71,7 @@ function inspectConfigObjectTokens(
   tokens: readonly CodeToken[],
   openBraceIdx: number,
   closeBraceIdx: number,
+  cjsSingleExports?: ReadonlySet<string>,
 ): ConfigCorrelateInspection {
   let machineName = "<anonymous>";
   let correlateRef: string | null = null;
@@ -164,6 +166,15 @@ function inspectConfigObjectTokens(
           } else {
             correlateRef = ref;
           }
+        } else if (
+          cjsSingleExports !== undefined &&
+          valTokens.length === 3 &&
+          valTokens[0]?.text === "exports" &&
+          valTokens[1]?.text === "." &&
+          valTokens[2]?.kind === "id" &&
+          cjsSingleExports.has(valTokens[2].text)
+        ) {
+          correlateRef = valTokens[2].text;
         } else {
           errorReason =
             "inline or non-identifier correlate expression refused; reference an in-file exported projection";
@@ -588,8 +599,11 @@ function getCompiledParityPatterns(directAlt: string, nsAlt: string): CompiledPa
     suspiciousJsxTagPattern: new RegExp(`(?:${suspiciousJsxTagParts.join("|")})`),
     stringMachineConfigPattern: new RegExp(`(?<![\\w$])(?:${stringMachineConfigParts.join("|")})`),
   };
-  if (PARITY_PATTERN_CACHE.size > 256) {
-    PARITY_PATTERN_CACHE.clear();
+  if (PARITY_PATTERN_CACHE.size >= 256) {
+    const oldestKey = PARITY_PATTERN_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      PARITY_PATTERN_CACHE.delete(oldestKey);
+    }
   }
   PARITY_PATTERN_CACHE.set(cacheKey, built);
   return built;
@@ -793,15 +807,32 @@ function scanLexedCorrelatedMachines(
     }
   }
 
-  const projections = parseExportedProjections(tokens);
+  const cjsSingleExports = isJsOnlyFile ? collectSingleAssignedCjsExports(tokens) : undefined;
+  const projections = parseExportedProjections(tokens, isJsOnlyFile);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
   for (const [, pInfo] of projections) {
     if (pInfo.valid && pInfo.bodySpan !== null) {
       correlationBodyRanges.push(pInfo.bodySpan);
     }
   }
-  const isInsideCorrelateBody = (tokIdx: number): boolean =>
-    correlationBodyRanges.some(([s, e]) => tokIdx >= s && tokIdx <= e);
+  correlationBodyRanges.sort((a, b) => a[0] - b[0]);
+  const isInsideCorrelateBody = (tokIdx: number): boolean => {
+    let lo = 0;
+    let hi = correlationBodyRanges.length - 1;
+    let candidate = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const span = correlationBodyRanges[mid];
+      if (span && span[0] <= tokIdx) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const matched = candidate >= 0 ? correlationBodyRanges[candidate] : undefined;
+    return matched !== undefined && tokIdx <= matched[1];
+  };
 
   // Runtime reflection / dynamic code execution guard
   const flaggedCallOpenParens = new Set<number>();
@@ -1508,11 +1539,23 @@ function scanLexedCorrelatedMachines(
   const accountedCallNameIndices = new Set<number>();
   const accountedNamespaceIndices = new Set<number>();
 
-  const findCallOpenParen = (afterNameIdx: number): number => {
+  const findCallOpenParen = (afterNameIdx: number, calleeStartIdx = afterNameIdx - 1): number => {
     const afterOpt = tokens[afterNameIdx]?.text === "?." ? afterNameIdx + 1 : afterNameIdx;
     const afterGen = skipBalancedAngleBrackets(tokens, afterOpt);
     const afterGenOpt = tokens[afterGen]?.text === "?." ? afterGen + 1 : afterGen;
-    return tokens[afterGenOpt]?.text === "(" ? afterGenOpt : -1;
+    if (tokens[afterGenOpt]?.text === "(") return afterGenOpt;
+    // Compiler CJS indirect call wrapper: `(0, ns.defineMachine)({...})` or `(0, directAlias)({...})`
+    if (
+      tokens[calleeStartIdx - 3]?.text === "(" &&
+      tokens[calleeStartIdx - 2]?.text === "0" &&
+      tokens[calleeStartIdx - 1]?.text === "," &&
+      tokens[afterGenOpt]?.text === ")"
+    ) {
+      const afterIndirectClose =
+        tokens[afterGenOpt + 1]?.text === "?." ? afterGenOpt + 2 : afterGenOpt + 1;
+      return tokens[afterIndirectClose]?.text === "(" ? afterIndirectClose : -1;
+    }
+    return -1;
   };
 
   // Locate every valid direct or member call to `defineMachine` (or tracked alias)
@@ -1530,7 +1573,7 @@ function scanLexedCorrelatedMachines(
       tokens[i - 1]?.text !== "?."
     ) {
       const prev = tokens[i - 1]?.text;
-      const directParen = findCallOpenParen(i + 1);
+      const directParen = findCallOpenParen(i + 1, i);
       // Allow `typeof defineMachine` inside TypeScript type annotations (e.g. `Parameters<typeof defineMachine>[0]`) when not called
       if (typeIndices.has(i) && prev === "typeof" && directParen === -1) {
         accountedCallNameIndices.add(i);
@@ -1546,7 +1589,7 @@ function scanLexedCorrelatedMachines(
       const dot = tokens[i + 1]?.text;
       const member = tokens[i + 2];
       const nsParen =
-        (dot === "." || dot === "?.") && member?.kind === "id" ? findCallOpenParen(i + 3) : -1;
+        (dot === "." || dot === "?.") && member?.kind === "id" ? findCallOpenParen(i + 3, i) : -1;
       // Never skip runtime calls (`fsm.defineMachine(...)` or `fsm.defineMachine?.(...)`) even if misclassified into `typeIndices`
       if (
         nsParen === -1 &&
@@ -1635,7 +1678,12 @@ function scanLexedCorrelatedMachines(
       continue;
     }
 
-    const inspection = inspectConfigObjectTokens(tokens, openParen + 1, closeConfigBrace);
+    const inspection = inspectConfigObjectTokens(
+      tokens,
+      openParen + 1,
+      closeConfigBrace,
+      cjsSingleExports,
+    );
     if (inspection.errorReason !== null) {
       offences.push({
         file,
@@ -1761,6 +1809,7 @@ function extractModuleSpecifiersFast(sourceText: string): {
   readonly relative: string[];
   readonly bare: string[];
   readonly nonCommentCode?: string | undefined;
+  readonly hasBrainfsmStringLiteral?: boolean | undefined;
 } {
   const relativeSpecs = new Set<string>();
   const bareSpecs = new Set<string>();
@@ -1781,9 +1830,11 @@ function extractModuleSpecifiersLexed(sourceText: string): {
   readonly relative: string[];
   readonly bare: string[];
   readonly nonCommentCode: string;
+  readonly hasBrainfsmStringLiteral: boolean;
 } {
   const relativeSpecs = new Set<string>();
   const bareSpecs = new Set<string>();
+  let hasBrainfsmStringLiteral = false;
   const recordCandidate = (rawSpec: string): void => {
     const spec = stripModuleQueryAndHash(decodeCodePointEscapes(rawSpec));
     if (spec.length === 0 || spec.length > 256 || spec.includes("\n") || spec.includes("\r")) {
@@ -1800,6 +1851,14 @@ function extractModuleSpecifiersLexed(sourceText: string): {
   if (lexed.ok) {
     const code = lexed.code;
     for (const [quotePos, decoded] of lexed.stringLiterals) {
+      if (
+        decoded === "brainfsm" ||
+        decoded.startsWith("brainfsm/") ||
+        decoded === "brainfsm.internal" ||
+        decoded === "defineMachine"
+      ) {
+        hasBrainfsmStringLiteral = true;
+      }
       let k = quotePos - 1;
       while (k >= 0 && /\s/.test(code[k] ?? "")) k--;
       const prevChar = code[k] ?? "";
@@ -1825,6 +1884,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
       relative: Array.from(relativeSpecs),
       bare: Array.from(bareSpecs),
       nonCommentCode: code,
+      hasBrainfsmStringLiteral,
     };
   }
 
@@ -1856,6 +1916,8 @@ function extractModuleSpecifiersLexed(sourceText: string): {
     relative: Array.from(relativeSpecs),
     bare: Array.from(bareSpecs),
     nonCommentCode: sourceText,
+    hasBrainfsmStringLiteral:
+      sourceText.includes("brainfsm.internal") || sourceText.includes("defineMachine"),
   };
 }
 
@@ -2185,6 +2247,7 @@ export async function scanCorrelatedMachines(
     "<namespace-evasion>",
     "<dynamic>",
     "<dynamic-evasion>",
+    "<symbol-forgery>",
     "<lexer>",
     "<lexer-parity>",
   ]);
@@ -2471,6 +2534,7 @@ export async function scanCorrelatedMachines(
               );
               codeMentionsBrainfsm =
                 specMentionsBrainfsm ||
+                Boolean(extractedSpecs.hasBrainfsmStringLiteral) ||
                 decodedCode.includes("brainfsm") ||
                 decodedCode.includes("defineMachine");
             }

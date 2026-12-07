@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,308` B tree-shaken gzip (`3,064` B bundled ESM closure, `3,053` B raw `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`).
+- **Core Guarantees**: `0` runtime dependencies, `2,308` B tree-shaken gzip, `3,064` B bundled ESM closure (`3,053` B `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -20,9 +20,9 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 ## Why Entity State Machines Break in Production
 
-Most JavaScript state machine libraries model UI actors inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
+Libraries designed for UI actors (`xstate`, `robot3`, `@zag-js/core`) model state inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
 
-Five failure modes appear when in-memory FSMs or `switch` statements drive database rows (each pinned by the `20` reference machines in `tests/fixtures/production-machines.ts`):
+Five failure modes appear when in-memory FSMs or `switch` statements drive database rows. The `20` reference machines in `tests/fixtures/production-machines.ts` pin each case:
 
 ### 1. Pre-CAS Phantom Logs and Duplicate Side Effects
 
@@ -64,7 +64,7 @@ Hand-rolled status columns and basic FSM tables allow non-terminal states that c
 
 During incident triage, transition logs without entity IDs (`runId`, `workspaceId`) cannot be traced, while logging raw ORM rows can trigger throwing lazy getters or let row columns overwrite envelope keys such as `organizationId`, `userId`, or `requestId`.
 
-`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors) in `safeCorrelate`, reserves runner `error` and `effect` log fields in `createRunner` and `assertCorrelatedMachines`, reads up to `32` own data descriptors (`K4`) via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and verifies static member-access projections across every machine file in CI.
+`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors) in `safeCorrelate`, and reserves runner `error` and `effect` log fields in `createRunner` and `assertCorrelatedMachines`. `safeCorrelate` keeps up to `32` own data properties (`K4`) via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and `assertCorrelatedMachines` verifies static member-access projections across every machine file in CI.
 
 ## 60-Second Quickstart
 
@@ -140,7 +140,7 @@ export const researchRunMachine = defineMachine({
 ```ts
 const canCancel = researchRunMachine.can(run.status, "CANCEL", run);
 const allDeclaredEvents = researchRunMachine.validEvents(run.status); // O(1) pre-frozen tuple
-const guardPassingEvents = researchRunMachine.validEvents(run.status, run); // evaluates parameterless guards against run
+const guardPassingEvents = researchRunMachine.validEvents(run.status, run); // evaluates context-only guards against run (keeps payload-carrying events included)
 ```
 
 ### 3. Execute atomic CAS transitions in your backend (`brainfsm/runner`)
@@ -186,7 +186,9 @@ await assertCorrelatedMachines({ rootDir: "src/machines" });
 const diagram = toMermaid(researchRunMachine);
 ```
 
-Named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`. Point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine module directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default) so its static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components. Author projections as ES exports (`export const correlateX = ...` in `.ts`/`.mts`/`.cts`/`.js`/`.mjs`, compiling TypeScript to CJS when needed rather than assigning `module.exports` in hand-written `.cjs` files).
+- **Mermaid guard labels**: named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
+- **Machine module root**: point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default) so static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components.
+- **Projection exports**: author projections as top-level exports (`export const correlateX = ...` in ESM/TypeScript or `const correlateX = ...; export = { correlateX, ... }` in `.cts` under `verbatimModuleSyntax`).
 
 ## Architecture and Measured Benchmarks
 
@@ -240,9 +242,9 @@ pnpm bench                 # Vitest v5 bench.compare statistical comparison
 
 ### Why Single-Thread V8 Beats Rust N-API FFI and `worker_threads`
 
-1. **Pure V8 table lookup costs `13.45` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `80 to 250` ns before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+1. **Pure V8 table lookup costs `13.45` ns.** Crossing a Node N-API boundary with JS object and string marshaling typically costs tens to hundreds of nanoseconds before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
 2. **Cross-thread IPC costs `12,964.86` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`963.9x` slower** than evaluating the transition inline on the calling V8 thread.
-3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads. (Gzipped bundle sizes above are deterministic; latency medians come from a single-host Apple Silicon Node run and vary across hardware.)
+3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads. Gzipped bundle sizes above are deterministic; latency medians come from one Apple Silicon Node host and vary across hardware.
 
 ## Persistence Adapters
 
@@ -859,7 +861,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 
 Every `BrainFsmError` subclass exposes a stable `err.code` (`BrainFsmErrorCode`) string discriminant alongside `instanceof`. Across mixed ESM/CJS or bundled module graphs where separate copies of a package can exist, check `typeof err === "object" && err !== null && "code" in err` (for example `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`).
 
-`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the caller supplies the payload. Use `AdapterFor<typeof machine, Key, Token, Row>` and `EffectsFor<typeof machine, Key, Row>` to type adapters and effect handler maps directly from a machine definition, and `CorrelationObject` when annotating `correlate` return types explicitly. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
+`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the caller supplies the payload, or `machine.assert(state, event, ctx, eventPayload)` to validate synchronously and throw `NoTransitionError` / `GuardBlockedError` without returning a result object. Use `AdapterFor<typeof machine, Key, Token, Row>` and `EffectsFor<typeof machine, Key, Row>` to type adapters and effect handler maps directly from a machine definition (`EffectHandler` receives `payload: undefined` for `null`-declared events), and `CorrelationObject` when annotating `correlate` return types explicitly. Subpath exports ship both `.d.mts` (ESM) and `.d.cts` (CJS) declarations for `moduleResolution: "bundler" | "nodenext" | "node16"`. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
 
 ## License
 

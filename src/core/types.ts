@@ -71,13 +71,17 @@ export interface SharedTransitionBlock<
   };
 }
 
-export type CorrelationObject = object & {
+type NonBuiltinCorrelationShape = {
   readonly [Symbol.iterator]?: never;
   readonly [Symbol.toStringTag]?: never;
   readonly [Symbol.toPrimitive]?: never;
   readonly [Symbol.match]?: never;
   readonly [Symbol.hasInstance]?: never;
 };
+
+export type CorrelationObject =
+  | ({ readonly [key: string]: unknown } & NonBuiltinCorrelationShape)
+  | (object & NonBuiltinCorrelationShape);
 
 export interface MachineConfig<
   Ctx,

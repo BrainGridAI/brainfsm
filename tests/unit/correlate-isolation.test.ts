@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROTECTED_KEYS, safeCorrelate } from "../../src/index.js";
+import { defineMachine, PROTECTED_KEYS, safeCorrelate } from "../../src/index.js";
 import { PROTECTED_SET, RUNNER_RESERVED_KEY_SET } from "../../src/testing/scanner-rules.js";
 
 describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
@@ -225,5 +225,45 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     for (const protoKey of Object.getOwnPropertyNames(Object.prototype)) {
       expect(RUNNER_RESERVED_KEY_SET.has(protoKey)).toBe(true);
     }
+
+    // Verify runtime runner RESERVED_LOG_KEYS strips all 21 PROTECTED_KEYS + "error" + "effect" on committed logs
+    const { createRunner } = await import("../../src/runner/index.js");
+    const loggedMeta: Array<Record<string, unknown>> = [];
+    const reservedProbeMachine = defineMachine({
+      name: "reservedProbe",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      correlate: () => ({
+        error: "forged-err",
+        effect: "forged-eff",
+        organizationId: "forged-org",
+        safeId: "entity-7",
+      }),
+    });
+    const probeRunner = createRunner(reservedProbeMachine, {
+      logger: {
+        info(_msg, meta) {
+          if (meta) loggedMeta.push(meta);
+        },
+        warn() {},
+        error() {},
+      },
+      adapter: {
+        async load() {
+          return { state: "A" as const, ctx: {}, row: {} };
+        },
+        async compareAndSet() {
+          return { applied: true, row: {} };
+        },
+      },
+    });
+    await probeRunner.dispatch("k1", "GO");
+    expect(loggedMeta).toHaveLength(1);
+    expect(loggedMeta[0]?.safeId).toBe("entity-7");
+    expect(loggedMeta[0]?.error).toBeUndefined();
+    expect(loggedMeta[0]?.effect).toBeUndefined();
+    expect(loggedMeta[0]?.organizationId).toBeUndefined();
   });
 });

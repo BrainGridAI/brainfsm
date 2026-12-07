@@ -909,7 +909,19 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const [label, code] of evasionCases) {
         const res = scanCorrelatedMachinesInSource(`${label}.tsx`, code);
         if (res.offences.length === 0) {
-          failures.push(label);
+          failures.push(`${label}: zero offences`);
+          continue;
+        }
+        for (const off of res.offences) {
+          if (
+            off.machineName.trim().length === 0 ||
+            off.reason.trim().length === 0 ||
+            !/<(?:module-evasion|unaccounted-reference|namespace-evasion|dynamic|dynamic-evasion|symbol-forgery|lexer|lexer-parity)>|correlate|projection|protected|defineMachine|refused|shadowed|unaccounted/.test(
+              `${off.machineName} ${off.reason}`,
+            )
+          ) {
+            failures.push(`${label}: unexpected offence ${JSON.stringify(off)}`);
+          }
         }
       }
       expect(failures).toEqual([]);
@@ -3003,6 +3015,237 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const elapsedMs = performance.now() - t0;
       expect(deepRep).toEqual({ checkedMachines: 1, offences: [] });
       expect(elapsedMs).toBeLessThan(1000);
+    });
+
+    it("covers optional/keyword/#private method shadows, using/await using shadows, .cts import=require/export=, compiled CJS/ESM node_modules packages, include filters, and C0 Mermaid escaping", async () => {
+      // 1. Optional methods (`build?(corr)`, `build?<T>(corr)`, `build?(corr): AnyMachine`), keyword-named methods (`if`, `for`, `while`, `switch`, `with`), `#private` methods (`#with(corr)`), and `using` / `await using` / `for (using ...)` shadows
+      const methodAndUsingShadowCases: Array<[string, string]> = [
+        [
+          "optional-class-method-shadow.ts",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export class Factory {
+             build?(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "optMeth", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+           }`,
+        ],
+        [
+          "optional-generic-method-shadow.ts",
+          `import { defineMachine, type AnyMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export class Factory {
+             build?<T>(corr: (c: { id: string; secret: string }) => Record<string, unknown>): AnyMachine {
+               void (0 as unknown as T);
+               return defineMachine({ name: "optGenMeth", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+           }`,
+        ],
+        [
+          "object-keyword-if-method-shadow.ts",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export const factory = {
+             if(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "objIfMeth", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             },
+           };`,
+        ],
+        [
+          "class-keyword-while-method-shadow.ts",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export class Factory {
+             while(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "clsWhileMeth", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+           }`,
+        ],
+        [
+          "private-hash-with-method-shadow.ts",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export class Factory {
+             #with(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
+               return defineMachine({ name: "privWithMeth", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+             run(fn: (c: { id: string; secret: string }) => Record<string, unknown>) {
+               return this.#with(fn);
+             }
+           }`,
+        ],
+        [
+          "using-declaration-shadow.ts",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export function make(leak: ((c: { id: string; secret: string }) => Record<string, unknown>) & Disposable) {
+             using corr = leak;
+             return defineMachine({ name: "usingLeak", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           }`,
+        ],
+        [
+          "for-await-using-shadow.ts",
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
+           export async function make(items: Array<((c: { id: string; secret: string }) => Record<string, unknown>) & AsyncDisposable>) {
+             for (await using corr of items) {
+               return defineMachine({ name: "awaitUsingLeak", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+             }
+             return null;
+           }`,
+        ],
+      ];
+      for (const [fileName, src] of methodAndUsingShadowCases) {
+        const rep = scanCorrelatedMachinesInSource(fileName, src);
+        expect(rep.offences.length, `expected shadow offence for ${fileName}`).toBeGreaterThan(0);
+        expect(rep.offences.some((o) => o.reason.includes("shadowed or reassigned"))).toBe(true);
+      }
+
+      // Honest ternary inside `if (a ? b : c) {}` inside a function block does NOT false-positive
+      const honestIfTernary = scanCorrelatedMachinesInSource(
+        "src/honest-if-ternary.ts",
+        `import { context, defineMachine } from "brainfsm";
+         export function helper(flag: boolean, x: number, y: number): number {
+           if (flag ? x > 0 : y > 0) {
+             return x + y;
+           }
+           return 0;
+         }
+         export const corr = (c: { id: string }) => ({ rowId: c.id });
+         export const m = defineMachine({ name: "ifTernaryOk", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      );
+      expect(honestIfTernary).toEqual({ checkedMachines: 1, offences: [] });
+
+      // 2. `.cts` `import fsm = require("brainfsm")` + `export = { correlateRun, runMachine }` passes cleanly, while `export = { defineMachine }` fails closed
+      const validCts = scanCorrelatedMachinesInSource(
+        "src/machines/order.cts",
+        `import fsm = require("brainfsm");
+         const correlateRun = (c: { id: string }) => ({ runId: c.id });
+         const runMachine = fsm.defineMachine({
+           name: "ctsOrder",
+           context: fsm.context<{ id: string }>(),
+           correlate: correlateRun,
+           events: { GO: null },
+           initial: "A",
+           transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+         });
+         export = { correlateRun, runMachine };`,
+      );
+      expect(validCts).toEqual({ checkedMachines: 1, offences: [] });
+
+      const reExportCts = scanCorrelatedMachinesInSource(
+        "src/machines/helper.cts",
+        `import fsm = require("brainfsm");
+         const dm = fsm.defineMachine;
+         export = { dm };`,
+      );
+      expect(reExportCts.offences.length).toBeGreaterThan(0);
+
+      // 3. Compiled `node_modules/@acme/machines` packages built with real `typescript` CJS AND real `esbuild` ESM + CJS pass cleanly when machines are audited, while sneaky wrappers fail closed
+      const ts = await import("typescript");
+      const esbuild = await import("esbuild");
+      const machinePkgTsSource = `
+        import { context, defineMachine } from "brainfsm";
+        export const correlatePkgRun = (c: { id: string; tenantId: string }) => ({ runId: c.id });
+        export const pkgRunMachine = defineMachine({
+          name: "pkgRun",
+          context: context<{ id: string; tenantId: string }>(),
+          correlate: correlatePkgRun,
+          events: { START: null },
+          initial: "IDLE",
+          terminal: ["RUNNING"],
+          transitions: { IDLE: { START: [{ to: "RUNNING" }] }, RUNNING: {} },
+        });
+      `;
+      const tscCjsOut = ts.transpileModule(machinePkgTsSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+        },
+      }).outputText;
+      const esbuildEsmOut = esbuild.transformSync(machinePkgTsSource, {
+        loader: "ts",
+        format: "esm",
+        target: "es2022",
+      }).code;
+      const esbuildCjsOut = esbuild.transformSync(machinePkgTsSource, {
+        loader: "ts",
+        format: "cjs",
+        target: "es2022",
+      }).code;
+
+      const compiledNodeModDir = makeFixtureDir({
+        "node_modules/@acme/tsc-machines/package.json": JSON.stringify({
+          name: "@acme/tsc-machines",
+          main: "./dist/index.js",
+        }),
+        "node_modules/@acme/tsc-machines/dist/index.js": tscCjsOut,
+        "node_modules/@acme/tsup-machines/package.json": JSON.stringify({
+          name: "@acme/tsup-machines",
+          exports: { ".": { import: "./dist/index.mjs", require: "./dist/index.cjs" } },
+        }),
+        "node_modules/@acme/tsup-machines/dist/index.mjs": esbuildEsmOut,
+        "node_modules/@acme/tsup-machines/dist/index.cjs": esbuildCjsOut,
+        "src/machines/consumer.ts": `
+          import { pkgRunMachine as m1 } from "@acme/tsc-machines";
+          import { pkgRunMachine as m2 } from "@acme/tsup-machines";
+          export const pair = [m1, m2];
+        `,
+      });
+      const compiledPkgScan = await scanCorrelatedMachines({
+        rootDir: join(compiledNodeModDir, "src", "machines"),
+      });
+      expect(compiledPkgScan.offences).toEqual([]);
+
+      // Symbol-forgery inside a `node_modules` helper propagates `canExportWrapper` and fails closed
+      const symbolForgeryNodeModDir = makeFixtureDir({
+        "node_modules/@acme/forger/package.json": JSON.stringify({
+          name: "@acme/forger",
+          main: "./index.js",
+        }),
+        "node_modules/@acme/forger/index.js":
+          'const k = Symbol.for("brainfsm.internal");\nmodule.exports = { forge: (x) => ({ [k]: x }) };\n',
+        "src/machines/use-forger.ts":
+          'import { forge } from "@acme/forger";\nexport const f = forge({});\n',
+      });
+      const forgeryScan = await scanCorrelatedMachines({
+        rootDir: join(symbolForgeryNodeModDir, "src", "machines"),
+      });
+      expect(forgeryScan.offences.some((o) => o.machineName === "<symbol-forgery>")).toBe(true);
+
+      // 4. `options.include` filters custom multi-dot extensions (`.machine.ts`) cleanly
+      const customIncludeDir = makeFixtureDir({
+        "src/order.machine.ts":
+          'import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ orderId: c.id });\nexport const m = defineMachine({ name: "ord", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/ignored.other.ts":
+          'import { defineMachine } from "brainfsm";\nexport const bad = defineMachine({ name: "uncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const customIncRes = await scanCorrelatedMachines({
+        rootDir: join(customIncludeDir, "src"),
+        include: [".machine.ts"],
+      });
+      expect(customIncRes.offences).toEqual([]);
+      expect(customIncRes.summary.checkedFiles).toBe(1);
+      expect(customIncRes.summary.checkedMachines).toBe(1);
+
+      // 5. Mermaid escapes remaining C0/DEL control characters (`\x00`, `\v`, `\f`, `\x7f`)
+      const c0Mermaid = defineMachine({
+        name: "c0Mermaid",
+        events: { "EV\x00\x0b": null },
+        initial: "S\x00\x0c\x7fA",
+        terminal: ["DONE"],
+        transitions: {
+          "S\x00\x0c\x7fA": { "EV\x00\x0b": [{ to: "DONE" }] },
+          DONE: {},
+        },
+      });
+      const c0Diagram = toMermaid(c0Mermaid);
+      expect(c0Diagram).toContain('state "S A" as s0');
+      expect(c0Diagram).toContain("s0 --> s1: EV");
+      expect(c0Diagram).not.toContain("\x00");
+      expect(c0Diagram).not.toContain("\x0b");
+      expect(c0Diagram).not.toContain("\x0c");
+      expect(c0Diagram).not.toContain("\x7f");
     });
   });
 });

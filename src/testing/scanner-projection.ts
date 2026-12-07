@@ -570,15 +570,252 @@ function extractArrowReturnedObjectRange(
   return null;
 }
 
+function isVoidZeroPreambleRhs(tokens: readonly CodeToken[], startIdx: number): boolean {
+  let cur = startIdx;
+  while (
+    tokens[cur]?.text === "exports" &&
+    tokens[cur + 1]?.text === "." &&
+    tokens[cur + 2]?.kind === "id" &&
+    tokens[cur + 3]?.text === "=" &&
+    tokens[cur + 4]?.text !== "="
+  ) {
+    cur += 4;
+  }
+  return tokens[cur]?.text === "void" && tokens[cur + 1]?.text === "0";
+}
+
+export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): ReadonlySet<string> {
+  const counts = new Map<string, number>();
+  let hasDynamicExportsWrite = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]?.text;
+    // Refuse trusting `exports.<id>` if dynamic bracket writes (`exports[k] = ...` / `module.exports[k] = ...`) exist
+    if (
+      t === "exports" &&
+      tokens[i + 1]?.text === "[" &&
+      (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module")
+    ) {
+      const closeB = findMatchingIndex(tokens, i + 1, "[", "]");
+      if (closeB !== -1 && isDirectAssignmentOrUpdateAt(tokens, closeB + 1)) {
+        hasDynamicExportsWrite = true;
+      }
+    }
+    // `Object.defineProperty(exports, "<id>", ...)` (except `"__esModule"`) counts as a dynamic/getter export definition
+    if (
+      t === "defineProperty" &&
+      tokens[i - 1]?.text === "." &&
+      tokens[i + 1]?.text === "(" &&
+      tokens[i + 2]?.text === "exports" &&
+      tokens[i + 3]?.text === "," &&
+      tokens[i + 4]?.kind === "str"
+    ) {
+      const propName = tokens[i + 4]?.text ?? "";
+      if (propName !== "__esModule") {
+        counts.set(propName, (counts.get(propName) ?? 0) + 2);
+      }
+    }
+    // `exports.<id> = ...` or `module.exports.<id> = ...`
+    if (
+      t === "exports" &&
+      tokens[i + 1]?.text === "." &&
+      tokens[i + 2]?.kind === "id" &&
+      (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module") &&
+      isDirectAssignmentOrUpdateAt(tokens, i + 3)
+    ) {
+      const propName = tokens[i + 2]?.text ?? "";
+      if (
+        tokens[i + 3]?.text === "=" &&
+        tokens[i + 4]?.text !== "=" &&
+        isVoidZeroPreambleRhs(tokens, i + 4)
+      ) {
+        continue;
+      }
+      counts.set(propName, (counts.get(propName) ?? 0) + 1);
+    }
+  }
+
+  if (hasDynamicExportsWrite) return new Set();
+  const single = new Set<string>();
+  for (const [name, count] of counts) {
+    if (count === 1) single.add(name);
+  }
+  return single;
+}
+
+function collectShorthandExportObjectNames(
+  tokens: readonly CodeToken[],
+  openBraceIdx: number,
+  closeBraceIdx: number,
+  allowArrowGetterToSameName: boolean,
+  out: Set<string>,
+): void {
+  let k = openBraceIdx + 1;
+  while (k < closeBraceIdx) {
+    const item = tokens[k];
+    if (!item || item.text === ",") {
+      k++;
+      continue;
+    }
+    if (item.text === "{" || item.text === "(" || item.text === "[") {
+      const closer = item.text === "{" ? "}" : item.text === "(" ? ")" : "]";
+      const subClose = findMatchingIndex(tokens, k, item.text, closer);
+      if (subClose === -1) break;
+      k = subClose + 1;
+      continue;
+    }
+    if (item.kind === "id") {
+      const next = tokens[k + 1]?.text;
+      if (next === "," || k + 1 === closeBraceIdx) {
+        out.add(item.text);
+        k += 2;
+        continue;
+      }
+      if (next === ":") {
+        if (
+          tokens[k + 2]?.kind === "id" &&
+          tokens[k + 2]?.text === item.text &&
+          (tokens[k + 3]?.text === "," || k + 3 === closeBraceIdx)
+        ) {
+          out.add(item.text);
+          k += 4;
+          continue;
+        }
+        if (
+          allowArrowGetterToSameName &&
+          tokens[k + 2]?.text === "(" &&
+          tokens[k + 3]?.text === ")" &&
+          tokens[k + 4]?.text === "=>" &&
+          tokens[k + 5]?.kind === "id" &&
+          tokens[k + 5]?.text === item.text &&
+          (tokens[k + 6]?.text === "," || k + 6 === closeBraceIdx)
+        ) {
+          out.add(item.text);
+          k += 7;
+          continue;
+        }
+      }
+    }
+    // Advance to next top-level comma inside `{ ... }`
+    while (k < closeBraceIdx && tokens[k]?.text !== ",") {
+      const st = tokens[k]?.text;
+      if (st === "{" || st === "(" || st === "[") {
+        const closer = st === "{" ? "}" : st === "(" ? ")" : "]";
+        const subClose = findMatchingIndex(tokens, k, st, closer);
+        if (subClose === -1) return;
+        k = subClose + 1;
+        continue;
+      }
+      k++;
+    }
+    k++;
+  }
+}
+
+function parseArrowProjectionFromRhs(
+  tokens: readonly CodeToken[],
+  varName: string,
+  declIdx: number,
+  rhsStartIdx: number,
+): ExportedProjectionInfo | null {
+  const rhs = skipBalancedAngleBrackets(tokens, rhsStartIdx);
+  let paramSpec: ParsedParamSpec | null = null;
+  let arrowIdx = -1;
+
+  if (tokens[rhs]?.kind === "id" && tokens[rhs + 1]?.text === "=>") {
+    paramSpec = {
+      ok: true,
+      rootParam: tokens[rhs]?.text ?? null,
+      destructuredVars: new Set(),
+    };
+    arrowIdx = rhs + 1;
+  } else if (tokens[rhs]?.text === "(") {
+    const closeParen = findMatchingIndex(tokens, rhs, "(", ")");
+    if (closeParen !== -1) {
+      let scanArrow = closeParen + 1;
+      let ad = 0;
+      let bd = 0;
+      let pd = 0;
+      while (scanArrow < tokens.length) {
+        const st = tokens[scanArrow]?.text ?? "";
+        if (st === "=>" && ad === 0 && bd === 0 && pd === 0) {
+          arrowIdx = scanArrow;
+          break;
+        }
+        if ((st === ";" || st === ",") && ad === 0 && bd === 0 && pd === 0) break;
+        if (st === "<") ad++;
+        else if (st === ">" && ad > 0) ad--;
+        else if (st === "{") bd++;
+        else if (st === "}") bd--;
+        else if (st === "(") pd++;
+        else if (st === ")") pd--;
+        scanArrow++;
+      }
+      if (arrowIdx !== -1) {
+        paramSpec = parseProjectionParams(tokens, rhs, closeParen);
+      }
+    }
+  }
+
+  if (!paramSpec || arrowIdx === -1) {
+    return null;
+  }
+  if (!paramSpec.ok) {
+    return {
+      declIdx,
+      bodySpan: null,
+      valid: false,
+      reason: paramSpec.reason,
+    };
+  }
+
+  const objRange = extractArrowReturnedObjectRange(tokens, arrowIdx + 1);
+  if (!objRange) {
+    return {
+      declIdx,
+      bodySpan: null,
+      valid: false,
+      reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+    };
+  }
+  const objErr = validateProjectionObjectTokens(
+    tokens,
+    objRange.openBrace,
+    objRange.closeBrace,
+    paramSpec,
+  );
+  return objErr
+    ? { declIdx, bodySpan: null, valid: false, reason: objErr }
+    : { declIdx, bodySpan: [objRange.openBrace, objRange.closeBrace], valid: true };
+}
+
 export function parseExportedProjections(
   tokens: readonly CodeToken[],
+  allowCompiledModuleExports = false,
 ): ReadonlyMap<string, ExportedProjectionInfo> {
   const projections = new Map<string, ExportedProjectionInfo>();
   const locallyExportedNames = new Set<string>();
   const importedBindingNames = new Set<string>();
+  const cjsSingleExports = allowCompiledModuleExports
+    ? collectSingleAssignedCjsExports(tokens)
+    : new Set<string>();
+
+  let moduleExportsWriteCount = 0;
+  if (allowCompiledModuleExports) {
+    for (let i = 0; i < tokens.length; i++) {
+      if (
+        tokens[i]?.text === "module" &&
+        tokens[i + 1]?.text === "." &&
+        tokens[i + 2]?.text === "exports" &&
+        isDirectAssignmentOrUpdateAt(tokens, i + 3)
+      ) {
+        moduleExportsWriteCount++;
+      }
+    }
+  }
 
   // Pre-pass: collect imported binding names (so `import { corr } from "./x"; export { corr }` stays refused)
-  // and local `export { corr }` lists without `from "..."`.
+  // and local `export { corr }` / `export = { corr }` / compiled CJS export lists without `from "..."`.
   {
     let preBraceDepth = 0;
     for (let i = 0; i < tokens.length; i++) {
@@ -654,6 +891,87 @@ export function parseExportedProjections(
           }
         }
       }
+
+      // TypeScript `.cts`: `export = { correlateRun, runMachine }`
+      if (t === "export" && tokens[i + 1]?.text === "=" && tokens[i + 2]?.text === "{") {
+        const closeEqBrace = findMatchingIndex(tokens, i + 2, "{", "}");
+        if (closeEqBrace !== -1) {
+          collectShorthandExportObjectNames(
+            tokens,
+            i + 2,
+            closeEqBrace,
+            false,
+            locallyExportedNames,
+          );
+          i = closeEqBrace;
+          continue;
+        }
+      }
+
+      if (allowCompiledModuleExports) {
+        // `tsc --module commonjs`: `exports.correlateRun = correlateRun` / `module.exports.correlateRun = correlateRun`
+        if (
+          t === "exports" &&
+          tokens[i + 1]?.text === "." &&
+          tokens[i + 2]?.kind === "id" &&
+          (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module") &&
+          tokens[i + 3]?.text === "=" &&
+          tokens[i + 4]?.text !== "=" &&
+          moduleExportsWriteCount === 0
+        ) {
+          const propName = tokens[i + 2]?.text ?? "";
+          if (
+            cjsSingleExports.has(propName) &&
+            tokens[i + 4]?.kind === "id" &&
+            tokens[i + 4]?.text === propName &&
+            isArrowStatementEndToken(tokens[i + 5])
+          ) {
+            locallyExportedNames.add(propName);
+          }
+        }
+        // `module.exports = { correlateRun, ... }` (including esbuild `0 && (module.exports = { ... })`)
+        if (
+          t === "module" &&
+          tokens[i + 1]?.text === "." &&
+          tokens[i + 2]?.text === "exports" &&
+          tokens[i + 3]?.text === "=" &&
+          tokens[i + 4]?.text === "{" &&
+          moduleExportsWriteCount === 1
+        ) {
+          const closeModBrace = findMatchingIndex(tokens, i + 4, "{", "}");
+          if (closeModBrace !== -1) {
+            collectShorthandExportObjectNames(
+              tokens,
+              i + 4,
+              closeModBrace,
+              true,
+              locallyExportedNames,
+            );
+            i = closeModBrace;
+            continue;
+          }
+        }
+        // esbuild / tsup CJS export table: `__export(src_exports, { correlateRun: () => correlateRun, ... })`
+        if (
+          t === "__export" &&
+          tokens[i + 1]?.text === "(" &&
+          tokens[i + 2]?.kind === "id" &&
+          tokens[i + 3]?.text === "," &&
+          tokens[i + 4]?.text === "{"
+        ) {
+          const closeHelperBrace = findMatchingIndex(tokens, i + 4, "{", "}");
+          if (closeHelperBrace !== -1 && tokens[closeHelperBrace + 1]?.text === ")") {
+            collectShorthandExportObjectNames(
+              tokens,
+              i + 4,
+              closeHelperBrace,
+              true,
+              locallyExportedNames,
+            );
+            i = closeHelperBrace + 1;
+          }
+        }
+      }
     }
   }
 
@@ -671,13 +989,40 @@ export function parseExportedProjections(
     }
     if (moduleBraceDepth !== 0) continue;
 
+    // Inline compiled CJS export: `exports.correlateRun = (c) => ({ ... })`
+    if (
+      allowCompiledModuleExports &&
+      moduleExportsWriteCount === 0 &&
+      curText === "exports" &&
+      tokens[i + 1]?.text === "." &&
+      tokens[i + 2]?.kind === "id" &&
+      (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module") &&
+      tokens[i + 3]?.text === "=" &&
+      tokens[i + 4]?.text !== "="
+    ) {
+      const propName = tokens[i + 2]?.text ?? "";
+      if (
+        cjsSingleExports.has(propName) &&
+        !importedBindingNames.has(propName) &&
+        !projections.has(propName)
+      ) {
+        const parsedInline = parseArrowProjectionFromRhs(tokens, propName, i + 2, i + 4);
+        if (parsedInline !== null) {
+          projections.set(propName, parsedInline);
+          continue;
+        }
+      }
+    }
+
     let kwTok: CodeToken | undefined;
     let kwIdx = -1;
     if (curText === "export") {
       kwTok = tokens[i + 1];
       kwIdx = i + 1;
     } else if (
-      (curText === "function" || curText === "const") &&
+      (curText === "function" ||
+        curText === "const" ||
+        (allowCompiledModuleExports && curText === "var")) &&
       tokens[i - 1]?.text !== "export" &&
       tokens[i + 1]?.kind === "id" &&
       locallyExportedNames.has(tokens[i + 1]?.text ?? "") &&
@@ -775,7 +1120,10 @@ export function parseExportedProjections(
       continue;
     }
 
-    if (kwTok.text === "const" && tokens[kwIdx + 1]?.kind === "id") {
+    if (
+      (kwTok.text === "const" || (allowCompiledModuleExports && kwTok.text === "var")) &&
+      tokens[kwIdx + 1]?.kind === "id"
+    ) {
       const declIdx = kwIdx + 1;
       const varName = tokens[declIdx]?.text ?? "";
       let eqIdx = -1;
@@ -797,81 +1145,10 @@ export function parseExportedProjections(
         }
       }
       if (eqIdx === -1) continue;
-
-      const rhs = skipBalancedAngleBrackets(tokens, eqIdx + 1);
-      let paramSpec: ParsedParamSpec | null = null;
-      let arrowIdx = -1;
-
-      if (tokens[rhs]?.kind === "id" && tokens[rhs + 1]?.text === "=>") {
-        paramSpec = {
-          ok: true,
-          rootParam: tokens[rhs]?.text ?? null,
-          destructuredVars: new Set(),
-        };
-        arrowIdx = rhs + 1;
-      } else if (tokens[rhs]?.text === "(") {
-        const closeParen = findMatchingIndex(tokens, rhs, "(", ")");
-        if (closeParen !== -1) {
-          let scanArrow = closeParen + 1;
-          let ad = 0;
-          let bd = 0;
-          let pd = 0;
-          while (scanArrow < tokens.length) {
-            const st = tokens[scanArrow]?.text ?? "";
-            if (st === "=>" && ad === 0 && bd === 0 && pd === 0) {
-              arrowIdx = scanArrow;
-              break;
-            }
-            if ((st === ";" || st === ",") && ad === 0 && bd === 0 && pd === 0) break;
-            if (st === "<") ad++;
-            else if (st === ">" && ad > 0) ad--;
-            else if (st === "{") bd++;
-            else if (st === "}") bd--;
-            else if (st === "(") pd++;
-            else if (st === ")") pd--;
-            scanArrow++;
-          }
-          if (arrowIdx !== -1) {
-            paramSpec = parseProjectionParams(tokens, rhs, closeParen);
-          }
-        }
+      const parsedArrow = parseArrowProjectionFromRhs(tokens, varName, declIdx, eqIdx + 1);
+      if (parsedArrow !== null) {
+        projections.set(varName, parsedArrow);
       }
-
-      if (!paramSpec || arrowIdx === -1) {
-        continue;
-      }
-      if (!paramSpec.ok) {
-        projections.set(varName, {
-          declIdx,
-          bodySpan: null,
-          valid: false,
-          reason: paramSpec.reason,
-        });
-        continue;
-      }
-
-      const objRange = extractArrowReturnedObjectRange(tokens, arrowIdx + 1);
-      if (!objRange) {
-        projections.set(varName, {
-          declIdx,
-          bodySpan: null,
-          valid: false,
-          reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
-        });
-        continue;
-      }
-      const objErr = validateProjectionObjectTokens(
-        tokens,
-        objRange.openBrace,
-        objRange.closeBrace,
-        paramSpec,
-      );
-      projections.set(
-        varName,
-        objErr
-          ? { declIdx, bodySpan: null, valid: false, reason: objErr }
-          : { declIdx, bodySpan: [objRange.openBrace, objRange.closeBrace], valid: true },
-      );
     }
   }
 
@@ -943,14 +1220,40 @@ function skipBackwardDecorator(tokens: readonly CodeToken[], endIdx: number): nu
   return tokens[k]?.text === "@" ? k - 1 : endIdx;
 }
 
+const OBJECT_LITERAL_PRECEDING_TOKENS = new Set([
+  "=",
+  "(",
+  "[",
+  ",",
+  "?",
+  "return",
+  "throw",
+  "yield",
+  "await",
+  "&&",
+  "||",
+  "??",
+  "+",
+  "-",
+  "!",
+  "~",
+  "void",
+  "typeof",
+  "delete",
+  "in",
+  "of",
+]);
+
 function isClassOrObjectMethodHeader(
   tokens: readonly CodeToken[],
   code: string,
   openParenIdx: number,
-  enclosingBraceDepth: number,
+  enclosingBraceKind: "classOrObj" | "block" | undefined,
 ): boolean {
-  if (enclosingBraceDepth < 1) return false;
+  if (enclosingBraceKind === undefined) return false;
   let k = openParenIdx - 1;
+  // Optional method marker `build?(...)` or `build?<T>(...)`
+  if (tokens[k]?.text === "?") k--;
   if (tokens[k]?.text === ">") {
     let ad = 1;
     k--;
@@ -959,6 +1262,7 @@ function isClassOrObjectMethodHeader(
       else if (tokens[k]?.text === "<") ad--;
       k--;
     }
+    if (tokens[k]?.text === "?") k--;
   }
   if (tokens[k]?.text === "]") {
     let kd = 1;
@@ -970,13 +1274,16 @@ function isClassOrObjectMethodHeader(
     }
   } else if (tokens[k]?.kind === "id" || tokens[k]?.kind === "str" || tokens[k]?.kind === "num") {
     const nameTok = tokens[k]?.text ?? "";
+    const isPrivateHash = tokens[k - 1]?.text === "#";
     if (
-      nameTok === "if" ||
-      nameTok === "for" ||
-      nameTok === "while" ||
-      nameTok === "switch" ||
-      nameTok === "catch" ||
-      nameTok === "with"
+      !isPrivateHash &&
+      enclosingBraceKind !== "classOrObj" &&
+      (nameTok === "if" ||
+        nameTok === "for" ||
+        nameTok === "while" ||
+        nameTok === "switch" ||
+        nameTok === "catch" ||
+        nameTok === "with")
     ) {
       return false;
     }
@@ -1022,15 +1329,64 @@ export function collectParamListSpans(
   isJsOnlyFile = false,
 ): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  let braceDepth = 0;
+  const braceStack: Array<"classOrObj" | "block"> = [];
+  let pendingClassHeader = false;
+  let classHdrParenDepth = 0;
+  let classHdrBracketDepth = 0;
+  let classHdrAngleDepth = 0;
+
   for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i]?.text;
+    const t = tokens[i]?.text ?? "";
+    if (
+      t === "class" &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?." &&
+      tokens[i + 1]?.text !== ":"
+    ) {
+      pendingClassHeader = true;
+      classHdrParenDepth = 0;
+      classHdrBracketDepth = 0;
+      classHdrAngleDepth = 0;
+      continue;
+    }
+    if (pendingClassHeader) {
+      if (t === "(") classHdrParenDepth++;
+      else if (t === ")" && classHdrParenDepth > 0) classHdrParenDepth--;
+      else if (t === "[") classHdrBracketDepth++;
+      else if (t === "]" && classHdrBracketDepth > 0) classHdrBracketDepth--;
+      else if (t === "<") classHdrAngleDepth++;
+      else if (t === ">" && classHdrAngleDepth > 0) classHdrAngleDepth--;
+      else if (
+        t === ";" &&
+        classHdrParenDepth === 0 &&
+        classHdrBracketDepth === 0 &&
+        classHdrAngleDepth === 0
+      ) {
+        pendingClassHeader = false;
+      }
+    }
     if (t === "{") {
-      braceDepth++;
+      if (
+        pendingClassHeader &&
+        classHdrParenDepth === 0 &&
+        classHdrBracketDepth === 0 &&
+        classHdrAngleDepth === 0
+      ) {
+        braceStack.push("classOrObj");
+        pendingClassHeader = false;
+      } else {
+        const prev = tokens[i - 1]?.text ?? "";
+        const enclosing = braceStack[braceStack.length - 1];
+        const isObjLiteral =
+          OBJECT_LITERAL_PRECEDING_TOKENS.has(prev) ||
+          (prev === ":" && enclosing === "classOrObj") ||
+          (prev === "default" && tokens[i - 2]?.text === "export");
+        braceStack.push(isObjLiteral ? "classOrObj" : "block");
+      }
       continue;
     }
     if (t === "}") {
-      if (braceDepth > 0) braceDepth--;
+      if (braceStack.length > 0) braceStack.pop();
       continue;
     }
     if (t === "function") {
@@ -1052,7 +1408,12 @@ export function collectParamListSpans(
     if (t === "(") {
       const closeParen = findMatchingIndex(tokens, i, "(", ")");
       if (closeParen !== -1) {
-        const isMethod = isClassOrObjectMethodHeader(tokens, code, i, braceDepth);
+        const isMethod = isClassOrObjectMethodHeader(
+          tokens,
+          code,
+          i,
+          braceStack[braceStack.length - 1],
+        );
         const afterClose = tokens[closeParen + 1]?.text ?? "";
         if (afterClose === "=>") {
           spans.push([i, closeParen]);
@@ -1412,11 +1773,12 @@ export function isProjectionNameShadowed(
 
     if (prev === "." || prev === "?.") continue;
 
-    // Direct declaration, import alias, single-arg arrow parameter, prefix/postfix update, or any `=` / `op=` assignment
+    // Direct declaration (`const`, `let`, `var`, `using`, `await using`), import alias, single-arg arrow parameter, prefix/postfix update, or any `=` / `op=` assignment
     if (
       prev === "const" ||
       prev === "let" ||
       prev === "var" ||
+      prev === "using" ||
       prev === "function" ||
       (prev === "*" && tokens[i - 2]?.text === "function") ||
       prev === "class" ||

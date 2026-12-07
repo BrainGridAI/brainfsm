@@ -67,9 +67,10 @@ function escapeMermaidQuotedLabel(value: string): string {
     return value.length === 0 ? "#32;" : Array.from(value, (c) => `#${c.charCodeAt(0)};`).join("");
   }
   // AC10.3 preserves readable `:` inside quoted state labels (`state "state: legacy-v1" as s2`),
-  // escaping `:` to `#58;` only when Mermaid's `style` / `classDef` preprocessor could match it.
+  // escaping `:` to `#58;` when the substring `style` or `classDef` appears in the label.
   const needsColonEntity = /style|classdef/i.test(value);
-  const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\t\r\n\u2028\u2029]+/g, (match) => {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
+  const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\x00-\x1f\x7f\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "#") return "#35;";
     if (match === '"') return "#quot;";
@@ -86,7 +87,8 @@ function escapeMermaidQuotedLabel(value: string): string {
 }
 
 function sanitizeInlineSegment(value: string): string {
-  const escaped = value.replace(/%%|-->|[#"\\:;<>[\]/]|[\t\r\n\u2028\u2029]+/g, (match) => {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
+  const escaped = value.replace(/%%|-->|[#"\\:;<>[\]/]|[\x00-\x1f\x7f\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "-->") return "--#62;";
     if (match === "#") return "#35;";

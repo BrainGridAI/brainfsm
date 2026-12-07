@@ -42,8 +42,10 @@ const freeze = Object.freeze;
 const EMPTY_FAILURES: readonly never[] = freeze([]);
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]+/gu;
 /**
- * Superset of `PROTECTED_KEYS` (K3) plus runner-emitted log keys (`error`, `effect`).
- * Kept in sync with `RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts` (pinned by unit test).
+ * Runtime runner log filter: the 21 `PROTECTED_KEYS` (K3) plus runner-emitted `error` and `effect` fields.
+ * The static scanner (`RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts`) checks `error`, `effect`,
+ * `__proto__`, and `Object.prototype` names alongside `PROTECTED_SET`; at runtime `safeCorrelate` already
+ * strips `Object.prototype` names before `RESERVED_LOG_KEYS` runs (pinned in `correlate-isolation.test.ts`).
  */
 const RESERVED_LOG_KEYS: ReadonlySet<string> = new Set<string>([
   ...PROTECTED_KEYS,
@@ -190,6 +192,12 @@ export type DispatchOptions<
   DeferRet = void,
 > = {
   readonly isOwned?: ((snapshot: LoadedSnapshot<State, Ctx, Token, Row>) => boolean) | undefined;
+  /**
+   * Stages the `"Transition committed"` log and post-commit effect handlers behind `runPostCommit`.
+   * Must register synchronously (`void` / non-thenable return); if registration throws or returns a
+   * `Promise`/generator, `dispatch` rejects and any later call to the disarmed `runPostCommit` thunk
+   * resolves `undefined` as a no-op.
+   */
   readonly deferEffects?:
     | ((runPostCommit: () => Promise<void>) => NonPromiseDeferReturn<DeferRet>)
     | undefined;
@@ -835,7 +843,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   ): Promise<{
     readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
     readonly hasDeferEffects: boolean;
-    readonly hasGuardError: boolean;
     readonly guardError?: unknown;
   }> => {
     const opts = optionArgs[0];
@@ -882,7 +889,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       return {
         outcome: failSimple("NOT_FOUND", event, 1),
         hasDeferEffects,
-        hasGuardError: false,
       };
     }
     let snapshot: LoadedSnapshot<State, Ctx, Token, Row> = initialSnapshot;
@@ -893,7 +899,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         return {
           outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt),
           hasDeferEffects,
-          hasGuardError: false,
         };
       }
       alreadyCheckedOwned = false;
@@ -902,7 +907,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       const evalRes = evalOutcome.result;
 
       if (!evalRes.ok) {
-        const hasGuardError = "guardError" in evalOutcome;
+        const threwInGuard = "guardError" in evalOutcome;
         if (evalRes.reason === "NO_TRANSITION") {
           logCorrelated(
             attempt > 1 ? "info" : "warn",
@@ -919,7 +924,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               from: snapshot.state,
               event,
               attempts: attempt,
-              ...(hasGuardError ? { guardError: formatErr(evalOutcome.guardError) } : {}),
+              ...(threwInGuard ? { guardError: formatErr(evalOutcome.guardError) } : {}),
             },
           );
         }
@@ -932,8 +937,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             attempts: attempt,
           }),
           hasDeferEffects,
-          hasGuardError,
-          ...(hasGuardError ? { guardError: evalOutcome.guardError } : {}),
+          ...(threwInGuard ? { guardError: evalOutcome.guardError } : {}),
         };
       }
 
@@ -1019,14 +1023,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           committedAttempts: attempt,
           deferEffects,
         });
-        return { outcome, hasDeferEffects, hasGuardError: false };
+        return { outcome, hasDeferEffects };
       }
 
       if (normalizedCasCurrent === null) {
         return {
           outcome: failSimple("NOT_FOUND", event, attempt),
           hasDeferEffects,
-          hasGuardError: false,
         };
       }
 
@@ -1040,7 +1043,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               attempt,
             ),
             hasDeferEffects,
-            hasGuardError: false,
           };
         }
         if (attempt >= maxAttempts) {
@@ -1052,7 +1054,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               attempt,
             ),
             hasDeferEffects,
-            hasGuardError: false,
           };
         }
         logCorrelated(
@@ -1080,7 +1081,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           return {
             outcome: failSimple("NOT_FOUND", event, attempt),
             hasDeferEffects,
-            hasGuardError: false,
           };
         }
         snapshot = reloaded;
@@ -1092,20 +1092,17 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         return {
           outcome: failSimple("NOT_FOUND", event, attempt),
           hasDeferEffects,
-          hasGuardError: false,
         };
       }
       if (isOwned && !checkOwnedStrict(isOwned, terminalSnap, event, attempt)) {
         return {
           outcome: failOwnershipLost(terminalSnap.ctx, terminalSnap.state, event, attempt),
           hasDeferEffects,
-          hasGuardError: false,
         };
       }
       return {
         outcome: failConflictExhausted(terminalSnap.ctx, terminalSnap.state, event, attempt),
         hasDeferEffects,
-        hasGuardError: false,
       };
     }
   };
@@ -1124,12 +1121,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
-    const {
-      outcome: res,
-      hasDeferEffects,
-      hasGuardError,
-      guardError,
-    } = await dispatchCore(key, event, optionArgs);
+    const coreRes = await dispatchCore(key, event, optionArgs);
+    const { outcome: res, hasDeferEffects } = coreRes;
     if (res.ok) {
       if (!hasDeferEffects && res.effectErrors.length > 0) {
         throw new EffectsFailedError(machineName, res, res.effectErrors);
@@ -1151,7 +1144,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           machineName,
           res.from,
           event,
-          hasGuardError ? guardError : undefined,
+          "guardError" in coreRes ? coreRes.guardError : undefined,
         );
       default:
         throw new InvalidRunnerConfigError("machine must be created with defineMachine");

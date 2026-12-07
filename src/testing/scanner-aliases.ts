@@ -327,6 +327,34 @@ export function collectDefineMachineAliases(
           }
         }
       }
+      if (!isExportType && tokens[idx]?.text === "=") {
+        const rhsTok = tokens[idx + 1];
+        if (
+          rhsTok?.kind === "id" &&
+          (directNames.has(rhsTok.text) || namespaceNames.has(rhsTok.text))
+        ) {
+          evasionReasons.push(
+            're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "brainfsm" where machines are declared',
+          );
+        } else if (rhsTok?.text === "{") {
+          const closeEqBrace = findMatchingIndex(tokens, idx + 1, "{", "}");
+          if (closeEqBrace !== -1) {
+            for (let k = idx + 2; k < closeEqBrace; k++) {
+              const kt = tokens[k];
+              if (
+                kt?.kind === "id" &&
+                (directNames.has(kt.text) || namespaceNames.has(kt.text)) &&
+                !(tokens[k + 1]?.text === ":" && tokens[k - 1]?.text !== ":")
+              ) {
+                evasionReasons.push(
+                  're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "brainfsm" where machines are declared',
+                );
+                break;
+              }
+            }
+          }
+        }
+      }
     }
 
     // Track `import ... from "<spec>"` (and `import type` ignored)
@@ -386,6 +414,7 @@ export function collectDefineMachineAliases(
                 "computed or non-literal require(...) specifier in import = require(...) refused",
               );
             }
+            if (closeReq !== -1) i = closeReq;
           }
           continue;
         }
