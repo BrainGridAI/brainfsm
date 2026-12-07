@@ -128,6 +128,7 @@ export function collectDefineMachineAliases(
   const defaultImportNames = new Set<string>();
   const globalContainerAliases = new Set<string>(GLOBAL_CONTAINER_ROOTS);
   globalContainerAliases.add("process");
+  globalContainerAliases.add("module");
   const pureGlobalRootAliases = new Set<string>(["globalThis", "global", "window", "self"]);
   const returnsThisFnNames = new Set<string>();
   const shadowedGlobalTokenIndices = new Set<number>();
@@ -581,18 +582,34 @@ export function collectDefineMachineAliases(
 
     // Refuse computed or loader `require(...)` / `module.require(...)`, and track `require("brainfsm")`
     const prevReqText = tokens[i - 1]?.text;
+    const isAmbientFnRequire =
+      prevReqText === "function" &&
+      (tokens[i - 2]?.text === "declare" ||
+        (tokens[i - 2]?.text === "async" && tokens[i - 3]?.text === "declare"));
     const prevIsDotBeforeReq = prevReqText === "." || prevReqText === "?.";
     const reqReceiver = prevIsDotBeforeReq ? tokens[i - 2] : undefined;
     const isModuleDotRequire =
       prevIsDotBeforeReq &&
       reqReceiver?.kind === "id" &&
-      (reqReceiver.text === "module" || globalContainerAliases.has(reqReceiver.text));
-    if (t === "require" && (!prevIsDotBeforeReq || isModuleDotRequire) && !typeIndices.has(i)) {
+      (reqReceiver.text === "module" ||
+        reqReceiver.text === "main" ||
+        globalContainerAliases.has(reqReceiver.text));
+    if (
+      t === "require" &&
+      !isAmbientFnRequire &&
+      (!prevIsDotBeforeReq || isModuleDotRequire) &&
+      !typeIndices.has(i)
+    ) {
       if (tokens[i + 1]?.text !== "(") {
+        const afterMetaProp = tokens[i + 3]?.text;
         const isSafeRequireMeta =
           !isModuleDotRequire &&
           (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
-          (tokens[i + 2]?.text === "main" || tokens[i + 2]?.text === "resolve");
+          ((tokens[i + 2]?.text === "main" &&
+            afterMetaProp !== "." &&
+            afterMetaProp !== "?." &&
+            afterMetaProp !== "[") ||
+            tokens[i + 2]?.text === "resolve");
         if (!isSafeRequireMeta && tokens[i + 1]?.text !== ":" && tokens[i - 1]?.text !== "typeof") {
           evasionReasons.push("aliasing or passing bare require reference refused");
         }
@@ -963,7 +980,8 @@ export function collectDefineMachineAliases(
           // Propagate global/reflection container aliases (`const g = globalThis`, `const g: any = globalThis`, `const g = (0, globalThis)`)
           // Only match value-passthrough positions (never `typeof window`, function bodies `() => ...`, call arguments `fn(g)`, or property reads `(globalThis as T)[SYM]`).
           const isShadowableGlobalLhs =
-            isVarBinding && (lhs === "window" || lhs === "self" || lhs === "global");
+            isVarBinding &&
+            (lhs === "window" || lhs === "self" || lhs === "global" || lhs === "module");
           if (lhs.length > 0 && (!globalContainerAliases.has(lhs) || isShadowableGlobalLhs)) {
             let pd = 0;
             let bd = 0;

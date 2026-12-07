@@ -63,8 +63,10 @@ function isPropertyNameIdentifier(node) {
   if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
   if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
   if (ts.isPropertySignature(parent) && parent.name === node) return true;
+  if (ts.isPropertyDeclaration(parent) && parent.name === node) return true;
   if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
   if (ts.isMethodSignature(parent) && parent.name === node) return true;
+  if (ts.isEnumMember(parent) && parent.name === node) return true;
   return false;
 }
 
@@ -343,41 +345,62 @@ function main() {
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   let lockAcquired = false;
   for (let spin = 0; spin < 1200; spin++) {
+    const candidateLockDir = join(
+      lockCacheDir,
+      `.brainfsm-lock-${process.pid}-${Date.now()}-${spin}`,
+    );
     try {
-      mkdirSync(buildLockDir);
-      writeFileSync(lockOwnerFile, String(process.pid), "utf8");
+      mkdirSync(candidateLockDir);
+      writeFileSync(join(candidateLockDir, "pid"), String(process.pid), "utf8");
+      renameSync(candidateLockDir, buildLockDir);
       lockAcquired = true;
       break;
     } catch {
+      rmSync(candidateLockDir, { recursive: true, force: true });
       try {
+        const lockStat = statSync(lockOwnerFile);
         const ownerPid = Number(readFileSync(lockOwnerFile, "utf8").trim());
-        if (Number.isInteger(ownerPid) && ownerPid > 0 && !isPidAlive(ownerPid)) {
-          rmSync(buildLockDir, { recursive: true, force: true });
+        if (
+          Number.isInteger(ownerPid) &&
+          ownerPid > 0 &&
+          !isPidAlive(ownerPid) &&
+          Date.now() - lockStat.mtimeMs > 1_000
+        ) {
+          const evictedLockDir = join(
+            lockCacheDir,
+            `.brainfsm-lock-evict-${process.pid}-${Date.now()}`,
+          );
+          renameSync(buildLockDir, evictedLockDir);
+          rmSync(evictedLockDir, { recursive: true, force: true });
           continue;
         }
       } catch {
-        // Owner pid file may still be mid-write; wait briefly and retry.
+        // Lock may be mid-swap or already released; wait briefly and retry.
       }
       Atomics.wait(sleepBuf, 0, 0, 50);
     }
   }
-
-  for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
-    if (
-      entry.isDirectory() &&
-      (entry.name.startsWith(".dist-stage-") || entry.name.startsWith(".dist-old-"))
-    ) {
-      const m = /^\.dist-(?:stage|old)-(\d+)-/.exec(entry.name);
-      if (m && isPidAlive(Number(m[1]))) continue;
-      rmSync(join(ROOT, entry.name), { recursive: true, force: true });
-    }
+  if (!lockAcquired) {
+    throw new Error("Timed out waiting for brainfsm build lock");
   }
 
-  const stagedDistDir = mkdtempSync(join(ROOT, `.dist-stage-${process.pid}-`));
-  chmodSync(stagedDistDir, 0o755);
+  let stagedDistDir = null;
   let oldDistDir = null;
   let cleanupOldDist = false;
   try {
+    for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
+      if (
+        entry.isDirectory() &&
+        (entry.name.startsWith(".dist-stage-") || entry.name.startsWith(".dist-old-"))
+      ) {
+        const m = /^\.dist-(?:stage|old)-(\d+)-/.exec(entry.name);
+        if (m && isPidAlive(Number(m[1]))) continue;
+        rmSync(join(ROOT, entry.name), { recursive: true, force: true });
+      }
+    }
+
+    stagedDistDir = mkdtempSync(join(ROOT, `.dist-stage-${process.pid}-`));
+    chmodSync(stagedDistDir, 0o755);
     emitVariant(
       allSrcFiles,
       stagedDistDir,
@@ -447,12 +470,22 @@ function main() {
       `brainfsm build ok: core closure ${coreGzipBytes} B gzipped (budget <= ${K1_MAX_GZIP_BYTES} B)\n`,
     );
   } finally {
-    rmSync(stagedDistDir, { recursive: true, force: true });
+    if (stagedDistDir) {
+      rmSync(stagedDistDir, { recursive: true, force: true });
+    }
     if (oldDistDir && cleanupOldDist) {
       rmSync(oldDistDir, { recursive: true, force: true });
     }
     if (lockAcquired) {
-      rmSync(buildLockDir, { recursive: true, force: true });
+      try {
+        if (Number(readFileSync(lockOwnerFile, "utf8").trim()) === process.pid) {
+          const releaseLockDir = join(lockCacheDir, `.brainfsm-lock-rel-${process.pid}`);
+          renameSync(buildLockDir, releaseLockDir);
+          rmSync(releaseLockDir, { recursive: true, force: true });
+        }
+      } catch {
+        rmSync(buildLockDir, { recursive: true, force: true });
+      }
     }
   }
 }

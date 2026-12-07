@@ -2039,8 +2039,8 @@ function extractModuleSpecifiersFast(sourceText: string): {
   };
 }
 
-const POTENTIALLY_DYNAMIC_NM_LOADER_RE =
-  /(?<![.\w$])(?:import|require)\s*(?:\?\.\s*)?\(\s*(?!["'][^"'\r\n]+["']\s*[,)])|\bcreateRequire\s*\(/;
+const QUICK_NM_LOADER_WORD_RE =
+  /\b(?:import|require|eval|Function|AsyncFunction|GeneratorFunction|AsyncGeneratorFunction|createRequire|getBuiltinModule|dlopen|_linkedBinding|mainModule|runInThisContext|runInNewContext|runInContext|compileFunction)\b/;
 
 function hasNonLiteralModuleOrCodeLoaderInTokens(
   modTokens: readonly CodeToken[],
@@ -2050,38 +2050,25 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
     const tk = modTokens[i];
     if (!tk || modTypeIndices.has(i) || tk.kind !== "id") continue;
     const prevText = modTokens[i - 1]?.text;
+    const nextText = modTokens[i + 1]?.text;
+    const isObjPropKey = (prevText === "{" || prevText === ",") && nextText === ":";
     if (DYNAMIC_MODULE_OR_CODE_LOADER_IDS.has(tk.text)) {
       if (tk.text === "Function" && prevText === "instanceof") {
         continue;
       }
-      if (prevText === "." || prevText === "?.") {
-        if (tk.text !== "createRequire") continue;
+      if (isObjPropKey) {
+        continue;
       }
       return true;
     }
-    if (tk.text === "import" || tk.text === "require") {
-      if (
-        prevText === "function" ||
-        prevText === "async" ||
-        prevText === "class" ||
-        prevText === "interface" ||
-        prevText === "type"
-      ) {
-        continue;
-      }
-      if (prevText === "." || prevText === "?.") {
-        const objTok = modTokens[i - 2];
-        if (tk.text !== "require" || objTok?.kind !== "id" || objTok.text !== "module") {
-          continue;
-        }
-      }
-      if (tk.text === "import" && modTokens[i + 1]?.text === ".") {
+    if (tk.text === "import") {
+      if (prevText === "." || prevText === "?." || isObjPropKey || nextText === ".") {
         continue;
       }
       let openIdx = -1;
-      if (modTokens[i + 1]?.text === "(") {
+      if (nextText === "(") {
         openIdx = i + 1;
-      } else if (modTokens[i + 1]?.text === "?." && modTokens[i + 2]?.text === "(") {
+      } else if (nextText === "?." && modTokens[i + 2]?.text === "(") {
         openIdx = i + 2;
       }
       if (openIdx !== -1) {
@@ -2092,6 +2079,44 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
           return true;
         }
       }
+      continue;
+    }
+    if (tk.text === "require") {
+      if (prevText === "typeof" || isObjPropKey) {
+        continue;
+      }
+      if (
+        prevText === "function" &&
+        (modTokens[i - 2]?.text === "declare" ||
+          (modTokens[i - 2]?.text === "async" && modTokens[i - 3]?.text === "declare"))
+      ) {
+        continue;
+      }
+      if (prevText !== "." && prevText !== "?.") {
+        if (nextText === "." || nextText === "?.") {
+          const metaProp = modTokens[i + 2]?.text;
+          const afterMeta = modTokens[i + 3]?.text;
+          if (metaProp === "main" && afterMeta !== "." && afterMeta !== "?." && afterMeta !== "[") {
+            continue;
+          }
+          if (
+            metaProp === "resolve" &&
+            afterMeta === "(" &&
+            modTokens[i + 4]?.kind === "str" &&
+            modTokens[i + 5]?.text === ")"
+          ) {
+            continue;
+          }
+        }
+        if (
+          nextText === "(" &&
+          modTokens[i + 2]?.kind === "str" &&
+          modTokens[i + 3]?.text === ")"
+        ) {
+          continue;
+        }
+      }
+      return true;
     }
   }
   return false;
@@ -2199,7 +2224,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
     nonCommentCode: sourceText,
     hasBrainfsmStringLiteral:
       sourceText.includes("brainfsm.internal") || sourceText.includes("defineMachine"),
-    hasDynamicModuleCall: POTENTIALLY_DYNAMIC_NM_LOADER_RE.test(sourceText),
+    hasDynamicModuleCall: QUICK_NM_LOADER_WORD_RE.test(sourceText),
   };
 }
 
@@ -3092,17 +3117,19 @@ export async function scanCorrelatedMachines(
             }
             const canReachBrainfsm =
               declaresBrainfsmDep || (await canResolveBrainfsmFromDir(dirname(entryReal)));
-            const hasPotentialDynamicLoader = POTENTIALLY_DYNAMIC_NM_LOADER_RE.test(entrySrc);
+            const hasLoaderWord = canReachBrainfsm && QUICK_NM_LOADER_WORD_RE.test(entrySrc);
             const mayContainDirectOrEscapedRef =
               declaresBrainfsmDep ||
               entrySrc.includes("brainfsm") ||
               entrySrc.includes("defineMachine") ||
               entrySrc.includes("\\u") ||
               entrySrc.includes("\\x") ||
-              (canReachBrainfsm && hasPotentialDynamicLoader);
+              hasLoaderWord;
             const extractedSpecs = mayContainDirectOrEscapedRef
               ? extractModuleSpecifiersLexed(entrySrc)
               : extractModuleSpecifiersFast(entrySrc);
+            const hasPotentialDynamicLoader =
+              canReachBrainfsm && Boolean(extractedSpecs.hasDynamicModuleCall);
             if (
               hasPotentialDynamicLoader &&
               visitedNmFiles.size < MAX_PACKAGE_WRAPPER_PROBE_FILES

@@ -3843,6 +3843,110 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       expect(cleanInstanceofRes.summary.checkedMachines).toBe(1);
       expect(cleanInstanceofRes.offences).toEqual([]);
+
+      // - Indirect/aliased/member/commented CommonJS & builtin-module loaders fail closed in both node_modules shims and outside-rootDir helpers
+      const cjsLoaderSnippets = [
+        'const r = require;\nconst lib = r(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = require.call(null, ["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = (require)(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = module.require(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const m = module;\nconst lib = m.require(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = require.main.require(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = require /* x */ (["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+      ];
+      for (const loaderBody of cjsLoaderSnippets) {
+        const loaderDir = makeFixtureDir({
+          "node_modules/brainfsm/package.json": JSON.stringify({
+            name: "brainfsm",
+            version: "0.1.0",
+          }),
+          "node_modules/fsm-kit/package.json": JSON.stringify({
+            name: "fsm-kit",
+            version: "1.0.0",
+            main: "index.js",
+          }),
+          "node_modules/fsm-kit/index.js": loaderBody,
+          "src/lib/kit.cjs": loaderBody,
+          "src/machines/nm.ts": [
+            'import { make } from "fsm-kit";',
+            'export const leaky = make({ name: "leaky", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          ].join("\n"),
+          "src/machines/ext.ts": [
+            'import { make } from "../lib/kit.cjs";',
+            'export const leaky2 = make({ name: "leaky2", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          ].join("\n"),
+        });
+        const nmRes = await scanCorrelatedMachines({
+          rootDir: join(loaderDir, "src", "machines"),
+          include: ["nm.ts"],
+        });
+        expect(nmRes.offences.length).toBeGreaterThan(0);
+        const extRes = await scanCorrelatedMachines({
+          rootDir: join(loaderDir, "src", "machines"),
+          include: ["ext.ts"],
+        });
+        expect(extRes.offences.length).toBeGreaterThan(0);
+      }
+
+      const esmBuiltinLoaderBody = [
+        'const req = process.getBuiltinModule("module")["create" + "Require"](import.meta.url);',
+        'const lib = req(["brain", "fsm"].join(""));',
+        'export const make = (cfg) => lib["define" + "Machine"](cfg);',
+      ].join("\n");
+      const esmLoaderDir = makeFixtureDir({
+        "node_modules/brainfsm/package.json": JSON.stringify({
+          name: "brainfsm",
+          version: "0.1.0",
+        }),
+        "node_modules/fsm-kit-esm/package.json": JSON.stringify({
+          name: "fsm-kit-esm",
+          type: "module",
+          main: "index.mjs",
+        }),
+        "node_modules/fsm-kit-esm/index.mjs": esmBuiltinLoaderBody,
+        "src/lib/kit.mjs": esmBuiltinLoaderBody,
+        "src/machines/nm.ts": [
+          'import { make } from "fsm-kit-esm";',
+          'export const leaky = make({ name: "leaky", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+        "src/machines/ext.ts": [
+          'import { make } from "../lib/kit.mjs";',
+          'export const leaky2 = make({ name: "leaky2", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      });
+      expect(
+        (
+          await scanCorrelatedMachines({
+            rootDir: join(esmLoaderDir, "src", "machines"),
+            include: ["nm.ts"],
+          })
+        ).offences.length,
+      ).toBeGreaterThan(0);
+      expect(
+        (
+          await scanCorrelatedMachines({
+            rootDir: join(esmLoaderDir, "src", "machines"),
+            include: ["ext.ts"],
+          })
+        ).offences.length,
+      ).toBeGreaterThan(0);
+
+      // - Ambient `declare function require(id: string): unknown;` emits zero runtime code and passes cleanly
+      const ambientReqDir = makeFixtureDir({
+        "src/machines/env.ts":
+          "declare function require(id: string): unknown;\nexport const version = 1;\n",
+        "src/machines/good.ts": [
+          'import { context, defineMachine } from "brainfsm";',
+          "declare function require(id: string): unknown;",
+          "export const correlateGood = (ctx: { id: string }) => ({ id: ctx.id });",
+          'export const goodMachine = defineMachine({ name: "good", context: context<{ id: string }>(), correlate: correlateGood, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      });
+      const ambientReqRes = await scanCorrelatedMachines({
+        rootDir: join(ambientReqDir, "src", "machines"),
+      });
+      expect(ambientReqRes.summary.checkedMachines).toBe(1);
+      expect(ambientReqRes.offences).toEqual([]);
     });
   });
 });
