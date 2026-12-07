@@ -175,6 +175,7 @@ const EXPRESSION_BRACE_KEYWORDS = new Set([
   "case",
   "export-default",
   "typeof",
+  "void",
   "delete",
   "in",
   "instanceof",
@@ -186,6 +187,7 @@ const EXPRESSION_BRACE_KEYWORDS = new Set([
   "as",
   "satisfies",
   "type-cast",
+  "prefix-incdec",
 ]);
 
 const TYPE_ALIAS_CONTINUATION_TOKENS = new Set([
@@ -262,7 +264,7 @@ function isObjectLiteralOpener(prevToken: string): boolean {
     return true;
   }
   const lastChar = prevToken[prevToken.length - 1] ?? "";
-  return "([,:;=?!~&|^+-*%/".includes(lastChar);
+  return "([,:;=?!~&|^+-*%/<>".includes(lastChar);
 }
 
 function decodeStringEscape(
@@ -1848,6 +1850,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         topFn.braceLevel = braceRegexStack.length;
         topFn.conciseDepth = null;
         braceKind = "block";
+        allowRegexAfterBrace = true;
       } else if (topFn !== undefined && topFn.braceLevel === null && topFn.seenParams) {
         if (
           topFn.typeBraceDepth > 0 ||
@@ -1862,6 +1865,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           topFn.braceLevel = braceRegexStack.length;
           inColonTypeDepth = null;
           braceKind = "block";
+          if (exprDeclHeader === null) {
+            allowRegexAfterBrace = true;
+          }
         }
       } else if (
         pendingClassDepth !== null &&
@@ -1872,6 +1878,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       ) {
         pendingClassDepth = null;
         braceKind = "class";
+        if (exprDeclHeader === null) {
+          allowRegexAfterBrace = true;
+        }
       } else if (
         isDirectMemberBrace &&
         ((topMh.seenParens &&
@@ -1898,6 +1907,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         topMh.seenParens = false;
         inColonTypeDepth = null;
         braceKind = "block";
+        allowRegexAfterBrace = true;
       } else if (
         tsEnabled &&
         ((inTypeAliasDepth !== null && depthBeforeBrace === inTypeAliasDepth) ||
@@ -2423,7 +2433,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         const isTypeVoid =
           tsEnabled &&
           word === "void" &&
-          (inTypeAssertionDepth !== null || prevSigToken === "as" || prevSigToken === "satisfies");
+          (inTypeAssertionDepth !== null ||
+            (inColonTypeDepth !== null && curDepthAtWord === inColonTypeDepth) ||
+            (inTypeAliasDepth !== null && typeAliasSeenEq) ||
+            prevSigToken === "as" ||
+            prevSigToken === "satisfies");
         const isExportDefault = word === "default" && prevSigToken === "export";
 
         const topBraceAtWord = braceKindStack[braceKindStack.length - 1];

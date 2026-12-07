@@ -2304,6 +2304,120 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       const evalsScan = await scanCorrelatedMachines({ rootDir: evalsTmp });
       expect(evalsScan.offences[0]?.machineName).toBe("inEvalsDir");
+
+      // 13. Round 16 regressions:
+      // - Hostile `{ get name() { throw ... } }` and revoked Proxy throw typed InvalidMachineDefinitionError with `.code`
+      // - Mermaid `restyle:a;`, `style:"x"`, and `classDef:foo;` escape `:` as `#58;` so Mermaid's style/classDef preprocessor keeps `#59;`/`#quot;` intact
+      // - Unicode JS identifier guard names (`canRetry_フ`) preserved in Mermaid output
+      // - Relational `<` / `>` / `<<` / `>>` / `>>>`, `void`, and `++` before `{ k: 1 } / 2` and `function () {} / 2` do not desync regex vs division
+      // - `defineMachine(/**/{ ... })` inside string spans fails closed
+      // - Commented-out imports inside `node_modules` wrapper files ignored while unicode-escaped `"brain\u0066sm"` wrapper imports still trigger scan
+      // - `c.id!`, `c.meta!.id`, and `c.id as string` accepted in correlate projections while root `c!` / `c as any` stay refused
+      const hostileNameObj = {
+        get name(): string {
+          throw new Error("hostile-name-boom");
+        },
+      };
+      const revokedMachineProxy = Proxy.revocable({ name: "revoked" }, {});
+      revokedMachineProxy.revoke();
+      for (const badInput of [hostileNameObj, revokedMachineProxy.proxy]) {
+        expect(() => verifyMachine(badInput as never)).toThrowError(InvalidMachineDefinitionError);
+        expect(() => toMermaid(badInput as never)).toThrowError(InvalidMachineDefinitionError);
+      }
+
+      const unicodeGuard = {
+        canRetry_フ: () => true,
+      }.canRetry_フ;
+      const mermaidStyleMachine = defineMachine({
+        name: "mermaidStyleQuirk",
+        events: { GO: null },
+        initial: "restyle:a;",
+        terminal: ['style:"x"', "classDef:z;"],
+        transitions: {
+          "restyle:a;": {
+            GO: [{ to: 'style:"x"', guard: unicodeGuard }, { to: "classDef:z;" }],
+          },
+          'style:"x"': {},
+          "classDef:z;": {},
+        },
+      });
+      const styleChart = toMermaid(mermaidStyleMachine);
+      expect(styleChart).toContain("[canRetry_フ]");
+      const mermaidPreprocess = (line: string) =>
+        line
+          .replace(/style.*:\S*#.*;/g, (s) => s.slice(0, -1))
+          .replace(/classDef.*:\S*#.*;/g, (s) => s.slice(0, -1));
+      for (const line of styleChart.split("\n")) {
+        expect(mermaidPreprocess(line)).toBe(line);
+      }
+
+      const r16DesyncAttempts = [
+        'import { defineMachine } from "brainfsm";\nconst t = 3;\n// @ts-expect-error intentional relational object division\nexport const r = t > { k: 1 } / 2; const sep = \'/\'; export const evil = defineMachine(/**/{ name: "gtObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
+        'import { defineMachine } from "brainfsm";\nexport const r = 1 < (0 as unknown as number) || 3 >> { k: 1 } / 2; const sep = \'/\'; export const evil = defineMachine({ name: "shrObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
+        'import { defineMachine } from "brainfsm";\nexport const r = 3 > function () {} / 2; const sep = \'/\'; export const evil = defineMachine(/**/{ name: "gtFnEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
+        'import { defineMachine } from "brainfsm";\nexport const q = void { k: 1 } / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "voidObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
+        'import { defineMachine } from "brainfsm";\nexport const q = void function () {} / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "voidFnEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
+        'import { defineMachine } from "brainfsm";\nexport const q = ++{ k: 1 } / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "incObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
+      ];
+      for (const [idx, src] of r16DesyncAttempts.entries()) {
+        const tsRes = scanCorrelatedMachinesInSource(`src/evil-${idx}.ts`, src);
+        expect(tsRes.checkedMachines).toBe(1);
+        expect(tsRes.offences.length).toBeGreaterThanOrEqual(1);
+        const tsxRes = scanCorrelatedMachinesInSource(`src/evil-${idx}.tsx`, src);
+        expect(tsxRes.checkedMachines).toBe(1);
+        expect(tsxRes.offences.length).toBeGreaterThanOrEqual(1);
+      }
+
+      const commentInStringBackstop = scanCorrelatedMachinesInSource(
+        "src/str-comment.ts",
+        'import { defineMachine } from "brainfsm";\nexport const doc = "defineMachine(/**/{ name: \'hidden\' })";\n',
+      );
+      expect(commentInStringBackstop.offences.some((o) => o.machineName === "<lexer-parity>")).toBe(
+        true,
+      );
+
+      const nonNullAndCastGood = scanCorrelatedMachinesInSource(
+        "src/cast-good.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "interface Row { id?: string; meta?: { slug?: string } }",
+          "export const corr = (c: Row) => ({ rowId: c.id!, slug: (c.meta!.slug as string) });",
+          'export const m = defineMachine({ name: "castGood", context: context<Row>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      );
+      expect(nonNullAndCastGood.checkedMachines).toBe(1);
+      expect(nonNullAndCastGood.offences).toEqual([]);
+
+      const rootCastBad = scanCorrelatedMachinesInSource(
+        "src/cast-bad.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "export const corr = (c: { id: string }) => ({ raw: c as unknown as string });",
+          'export const m = defineMachine({ name: "castBad", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      );
+      expect(rootCastBad.offences.length).toBeGreaterThanOrEqual(1);
+
+      const pkgWrapperDir = makeFixtureDir({
+        "node_modules/safe-lib/package.json": JSON.stringify({
+          name: "safe-lib",
+          main: "./index.js",
+        }),
+        "node_modules/safe-lib/index.js":
+          '// import { defineMachine } from "brainfsm";\nexport const x = 1;\n',
+        "node_modules/escaped-fsm/package.json": JSON.stringify({
+          name: "escaped-fsm",
+          main: "./index.js",
+        }),
+        "node_modules/escaped-fsm/index.js": 'export * from "brain\\u0066sm";\n',
+        "src/uses-safe.ts": 'import { x } from "safe-lib";\nexport const y = x;\n',
+        "src/uses-escaped.ts": 'import * as w from "escaped-fsm";\nexport const z = w;\n',
+      });
+      const pkgWrapperScan = await scanCorrelatedMachines({ rootDir: pkgWrapperDir });
+      expect(pkgWrapperScan.offences.map((o) => o.file)).toEqual([
+        "node_modules/escaped-fsm",
+        "src/uses-escaped.ts",
+      ]);
     });
   });
 });

@@ -159,9 +159,25 @@ type DispatchPayloadField<EventsMap, E> = [
     ? { readonly payload: IntersectEventPayloads<EventsMap, E> }
     : { readonly payload: never };
 
-export type DispatchOptions<State extends string, Ctx, Token, Row, EventsMap, E> = {
+export type NonPromiseDeferReturn<R> = [R] extends [never]
+  ? R
+  : [Extract<R, PromiseLike<unknown>>] extends [never]
+    ? R
+    : never;
+
+export type DispatchOptions<
+  State extends string,
+  Ctx,
+  Token,
+  Row,
+  EventsMap,
+  E,
+  DeferRet = void,
+> = {
   readonly isOwned?: ((snapshot: LoadedSnapshot<State, Ctx, Token, Row>) => boolean) | undefined;
-  readonly deferEffects?: ((runPostCommit: () => Promise<void>) => void) | undefined;
+  readonly deferEffects?:
+    | ((runPostCommit: () => Promise<void>) => NonPromiseDeferReturn<DeferRet>)
+    | undefined;
 } & DispatchPayloadField<EventsMap, E>;
 
 export type DispatchSuccess<
@@ -206,27 +222,57 @@ export type DispatchResult<State extends string, Event extends string, Effect ex
   | DispatchSuccess<State, Event, Effect, Row>
   | DispatchFailure<State, Event>;
 
-export type DispatchOptionArgs<M extends AnyMachine, Token, Row, E extends MachineEvent<M>> = [
-  Extract<MachineEventsMap<M>[E & keyof MachineEventsMap<M>], PayloadMarker<unknown>>,
-] extends [never]
+export type DispatchOptionArgs<
+  M extends AnyMachine,
+  Token,
+  Row,
+  E extends MachineEvent<M>,
+  DeferRet = void,
+> = [Extract<MachineEventsMap<M>[E & keyof MachineEventsMap<M>], PayloadMarker<unknown>>] extends [
+  never,
+]
   ? [
       options?:
-        | DispatchOptions<MachineState<M>, MachineCtx<M>, Token, Row, MachineEventsMap<M>, E>
+        | DispatchOptions<
+            MachineState<M>,
+            MachineCtx<M>,
+            Token,
+            Row,
+            MachineEventsMap<M>,
+            E,
+            DeferRet
+          >
         | undefined,
     ]
-  : [options: DispatchOptions<MachineState<M>, MachineCtx<M>, Token, Row, MachineEventsMap<M>, E>];
+  : [
+      options: DispatchOptions<
+        MachineState<M>,
+        MachineCtx<M>,
+        Token,
+        Row,
+        MachineEventsMap<M>,
+        E,
+        DeferRet
+      >,
+    ];
 
 export interface Runner<M extends AnyMachine, Key, Token, Row> {
-  dispatch<E extends MachineEvent<M>>(
+  dispatch<E extends MachineEvent<M>, DeferRet = void>(
     key: Key,
     event: E,
-    ...options: DispatchOptionArgs<M, Token, Row, E>
+    ...options: DispatchOptionArgs<M, Token, Row, E, DeferRet>
   ): Promise<DispatchResult<MachineState<M>, E, MachineEffect<M>, Row>>;
-  dispatchOrThrow<E extends MachineEvent<M>>(
+  dispatchOrThrow<E extends MachineEvent<M>, DeferRet = void>(
     key: Key,
     event: E,
-    ...options: DispatchOptionArgs<M, Token, Row, E>
+    ...options: DispatchOptionArgs<M, Token, Row, E, DeferRet>
   ): Promise<DispatchSuccess<MachineState<M>, E, MachineEffect<M>, Row>>;
+}
+
+const toStr = Object.prototype.toString;
+
+function formatEdgeTripleKey(from: string, event: string, to: string): string {
+  return `${from.length}:${from}|${event.length}:${event}|${to}`;
 }
 
 function safeStr(v: unknown): string {
@@ -241,7 +287,7 @@ function safeStr(v: unknown): string {
 function silencePromise(v: unknown): void {
   if (v !== null && typeof v === "object") {
     try {
-      if (Object.prototype.toString.call(v) === "[object Promise]") {
+      if (toStr.call(v) === "[object Promise]") {
         (v as Promise<unknown>).catch(() => {});
       }
     } catch {}
@@ -378,7 +424,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   const validEdgeTriples = new Set<string>();
 
   for (const edge of internal.edges) {
-    validEdgeTriples.add(`${edge.from}\0${edge.event}\0${edge.to}`);
+    validEdgeTriples.add(formatEdgeTripleKey(edge.from, edge.event, edge.to));
     for (const ef of edge.effects) {
       const candidate = lookupEffectHandler(rawEffects, ef);
       if (typeof candidate !== "function") {
@@ -634,10 +680,30 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       // Explicit 4-phase lifecycle for synchronous deferEffects(runPostCommit) registration:
       // - "registering": deferEffects() is executing on the stack; runPostCommit() yields 1 microtask.
       // - "staged":      deferEffects() returned synchronously; first runPostCommit() transitions -> "executed".
-      // - "executed":    committed log and effect handlers ran once; subsequent runPostCommit() calls no-op.
+      // - "executed":    committed log and effect handlers ran once; subsequent runPostCommit() calls return the cached promise.
       // - "aborted":     deferEffects() threw or returned a foreign thenable; runPostCommit() stays silent.
       let phase: "registering" | "staged" | "executed" | "aborted" = "registering";
+      let executionPromise: Promise<void> | null = null;
       const issuedDeferredPromises = new Set<Promise<void>>();
+
+      const startExecution = (): Promise<void> => {
+        if (executionPromise !== null) return executionPromise;
+        phase = "executed";
+        const p = (async () => {
+          emitCommittedLog();
+          const failures = await runHandlers();
+          if (failures.length > 0) {
+            const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
+              ...immediateResult,
+              effectErrors: freeze(failures),
+            });
+            throw new EffectsFailedError(machineName, failedResult, failures);
+          }
+        })();
+        p.catch(() => {});
+        executionPromise = p;
+        return p;
+      };
 
       const onDeferRegFailure = (deferErr: unknown): void => {
         if (phase === "aborted") return;
@@ -658,21 +724,19 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
       try {
         const regResult: unknown = deferEffects(() => {
+          if (executionPromise !== null) return executionPromise;
+          if (phase === "staged") {
+            const p = startExecution();
+            issuedDeferredPromises.add(p);
+            return p;
+          }
           const deferredPromise = (async () => {
             if (phase === "registering") {
               await Promise.resolve();
             }
-            if (phase !== "staged") return;
-            phase = "executed";
-            emitCommittedLog();
-            const failures = await runHandlers();
-            if (failures.length > 0) {
-              const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
-                ...immediateResult,
-                effectErrors: freeze(failures),
-              });
-              throw new EffectsFailedError(machineName, failedResult, failures);
-            }
+            if (executionPromise !== null) return executionPromise;
+            if ((phase as string) !== "staged") return;
+            return startExecution();
           })();
           deferredPromise.catch(() => {});
           issuedDeferredPromises.add(deferredPromise);
@@ -728,10 +792,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     });
   };
 
-  const dispatchCore = async <Ev extends Event>(
+  const dispatchCore = async <Ev extends Event, DeferRet = void>(
     key: Key,
     event: Ev,
-    optionArgs: DispatchOptionArgs<M, Token, Row, Ev>,
+    optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>,
   ): Promise<{
     readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
     readonly hasDeferEffects: boolean;
@@ -740,7 +804,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   }> => {
     const opts = optionArgs[0];
     const isOwned = opts?.isOwned;
-    const deferEffects = opts?.deferEffects;
+    const deferEffects = opts?.deferEffects as
+      | ((runPostCommit: () => Promise<void>) => void)
+      | undefined;
     const hasDeferEffects = deferEffects !== undefined;
     if (isOwned !== undefined && typeof isOwned !== "function") {
       throw new InvalidRunnerConfigError("isOwned must be a function when provided");
@@ -751,7 +817,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       let deferTag = "";
       try {
-        deferTag = Object.prototype.toString.call(deferEffects);
+        deferTag = toStr.call(deferEffects);
       } catch {}
       if (
         deferTag === "[object AsyncFunction]" ||
@@ -838,7 +904,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (
         evalRes.from !== snapshot.state ||
         !declaredStates.has(evalRes.to) ||
-        !validEdgeTriples.has(`${evalRes.from}\0${event}\0${evalRes.to}`) ||
+        !validEdgeTriples.has(formatEdgeTripleKey(evalRes.from, event, evalRes.to)) ||
         !Array.isArray(evalRes.effects) ||
         !evalRes.effects.every((ef) => typeof ef === "string" && handlerTable[ef] !== undefined)
       ) {
@@ -1003,19 +1069,19 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
   };
 
-  const dispatch = async <Ev extends Event>(
+  const dispatch = async <Ev extends Event, DeferRet = void>(
     key: Key,
     event: Ev,
-    ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev>
+    ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>> => {
     const { outcome } = await dispatchCore(key, event, optionArgs);
     return outcome;
   };
 
-  const dispatchOrThrow = async <Ev extends Event>(
+  const dispatchOrThrow = async <Ev extends Event, DeferRet = void>(
     key: Key,
     event: Ev,
-    ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev>
+    ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
     const {
       outcome: res,

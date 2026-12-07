@@ -23,11 +23,14 @@ export interface GraphSnapshot<State extends string, Event extends string, Effec
   readonly edges: readonly GraphEdge<State, Event, Effect>[];
 }
 
+/** Supported `stateDiagram-v2` layout axes (`"TB"` top-to-bottom default, `"LR"` left-to-right). */
 export type MermaidDirection = "TB" | "LR";
 
 export interface MermaidOptions {
   readonly direction?: MermaidDirection | undefined;
 }
+
+const IDENT_LABEL_RE = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u;
 
 function sanitizeGuardLabel(guard: ((input: never) => boolean) | null): string | null {
   if (guard === null) return null;
@@ -41,12 +44,17 @@ function sanitizeGuardLabel(guard: ((input: never) => boolean) | null): string |
   if (trimmed.length === 0 || trimmed === "guard") {
     return "guard";
   }
-  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(trimmed)) {
+  if (!IDENT_LABEL_RE.test(trimmed)) {
     return "guard";
   }
   return trimmed;
 }
 
+/**
+ * Replaces the leading `D`/`d` of `direction TB|BT|RL|LR` with its Mermaid character entity
+ * so generated diagram source contains no raw `direction <axis>` token while Mermaid's entity
+ * decoder still renders the original display text inside quoted `state "..." as sN` and `: ...` labels.
+ */
 function escapeDirectionKeyword(text: string): string {
   return text.replace(
     /direction(?=\s+(?:tb|bt|rl|lr))/gi,
@@ -56,11 +64,13 @@ function escapeDirectionKeyword(text: string): string {
 
 function escapeMermaidQuotedLabel(value: string): string {
   if (value.length === 0) return "#32;";
-  const escaped = value.replace(/%%|[#"\\;<>[\]]|[\r\n\u2028\u2029]+/g, (match) => {
+  const needsColonEntity = /style|classdef/i.test(value);
+  const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\r\n\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "#") return "#35;";
     if (match === '"') return "#quot;";
     if (match === "\\") return "#92;";
+    if (match === ":") return needsColonEntity ? "#58;" : ":";
     if (match === ";") return "#59;";
     if (match === "<") return "#60;";
     if (match === ">") return "#62;";

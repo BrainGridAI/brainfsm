@@ -1183,10 +1183,11 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     expect(logger.warns.filter((w) => w.message.includes("Retryable CAS contention"))).toHaveLength(
       2,
     );
-    expect(logger.warns.some((w) => w.message.includes("Transition conflict exhausted"))).toBe(
-      true,
-    );
-    expect(logger.warns.some((w) => w.message.includes("NoTransition"))).toBe(true);
+    expect(
+      logger.warns.filter((w) => w.message.includes("Transition conflict exhausted")),
+    ).toHaveLength(1);
+    expect(logger.warns.filter((w) => w.message.includes("Guard blocked"))).toHaveLength(1);
+    expect(logger.warns.filter((w) => w.message.includes("NoTransition"))).toHaveLength(1);
     expect(logger.warns.some((w) => w.meta?.guardError === "bad state")).toBe(true);
     expect(logger.errors).toHaveLength(0);
   });
@@ -1385,8 +1386,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     expect(capturedThunk).toBeDefined();
     await expect(capturedThunk?.()).rejects.toBeInstanceOf(EffectsFailedError);
     expect(effectOrder).toEqual(["E1", "E2"]);
-    // Calling capturedThunk a second time is a safe no-op
-    await capturedThunk?.();
+    // Calling capturedThunk a second time returns the cached rejected promise without re-running handlers
+    await expect(capturedThunk?.()).rejects.toBeInstanceOf(EffectsFailedError);
     expect(effectOrder).toEqual(["E1", "E2"]);
   });
 
@@ -2298,6 +2299,82 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       );
       expect(deferGetterReads).toBe(1);
       expect(maxAttemptsReads).toBe(1);
+
+      // Repeat calls to deferred `run()` (both concurrent in-flight and post-failure retry) return the exact first promise and reject with EffectsFailedError after 1 handler run
+      let deferredRunCount = 0;
+      const repeatDeferRunner = createRunner(payloadFreeMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => ({ applied: true as const, row: {} }),
+        },
+        effects: {
+          OBSERVE: async () => {
+            deferredRunCount += 1;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            throw new Error("deferred-observe-boom");
+          },
+        },
+      });
+      let stagedRun!: () => Promise<void>;
+      await repeatDeferRunner.dispatch("k", "PING", {
+        deferEffects: (thunk) => {
+          stagedRun = thunk;
+        },
+      });
+      const firstCallPromise = stagedRun();
+      const secondConcurrentPromise = stagedRun();
+      expect(secondConcurrentPromise).toBe(firstCallPromise);
+      await expect(firstCallPromise).rejects.toBeInstanceOf(EffectsFailedError);
+      await expect(secondConcurrentPromise).rejects.toBeInstanceOf(EffectsFailedError);
+      const thirdRetryPromise = stagedRun();
+      expect(thirdRetryPromise).toBe(firstCallPromise);
+      await expect(thirdRetryPromise).rejects.toBeInstanceOf(EffectsFailedError);
+      expect(deferredRunCount).toBe(1);
+
+      // Compile-time guard: Promise-returning `deferEffects` callback is rejected by TypeScript
+      if (Date.now() < 0) {
+        // @ts-expect-error deferEffects must return synchronously (NonPromiseDeferReturn rejects Promise<void>)
+        void repeatDeferRunner.dispatch("k", "PING", { deferEffects: (t) => Promise.resolve(t) });
+      }
+
+      // Hostile `{ get name() { throw ... } }` passed to createRunner throws typed InvalidRunnerConfigError with `.code`
+      const hostileRunnerNameInput = {
+        get name(): string {
+          throw new Error("runner-name-getter-boom");
+        },
+      };
+      expect(() =>
+        createRunner(hostileRunnerNameInput as never, {
+          adapter: {
+            load: async () => null,
+            compareAndSet: async () => ({ applied: false as const }),
+          },
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
+
+      // State/event names containing `\0` do not collide in `validEdgeTriples`
+      const nulMachine = defineMachine({
+        name: "nulEdges",
+        events: { c: null, "b\0c": null },
+        initial: "a\0b",
+        transitions: {
+          "a\0b": { c: [{ to: "d" }] },
+          a: { "b\0c": [{ to: "d" }] },
+          d: {},
+        },
+      });
+      let nulState: "a\0b" | "a" | "d" = "a\0b";
+      const nulRunner = createRunner(nulMachine, {
+        adapter: {
+          load: async () => ({ state: nulState, ctx: {}, row: {} }),
+          compareAndSet: async ({ to }) => {
+            nulState = to;
+            return { applied: true as const, row: {} };
+          },
+        },
+      });
+      const nulRes = await nulRunner.dispatch("k", "c");
+      expect(nulRes).toMatchObject({ ok: true, from: "a\0b", to: "d" });
     });
   });
 });

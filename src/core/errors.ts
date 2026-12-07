@@ -152,7 +152,11 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
   declare readonly result: Result;
   declare readonly errors: readonly EffectFailureRecord[];
   constructor(machineName: string, result: Result, errors: readonly EffectFailureRecord[] = []) {
-    super("EFFECTS_FAILED", `Committed: ${errors.map((e) => s(e.effect)).join(", ")}`, machineName);
+    super(
+      "EFFECTS_FAILED",
+      `Committed; failed: ${errors.map((e) => s(e.effect)).join(", ")}`,
+      machineName,
+    );
     this.result = result;
     this.errors = errors;
   }

@@ -36,6 +36,7 @@ const SKIP_KEYS: ReadonlySet<string> = new Set<string>([
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
+const toStr = {}.toString;
 
 export function safeCorrelate<Ctx>(
   correlate: ((ctx: Ctx) => object) | undefined,
@@ -45,11 +46,11 @@ export function safeCorrelate<Ctx>(
 
   try {
     const c = correlate(ctx);
-    if (c === null || typeof c !== "object" || Array.isArray(c)) return {};
+    if (!c || typeof c !== "object" || Array.isArray(c)) return {};
     const p = Object.getPrototypeOf(c);
     if (p !== Object.prototype && p !== null) {
       try {
-        if ({}.toString.call(c) === "[object Promise]") (c as Promise<unknown>).catch(() => {});
+        if (toStr.call(c) === "[object Promise]") (c as Promise<unknown>).catch(() => {});
       } catch {}
       return {};
     }
@@ -59,7 +60,7 @@ export function safeCorrelate<Ctx>(
 
     for (const k of Object.keys(raw)) {
       if (kept >= MAX_CORRELATION_KEYS) break;
-      if (k in buf || SKIP_KEYS.has(k)) continue;
+      if (SKIP_KEYS.has(k)) continue;
 
       let d: PropertyDescriptor | undefined;
       try {

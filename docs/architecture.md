@@ -43,7 +43,7 @@ When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ 
 
 `brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
 
-`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto `Symbol.for("brainfsm.internal")`. Global symbol keys resolve identically across ESM and CJS module graphs inside the same V8 isolate. When catching thrown errors across mixed ESM and CJS packages, prefer discriminating on the stable `err.code` (`BrainFsmErrorCode`) string property in addition to `instanceof`.
+`brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto `Symbol.for("brainfsm.internal")` and registering each frozen `defineMachine` instance in a shared non-writable, non-configurable `WeakSet` at `globalThis[Symbol.for("brainfsm.internal")]` (falling back to a module-local `WeakSet` if `globalThis` is frozen before import). Global symbol keys resolve identically across ESM and CJS module graphs inside one trusted V8 isolate, while `assertCorrelatedMachines` rejects source-level references to `"brainfsm.internal"` inside `rootDir`. When catching thrown errors across mixed ESM and CJS packages, prefer discriminating on the stable `err.code` (`BrainFsmErrorCode`) string property in addition to `instanceof`.
 
 ## Commit-Only Telemetry
 

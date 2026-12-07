@@ -1048,5 +1048,78 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         "non-boolean guard",
       );
     }
+
+    // Empty events (`events: {}`) and undeclared state in `shared[i].from` throw InvalidMachineDefinitionError
+    expect(() =>
+      defineMachine({
+        name: "emptyEvents",
+        events: {},
+        initial: "A",
+        transitions: { A: {} },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+    expect(() =>
+      defineMachine({
+        name: "ghostSharedFrom",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: {}, B: {} },
+        shared: [{ from: ["GHOST" as "A"], on: { GO: [{ to: "B" }] } }],
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    // Object.prototype.to, Object.prototype.__payload, and Object.prototype.toString mutations cannot spoof config or crash safeCorrelate
+    Object.defineProperty(Object.prototype, "to", {
+      configurable: true,
+      writable: true,
+      value: "B",
+    });
+    Object.defineProperty(Object.prototype, "__payload", {
+      configurable: true,
+      writable: true,
+      value: true,
+    });
+    const origObjToStr = Object.prototype.toString;
+    let poisonedCorrRes: Record<string, unknown> = { unexpected: true };
+    let protoToThrew = false;
+    let protoPayloadThrew = false;
+    Object.prototype.toString = () => {
+      throw new Error("poisoned-Object-toString");
+    };
+    try {
+      try {
+        defineMachine({
+          name: "protoTo",
+          events: { GO: null },
+          initial: "A",
+          transitions: { A: { GO: [{} as { to: "B" }] }, B: {} },
+        });
+      } catch (e) {
+        protoToThrew = e instanceof InvalidMachineDefinitionError;
+      }
+      try {
+        defineMachine({
+          name: "protoPayload",
+          events: { GO: {} as never },
+          initial: "A",
+          transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        });
+      } catch (e) {
+        protoPayloadThrew = e instanceof InvalidMachineDefinitionError;
+      }
+      poisonedCorrRes = safeCorrelate(() => new Date(), {});
+    } finally {
+      Object.prototype.toString = origObjToStr;
+      delete (Object.prototype as Record<string, unknown>).to;
+      delete (Object.prototype as Record<string, unknown>).__payload;
+    }
+    expect(protoToThrew).toBe(true);
+    expect(protoPayloadThrew).toBe(true);
+    expect(poisonedCorrRes).toEqual({});
+
+    const clearEffErr = new EffectsFailedError("m", { to: "B" }, [
+      { effect: "SEND_MAIL", error: new Error("smtp down") },
+    ]);
+    expect(clearEffErr.message).toBe("[m] Committed; failed: SEND_MAIL");
   });
 });

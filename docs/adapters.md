@@ -67,7 +67,7 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 `isOwned` and the CAS `WHERE` predicate work as a pair:
 
 - **SQL `WHERE` predicate (`AND turn_fence = $expectedFence` or version bump on fence rotation)** guarantees atomic database-level fencing between `load` and `compareAndSet`.
-- **`isOwned(snapshot)`** runs before `machine.transition` on every attempt and after a failed CAS write (even at `attempt === maxAttempts`), stopping futile writes early and classifying a rotated fence as `{ ok: false, reason: "OWNERSHIP_LOST" }` (`OwnershipLostError` on `dispatchOrThrow`) rather than `NO_TRANSITION` or `CONFLICT`.
+- **`isOwned(snapshot)`** runs synchronously before `machine.transition` on every attempt and after a failed CAS write (even at `attempt === maxAttempts`), stopping futile writes early and classifying a rotated fence as `{ ok: false, reason: "OWNERSHIP_LOST" }` (`OwnershipLostError` on `dispatchOrThrow`) rather than `NO_TRANSITION` or `CONFLICT`. Non-boolean returns (including accidental `async` callbacks) fail closed as `OWNERSHIP_LOST`, whereas synchronous exceptions thrown by `isOwned` or `adapter` log a warning/error and propagate to the caller so bugs in host predicates surface directly.
 
 ## Pattern 3: Mirror Columns and Outbox Rows via `input.effects`
 
@@ -113,7 +113,7 @@ if (effectFailures.length > 0) {
 }
 ```
 
-If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` must register synchronously (`(run: () => Promise<void>) => void`); throwing or returning a `Promise` from `deferEffects` disarms the staged thunk and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async return) so the enclosing SQL transaction rolls back.
+If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` runs on every committed transition (even when `effects` is `[]`, because it also stages the `"Transition committed"` log) and must register synchronously (`(run: () => Promise<void>) => void`): throwing or returning a `Promise` from `deferEffects` disarms the staged thunk and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async return). Note that rollback on a `deferEffects` throw occurs only when `compareAndSet` ran inside an open SQL transaction; on autocommit adapters (`pool.query`), the CAS write has already landed, so wrap background schedulers in a block (`deferEffects: (run) => { void queue.add(run); }`) so `deferEffects` returns `void`.
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 

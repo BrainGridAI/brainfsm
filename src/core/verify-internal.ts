@@ -23,12 +23,18 @@ try {
   MACHINE_REGISTRY = gReg[INTERNAL_SYMBOL] === fresh ? fresh : null;
 }
 
-const safeName = (v: unknown): string => {
+const safeFallbackName = (machine: unknown): string => {
   try {
-    return String(v);
+    if (machine !== null && typeof machine === "object" && Object.hasOwn(machine, "name")) {
+      const desc = Object.getOwnPropertyDescriptor(machine, "name");
+      if (desc && "value" in desc && typeof desc.value === "string" && desc.value.trim()) {
+        return desc.value;
+      }
+    }
   } catch {
-    return "[object]";
+    // Ignore revoked Proxy traps or hostile descriptor hooks on untrusted inputs.
   }
+  return "<invalid>";
 };
 
 export interface VerifiedMachineBundle<
@@ -60,15 +66,21 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   type Ctx = MachineCtx<M>;
   type Effect = MachineEffect<M>;
 
-  const fallbackName = safeName((machine as { name?: unknown } | null)?.name ?? "<invalid>");
-  if (
-    machine === null ||
-    typeof machine !== "object" ||
-    !MACHINE_REGISTRY ||
-    !wsHas.call(MACHINE_REGISTRY, machine)
-  ) {
-    throw createError(fallbackName);
+  let isBranded = false;
+  try {
+    isBranded =
+      machine !== null &&
+      typeof machine === "object" &&
+      MACHINE_REGISTRY !== null &&
+      wsHas.call(MACHINE_REGISTRY, machine);
+  } catch {
+    isBranded = false;
   }
+  if (!isBranded) {
+    throw createError(safeFallbackName(machine));
+  }
+
+  const fallbackName = safeFallbackName(machine);
 
   const attached = (machine as unknown as Record<symbol, unknown>)[INTERNAL_SYMBOL] as
     | MachineInternal<State, Event, Ctx, Effect>

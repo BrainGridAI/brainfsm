@@ -476,6 +476,7 @@ export const r = createRunner(m, {
     expect(snippets.get("adapter-pg")).toContain("worker_fence = $6");
     expect(snippets.get("adapter-pg")).toContain("isOwned:");
     expect(snippets.get("adapter-sqlite")).toContain("UPDATE tasks SET status = ?");
+    expect(snippets.get("adapter-sqlite")).toContain("RETURNING id, tenant_id, status, version");
     expect(snippets.get("adapter-workflow")).toContain('step.run("cas-queued-to-running"');
 
     // Every README adapter snippet must ALSO pass the project's own correlation scanner with 0 offences
@@ -597,6 +598,48 @@ export const r = createRunner(m, {
         'import type { InternalEvaluation } from "brainfsm";',
         "export type _Unused = [INTERNAL_SYMBOL, MachineInternal<string, string, unknown, never>, InternalEdgeDescriptor, InternalEvaluation<string, string, never>];",
       ].join("\n"),
+    );
+
+    // Every TypeScript fenced block in docs/adapters.md must also compile cleanly under tsc --strict
+    const adaptersMd = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    const adapterDocBlocks = [...adaptersMd.matchAll(/```ts\n([\s\S]*?)```/g)].map(
+      (m) => m[1] ?? "",
+    );
+    expect(adapterDocBlocks).toHaveLength(3);
+    virtualFiles.set(resolve(virtualDir, "docs-adapters-contract.ts"), adapterDocBlocks[0] ?? "");
+    virtualFiles.set(
+      resolve(virtualDir, "docs-adapters-isowned.ts"),
+      `import type { Runner } from "brainfsm/runner";
+       declare const sessionRunner: Runner<
+         import("brainfsm").Machine<"ACTIVE" | "ARCHIVED", "TURN_COMPLETED", { turnFence: number }, never, "ARCHIVED", { TURN_COMPLETED: null }>,
+         { tenantId: string; id: string },
+         number,
+         { turnFence: number }
+       >;
+       declare const sessionId: string;
+       declare const myTurnFence: number;
+       export async function runOwnedPattern() {\n${adapterDocBlocks[1] ?? ""}\n}`,
+    );
+    virtualFiles.set(
+      resolve(virtualDir, "docs-adapters-defer.ts"),
+      `import type { Runner } from "brainfsm/runner";
+       declare const db: { transaction<T>(fn: (tx: object) => Promise<T>): Promise<T> };
+       declare const attemptRunner: Runner<
+         import("brainfsm").Machine<"DEPLOY_TRIGGERED" | "READY", "PROBE_OK", object, never, "READY", { PROBE_OK: null }>,
+         { tx: object; tenantId: string; id: string },
+         number,
+         object
+       >;
+       declare const workspaceRunner: Runner<
+         import("brainfsm").Machine<"PUBLISHING" | "BUILDING", "ATTEMPT_READY", object, never, "BUILDING", { ATTEMPT_READY: null }>,
+         { tx: object; tenantId: string; id: string },
+         number,
+         object
+       >;
+       declare const tenantId: string;
+       declare const attemptId: string;
+       declare const workspaceId: string;
+       export async function runDeferPattern() {\n${adapterDocBlocks[2] ?? ""}\n}`,
     );
 
     // Every TypeScript fenced block in docs/comparison.md must also compile cleanly under tsc --strict

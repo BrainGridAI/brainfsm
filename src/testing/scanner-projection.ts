@@ -179,10 +179,61 @@ function parseProjectionParams(
   };
 }
 
+function isSimpleTypeCastTokens(tokens: readonly CodeToken[], startIdx: number): boolean {
+  if (startIdx >= tokens.length) return false;
+  let angleDepth = 0;
+  let bracketDepth = 0;
+  for (let i = startIdx; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) return false;
+    const t = tok.text;
+    if (t === "<") {
+      angleDepth++;
+      continue;
+    }
+    if (t === ">") {
+      if (angleDepth <= 0) return false;
+      angleDepth--;
+      continue;
+    }
+    if (t === "[") {
+      bracketDepth++;
+      continue;
+    }
+    if (t === "]") {
+      if (bracketDepth <= 0) return false;
+      bracketDepth--;
+      continue;
+    }
+    if (
+      tok.kind === "id" ||
+      tok.kind === "str" ||
+      tok.kind === "num" ||
+      t === "|" ||
+      t === "&" ||
+      t === "." ||
+      (t === "," && angleDepth > 0)
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return angleDepth === 0 && bracketDepth === 0;
+}
+
 function isValidMemberValueExpr(
-  exprTokens: readonly CodeToken[],
+  rawExprTokens: readonly CodeToken[],
   paramSpec: ParsedParamSpec,
 ): boolean {
+  let left = 0;
+  let right = rawExprTokens.length - 1;
+  while (left <= right && rawExprTokens[left]?.text === "(") {
+    const closeIdx = findMatchingIndex(rawExprTokens, left, "(", ")");
+    if (closeIdx !== right) break;
+    left++;
+    right--;
+  }
+  const exprTokens = rawExprTokens.slice(left, right + 1);
   if (exprTokens.length === 0) return false;
   const first = exprTokens[0];
   if (first?.kind !== "id") return false;
@@ -193,19 +244,26 @@ function isValidMemberValueExpr(
     return false;
   }
 
-  if (isRootParam && exprTokens.length === 1) {
-    return false;
-  }
-
+  let propDepth = isDestructured ? 1 : 0;
   let idx = 1;
   while (idx < exprTokens.length) {
     const op = exprTokens[idx];
+    if (!op) return false;
+    if (op.text === "!" && propDepth >= 1) {
+      idx += 1;
+      continue;
+    }
+    if ((op.text === "as" || op.text === "satisfies") && propDepth >= 1) {
+      if (!isSimpleTypeCastTokens(exprTokens, idx + 1)) return false;
+      return true;
+    }
     const prop = exprTokens[idx + 1];
-    if (!op || (op.text !== "." && op.text !== "?.")) return false;
+    if (op.text !== "." && op.text !== "?.") return false;
     if (prop?.kind !== "id") return false;
+    propDepth += 1;
     idx += 2;
   }
-  return true;
+  return propDepth >= 1;
 }
 
 function validateProjectionObjectTokens(

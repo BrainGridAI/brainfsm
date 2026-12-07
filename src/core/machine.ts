@@ -18,22 +18,21 @@ const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const EMPTY_FROZEN: readonly never[] = freeze([]);
 const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
+const toStr = {}.toString;
 const wsAdd = WeakSet.prototype.add;
 let REGISTRY = (globalThis as unknown as Record<symbol, unknown>)[INTERNAL_SYMBOL];
 if (!(REGISTRY instanceof WeakSet) || Object.getPrototypeOf(REGISTRY) !== WeakSet.prototype) {
   REGISTRY = new WeakSet();
   try {
     Object.defineProperty(globalThis, INTERNAL_SYMBOL, { value: REGISTRY });
-  } catch {
-    REGISTRY = null;
-  }
+  } catch {}
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === "object" && !Array.isArray(v);
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? Array.from(v) : null);
-const own = <T = unknown>(o: object, k: string): T | undefined =>
-  Object.hasOwn(o, k) ? (o as Record<string, T>)[k] : undefined;
+const own = <T = unknown>(o: unknown, k: string): T | undefined =>
+  isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
 export function context<Ctx>(): ContextMarker<Ctx> {
   return CONTEXT_MARKER as ContextMarker<Ctx>;
@@ -61,13 +60,13 @@ export function defineMachine<
 ): Machine<State, Extract<keyof EventsMap, string>, Ctx, Effect, Terminal, EventsMap> {
   type Event = Extract<keyof EventsMap, string>;
 
-  const rawNameVal = isObj(config) ? config.name : undefined;
+  const rawNameVal = own(config, "name");
   const name = typeof rawNameVal === "string" ? rawNameVal.trim() : "";
   const fail = (d: string) => new InvalidMachineDefinitionError(name || "<unnamed>", d);
   const inv = (w: string) => fail(`invalid ${w}`);
   const str = (v: unknown): string => {
     try {
-      return String(v);
+      return `${v}`;
     } catch {
       return "[object]";
     }
@@ -80,12 +79,12 @@ export function defineMachine<
   };
 
   if (!name) throw fail("blank name");
-  const rawEvents = config.events;
+  const rawEvents = own(config, "events");
   if (!isObj(rawEvents)) throw inv("events");
   const eventList = Object.keys(rawEvents) as Event[];
   if (!eventList.length) throw fail("empty events");
 
-  const rawTransitions = config.transitions;
+  const rawTransitions = own(config, "transitions");
   if (!isObj(rawTransitions)) throw inv("transitions");
   const stateList = Object.keys(rawTransitions) as State[];
   if (!stateList.length) throw fail("empty transitions");
@@ -107,13 +106,13 @@ export function defineMachine<
   const eventRequiresPayload = eventList.map((ev, i) => {
     eventLookup[ev] = i;
     const m = rawEvents[ev];
-    if (m !== null && (!isObj(m) || m.__payload !== true)) {
+    if (m !== null && own(m, "__payload") !== true) {
       throw inv(`event "${ev}"`);
     }
     return m !== null;
   });
 
-  const initialState = reqState("initial", config.initial);
+  const initialState = reqState("initial", own(config, "initial"));
 
   const terminalSet = new Set<string>();
   const rawTerminal = own(config, "terminal");
@@ -159,15 +158,12 @@ export function defineMachine<
 
     const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
       const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
-      const toState = reqState(`target on ${loc}`, isObj(rawBranch) ? rawBranch.to : undefined);
-      const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
-        rawBranch as object,
-        "guard",
-      );
+      const toState = reqState(`target on ${loc}`, own(rawBranch, "to"));
+      const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(rawBranch, "guard");
       if (rawGuard !== undefined && typeof rawGuard !== "function") {
         throw inv(`guard on ${loc}`);
       }
-      const rawEffects = own(rawBranch as object, "effects");
+      const rawEffects = own(rawBranch, "effects");
       const snap = rawEffects === undefined ? [] : snapArr<Effect>(rawEffects);
       if (!snap?.every((ef) => typeof ef === "string")) {
         throw inv(`effects on ${loc}`);
@@ -219,8 +215,8 @@ export function defineMachine<
     const sharedSnap = snapArr(rawShared);
     if (!sharedSnap) throw inv("shared");
     for (const block of sharedSnap) {
-      const fromSnap = isObj(block) ? snapArr(block.from) : null;
-      const rawOn = isObj(block) ? block.on : undefined;
+      const fromSnap = snapArr(own(block, "from"));
+      const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
       for (const f of fromSnap) installMap(reqState("shared", f), rawOn, true);
     }
@@ -266,7 +262,7 @@ export function defineMachine<
         if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
         if (ok !== false) {
           try {
-            if ({}.toString.call(ok) === "[object Promise]") {
+            if (toStr.call(ok) === "[object Promise]") {
               (ok as Promise<unknown>).catch(() => {});
             }
           } catch {}
@@ -349,9 +345,8 @@ export function defineMachine<
     isTerminal: (s): s is Terminal => terminalSet.has(s),
   };
 
-  if (!REGISTRY) throw inv("registry");
   wsAdd.call(
-    REGISTRY,
+    REGISTRY as WeakSet<object>,
     freeze(Object.defineProperty(machine, INTERNAL_SYMBOL, { value: internal })),
   );
   return machine;

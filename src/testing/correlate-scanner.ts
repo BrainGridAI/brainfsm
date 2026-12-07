@@ -445,13 +445,24 @@ export function scanCorrelatedMachinesInSourceInternal(
   // while permitting ordinary human documentation strings (`"Use defineMachine() to declare machines"`).
   const directAlt = Array.from(aliases.directNames, escapeRegExp).join("|");
   const nsAlt = Array.from(aliases.namespaceNames, escapeRegExp).join("|");
-  const suspiciousSpanRegexParts = [`(?:${directAlt})(?:\\s*\\))*\\s*(?:<[^>]*>\\s*)?\\(`];
+  const wsOrComment = "(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\r\\n]*)*";
+  const suspiciousSpanRegexParts = [
+    `(?:${directAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(`,
+  ];
+  const stringMachineConfigParts = [
+    `(?:${directAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
+  ];
   if (nsAlt.length > 0) {
-    suspiciousSpanRegexParts.push(`(?:${nsAlt})(?:\\s*\\))*\\s*(?:\\.|\\?\\.|\\[)`);
+    suspiciousSpanRegexParts.push(
+      `(?:${nsAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:\\.|\\?\\.|\\[)`,
+    );
+    stringMachineConfigParts.push(
+      `(?:${nsAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
+    );
   }
   const suspiciousSpanPattern = new RegExp(`(?<![\\w$])(?:${suspiciousSpanRegexParts.join("|")})`);
   const stringMachineConfigPattern = new RegExp(
-    `(?<![\\w$])(?:${directAlt})(?:\\s*\\))*\\s*(?:<[^>]*>\\s*)?\\(\\s*\\{`,
+    `(?<![\\w$])(?:${stringMachineConfigParts.join("|")})`,
   );
 
   for (const span of lexed.spans) {
@@ -855,7 +866,7 @@ export function scanCorrelatedMachinesInSourceInternal(
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
-            reason: `mutating built-in "${tok.text}.prototype" refused in correlation-audited source`,
+            reason: `built-in "${tok.text}.prototype" mutation or dynamic access refused in correlation-audited source`,
           });
           continue;
         }
@@ -1265,8 +1276,52 @@ const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git
 
 const MAX_PACKAGE_WRAPPER_PROBE_FILES = 64;
 
-function extractRelativeSpecifiersLinear(sourceText: string): string[] {
-  const specs: string[] = [];
+function extractModuleSpecifiersLexed(sourceText: string): {
+  readonly relative: string[];
+  readonly bare: string[];
+} {
+  const relativeSpecs = new Set<string>();
+  const bareSpecs = new Set<string>();
+  const recordCandidate = (rawSpec: string): void => {
+    const spec = decodeCodePointEscapes(rawSpec);
+    if (spec.length === 0 || spec.length > 256 || spec.includes("\n") || spec.includes("\r")) {
+      return;
+    }
+    if (spec.startsWith("./") || spec.startsWith("../")) {
+      relativeSpecs.add(spec);
+    } else if (!spec.startsWith("node:") && !spec.startsWith("#") && !/\s/.test(spec)) {
+      bareSpecs.add(spec);
+    }
+  };
+
+  const lexed = lexTypeScriptNonCode(sourceText, { ts: true, jsx: false });
+  if (lexed.ok) {
+    const code = lexed.code;
+    for (const [quotePos, decoded] of lexed.stringLiterals) {
+      let k = quotePos - 1;
+      while (k >= 0 && /\s/.test(code[k] ?? "")) k--;
+      const prevChar = code[k] ?? "";
+      if (prevChar === "(") {
+        let j = k - 1;
+        while (j >= 0 && /\s/.test(code[j] ?? "")) j--;
+        const endIdent = j + 1;
+        while (j >= 0 && /[A-Za-z0-9_$]/.test(code[j] ?? "")) j--;
+        const callee = code.slice(j + 1, endIdent);
+        if (callee === "import" || callee === "require") {
+          recordCandidate(decoded);
+        }
+      } else if (/[A-Za-z0-9_$]/.test(prevChar)) {
+        let j = k;
+        while (j >= 0 && /[A-Za-z0-9_$]/.test(code[j] ?? "")) j--;
+        const kw = code.slice(j + 1, k + 1);
+        if (kw === "from" || kw === "import") {
+          recordCandidate(decoded);
+        }
+      }
+    }
+    return { relative: Array.from(relativeSpecs), bare: Array.from(bareSpecs) };
+  }
+
   for (const quote of ['"', "'"] as const) {
     let pos = 0;
     while (pos < sourceText.length) {
@@ -1279,10 +1334,7 @@ function extractRelativeSpecifiersLinear(sourceText: string): string[] {
       ) {
         const endQuote = sourceText.indexOf(quote, strStart + 1);
         if (endQuote !== -1 && endQuote - strStart <= 256) {
-          const candidate = sourceText.slice(strStart, endQuote);
-          if (!candidate.includes("\n") && !candidate.includes("\r")) {
-            specs.push(candidate);
-          }
+          recordCandidate(sourceText.slice(strStart, endQuote));
           pos = endQuote + 1;
           continue;
         }
@@ -1290,19 +1342,11 @@ function extractRelativeSpecifiersLinear(sourceText: string): string[] {
       pos = relIdx + 2;
     }
   }
-  return specs;
-}
-
-function extractBareSpecifiersLinear(sourceText: string): string[] {
-  const specs = new Set<string>();
-  const re = /(?:from\s+|require\s*\(\s*|import\s*\(\s*)["']([^"'.\s][^"'\r\n]{0,127})["']/g;
+  const re = /(?:from\s+|require\s*\(\s*|import\s*\(\s*)["']([^"'\s][^"'\r\n]{0,127})["']/g;
   for (const m of sourceText.matchAll(re)) {
-    const spec = m[1];
-    if (spec && !spec.startsWith("node:") && !spec.startsWith("#")) {
-      specs.add(spec);
-    }
+    if (m[1]) recordCandidate(m[1]);
   }
-  return Array.from(specs);
+  return { relative: Array.from(relativeSpecs), bare: Array.from(bareSpecs) };
 }
 
 /**
@@ -1670,12 +1714,20 @@ export async function scanCorrelatedMachines(
         try {
           const entrySrc = await readFile(entryReal, "utf8");
           readableEntryCount++;
-          if (
-            declaresBrainfsmDep ||
-            entrySrc.includes("brainfsm") ||
-            entrySrc.includes("defineMachine")
-          ) {
-            if (entrySrc.includes("brainfsm") || entrySrc.includes("defineMachine")) {
+          const extractedSpecs = extractModuleSpecifiersLexed(entrySrc);
+          const lexProbe = lexTypeScriptNonCode(entrySrc, { ts: true, jsx: false });
+          const nonCommentCode = lexProbe.ok
+            ? decodeCodePointEscapes(lexProbe.code)
+            : decodeCodePointEscapes(entrySrc);
+          const specMentionsBrainfsm = extractedSpecs.bare.some(
+            (s) => s === "brainfsm" || s.startsWith("brainfsm/"),
+          );
+          const codeMentionsBrainfsm =
+            specMentionsBrainfsm ||
+            nonCommentCode.includes("brainfsm") ||
+            nonCommentCode.includes("defineMachine");
+          if (declaresBrainfsmDep || codeMentionsBrainfsm) {
+            if (codeMentionsBrainfsm) {
               mentionsBrainfsm = true;
               machineBarePackages.add(pkgName);
               machineBarePackagesByReal.add(candidatePkgReal);
@@ -1687,7 +1739,7 @@ export async function scanCorrelatedMachines(
             for (const off of report.offences) {
               allOffences.push(off);
             }
-            for (const nestedBare of extractBareSpecifiersLinear(entrySrc)) {
+            for (const nestedBare of extractedSpecs.bare) {
               await inspectBarePackage(dirname(entryReal), nestedBare, depth + 1);
               if (machineBarePackages.has(parsePackageName(nestedBare))) {
                 mentionsBrainfsm = true;
@@ -1696,7 +1748,7 @@ export async function scanCorrelatedMachines(
               }
             }
           }
-          for (const relSpec of extractRelativeSpecifiersLinear(entrySrc)) {
+          for (const relSpec of extractedSpecs.relative) {
             const resolvedRel = await probeModuleFileCandidates(
               resolve(dirname(entryReal), relSpec),
               stat,

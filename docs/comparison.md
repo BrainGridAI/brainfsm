@@ -155,7 +155,7 @@ export function evaluateXStateStep(row: { status: string; synthAttempts: number 
 
 ### 3. `robot3` (`1.4.0`)
 
-`robot3` (`1,024` B gzipped, `477.58` ns/op) composes `state`, `transition`, `guard`, and `reduce` functions cleanly for small UI components. It lacks shared multi-source edges and `NoInfer` state narrowing, and it mutates state through a fresh interpreted service per call:
+`robot3` (`1,024` B gzipped, `477.58` ns/op) composes `state`, `transition`, `guard`, and `reduce` functions cleanly for small UI components. It lacks shared multi-state edges and `NoInfer` state narrowing, and it mutates state through a fresh interpreted service per call:
 
 ```ts
 import { createMachine, guard, interpret, state, transition } from "robot3";

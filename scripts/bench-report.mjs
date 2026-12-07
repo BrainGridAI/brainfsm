@@ -394,17 +394,24 @@ async function runWorkerMessageChannelBench(warmupCount, iterations) {
     runGc();
     runGc();
     const heapBefore = process.memoryUsage().heapUsed;
-    const startNs = process.hrtime.bigint();
-    for (let i = 0; i < iterations; i++) {
-      await sendRoundTrip();
+    const passIterations = Math.max(1, Math.floor(iterations / 3));
+    const samples = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const startNs = process.hrtime.bigint();
+      for (let i = 0; i < passIterations; i++) {
+        await sendRoundTrip();
+      }
+      const elapsedNs = Number(process.hrtime.bigint() - startNs);
+      samples.push(elapsedNs / passIterations);
     }
-    const elapsedNs = Number(process.hrtime.bigint() - startNs);
     runGc();
     runGc();
     const heapAfter = process.memoryUsage().heapUsed;
 
-    const nsPerOp = Number((elapsedNs / iterations).toFixed(2));
-    const opsPerSec = Math.round(1_000_000_000 / (elapsedNs / iterations));
+    samples.sort((a, b) => a - b);
+    const medianNs = samples[1];
+    const nsPerOp = Number(medianNs.toFixed(2));
+    const opsPerSec = Math.round(1_000_000_000 / medianNs);
     const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);
     return { nsPerOp, opsPerSec, heapDeltaBytes };
   } finally {
@@ -713,6 +720,19 @@ const report = {
   },
 };
 
+const K5_MAX_NS_PER_OP = 250;
+const K5_MAX_HEAP_DELTA_BYTES = 65_536;
+if (brainUnguardedPerf.nsPerOp > K5_MAX_NS_PER_OP) {
+  throw new Error(
+    `K5 latency ceiling exceeded: brainfsm unguarded transition is ${brainUnguardedPerf.nsPerOp} ns/op (max ${K5_MAX_NS_PER_OP} ns/op)`,
+  );
+}
+if (brainUnguardedPerf.heapDeltaBytes > K5_MAX_HEAP_DELTA_BYTES) {
+  throw new Error(
+    `K5 heap ceiling exceeded: brainfsm retained ${brainUnguardedPerf.heapDeltaBytes} B (max ${K5_MAX_HEAP_DELTA_BYTES} B)`,
+  );
+}
+
 if (process.argv.includes("--json")) {
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 } else {
@@ -720,12 +740,12 @@ if (process.argv.includes("--json")) {
     `BrainFSM Head-to-Head Benchmark (Node ${report.environment.node} on ${report.environment.platform}/${report.environment.arch})\n`,
   );
   process.stdout.write(
-    `${"Contender".padEnd(42)} ${"Version".padEnd(10)} ${"ns/op".padStart(10)} ${"ops/sec".padStart(14)} ${"Heap +B".padStart(10)} ${"Gzip B".padStart(9)}\n`,
+    `${"Contender".padEnd(42)} ${"Version".padEnd(10)} ${"ns/op".padStart(10)} ${"ops/sec".padStart(14)} ${"Heap +B".padStart(10)} ${"Gzip B".padStart(9)} ${"Closure B".padStart(10)}\n`,
   );
-  process.stdout.write(`${"-".repeat(100)}\n`);
+  process.stdout.write(`${"-".repeat(111)}\n`);
   for (const row of contenders) {
     process.stdout.write(
-      `${row.label.padEnd(42)} ${row.version.padEnd(10)} ${String(row.nsPerOp).padStart(10)} ${row.opsPerSec.toLocaleString("en-US").padStart(14)} ${String(row.heapDeltaBytes).padStart(10)} ${String(row.treeShakenGzipBytes).padStart(9)}\n`,
+      `${row.label.padEnd(42)} ${row.version.padEnd(10)} ${String(row.nsPerOp).padStart(10)} ${row.opsPerSec.toLocaleString("en-US").padStart(14)} ${String(row.heapDeltaBytes).padStart(10)} ${String(row.treeShakenGzipBytes).padStart(9)} ${String(row.packageClosureGzipBytes).padStart(10)}\n`,
     );
   }
 }

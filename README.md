@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,282` B tree-shaken gzip (`3,071` B bundled ESM closure, `3,046` B raw `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`).
+- **Core Guarantees**: `0` runtime dependencies, `2,262` B tree-shaken gzip (`3,050` B bundled ESM closure, `3,040` B raw `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -52,7 +52,7 @@ Long-running agent turns and background leases rotate a generation counter (`tur
 
 When one SQL transaction advances both a child `publishAttempt` (`DEPLOY_TRIGGERED -> READY`) and its parent `workspace` (`PUBLISHING -> BUILDING`), firing the child's commit logs and webhooks immediately leaks side effects whenever the parent update fails and rolls back the transaction.
 
-`brainfsm/runner` provides `deferEffects: (run) => afterCommit.push(run)`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits. Because each deferred `run` thunk rejects with `EffectsFailedError` if a post-commit effect handler throws, wrap `await run()` in `try/catch` inside your post-commit flush loop so every staged callback runs.
+`brainfsm/runner` provides `deferEffects: (run) => { afterCommit.push(run); }`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits. `deferEffects` runs on every committed transition (even when `effects` is `[]`) and must register synchronously without returning a `Promise`: returning a `Promise` rejects `dispatch` with `InvalidRunnerConfigError` and disarms the thunk. Because each deferred `run` thunk rejects with `EffectsFailedError` if a post-commit effect handler throws (including on repeat `await run()` calls), wrap `await run()` in `try/catch` inside your post-commit flush loop so every staged callback runs.
 
 ### 4. Silent Trap States and Shadowed Guards
 
@@ -186,7 +186,7 @@ await assertCorrelatedMachines({ rootDir: "src/machines" });
 const diagram = toMermaid(researchRunMachine);
 ```
 
-Named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
+Named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`. Point `assertCorrelatedMachines({ rootDir })` at your dedicated machine module directory (such as `src/machines`) so its static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components.
 
 ## Architecture and Measured Benchmarks
 
@@ -213,7 +213,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.45`** | **`74,340,230`** | **`1.0x` (baseline)** | **`2,282`** | **`3,071`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.45`** | **`74,340,230`** | **`1.0x` (baseline)** | **`2,262`** | **`3,050`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `71.59` | `13,968,005` | `5.3x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `101.08` | `9,893,541` | `7.5x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `227.58` | `4,394,146` | `16.9x` | `1,816` | `2,680` |
@@ -223,7 +223,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 | `xstate` v5 (stateless `transition`) | `5.33.5` | `5,490.96` | `182,118` | `408.3x` | `12,058` | `15,018` |
 | `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `12,964.86` | `77,132` | `963.9x` | `0` | `0` |
 
-*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,046` B gzipped against the `<= 3,072` B `K1` budget).
+*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,040` B gzipped against the `<= 3,072` B `K1` budget).
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
@@ -651,14 +651,15 @@ export async function handleRoutePost(
   });
   const res = await runner.dispatch(key, "CLAIM", {
     isOwned: (snap) => snap.ctx.worker_fence === fence,
-    deferEffects: (thunk) =>
+    deferEffects: (thunk) => {
       afterResponse(async () => {
         try {
           await thunk();
         } catch {
           // Effect failures are already logged via FsmLogger; swallow inside background hook.
         }
-      }),
+      });
+    },
   });
   return res.ok;
 }
@@ -681,7 +682,6 @@ interface SqliteTaskRow {
 
 interface SqliteStatementLike {
   get(...params: Array<string | number>): SqliteTaskRow | undefined;
-  run(...params: Array<string | number>): { changes: number | bigint };
 }
 
 interface SqliteDbLike {
@@ -711,7 +711,7 @@ export function makeSqliteAdapter(
     "SELECT id, tenant_id, status, version FROM tasks WHERE tenant_id = ? AND id = ?",
   );
   const updateStmt = db.prepare(
-    "UPDATE tasks SET status = ?, version = version + 1 WHERE tenant_id = ? AND id = ? AND status = ? AND version = ?",
+    "UPDATE tasks SET status = ?, version = version + 1 WHERE tenant_id = ? AND id = ? AND status = ? AND version = ? RETURNING id, tenant_id, status, version",
   );
 
   return {
@@ -720,8 +720,8 @@ export function makeSqliteAdapter(
       return row ? { state: row.status, ctx: row, token: row.version, row } : null;
     },
     async compareAndSet({ key, from, to, token }) {
-      const res = updateStmt.run(to, key.tenantId, key.id, from, token ?? 0);
-      if (Number(res.changes) === 0) {
+      const updated = updateStmt.get(to, key.tenantId, key.id, from, token ?? 0);
+      if (!updated) {
         const latest = selectStmt.get(key.tenantId, key.id);
         return {
           applied: false,
@@ -730,8 +730,6 @@ export function makeSqliteAdapter(
             : null,
         };
       }
-      const updated = selectStmt.get(key.tenantId, key.id);
-      if (!updated) return { applied: false, current: null };
       return { applied: true, row: updated };
     },
   };
@@ -826,7 +824,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`13.45`** | `2,033.68` to `5,490.96` | `477.58` | `101.08` | `470.41` | `71.59` | `227.58` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,282` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **3. Tree-shaken gzip** | **`2,262` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
