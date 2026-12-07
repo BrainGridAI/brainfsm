@@ -1759,6 +1759,102 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       const bogusStateRes = await payloadRunner.dispatch("p-1", "PLAIN");
       expect(bogusStateRes.ok).toBe(false);
       expect(logSpy.warns[0]?.message).not.toContain("\n");
+
+      // Union of payload-free and payload-requiring event is rejected at compile time on runner.dispatch
+      const mixedRunnerEv = "WITH_PAYLOAD" as "PLAIN" | "WITH_PAYLOAD";
+      if (Math.random() < -1) {
+        // @ts-expect-error Mixed payload/non-payload event union must not allow omitting { payload }
+        await payloadRunner.dispatch("p-1", mixedRunnerEv);
+        // @ts-expect-error Mixed payload/non-payload event union must not allow omitting { payload }
+        await payloadRunner.dispatchOrThrow("p-1", mixedRunnerEv);
+      }
+
+      // maxAttempts: null via cast throws InvalidRunnerConfigError
+      expect(() =>
+        createRunner(payloadMachine, {
+          maxAttempts: null as unknown as number,
+          adapter: {
+            load: async () => null,
+            compareAndSet: async () => ({ applied: false }),
+          },
+        }),
+      ).toThrow(/maxAttempts must be an integer/);
+
+      // Malformed compareAndSet return shapes (`null`, `{ applied: "yes" }`, `{ applied: 1 }`) throw TypeError and log Adapter failed
+      for (const malformedCas of [
+        null,
+        { applied: "yes" },
+        { applied: 1 },
+        { applied: false, current: 42 },
+      ]) {
+        const casLogs = createSpyLogger();
+        const badCasRunner = createRunner(payloadMachine, {
+          logger: casLogs,
+          adapter: {
+            async load() {
+              return { state: "A" as const, ctx: { id: "p-1" }, row: { id: "p-1" } };
+            },
+            async compareAndSet() {
+              return malformedCas as unknown as {
+                readonly applied: true;
+                readonly row: { id: string };
+              };
+            },
+          },
+        });
+        await expect(
+          badCasRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
+        ).rejects.toThrow(TypeError);
+        expect(casLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
+      }
+
+      // Inline `deferEffects: (run) => run()` does NOT log false "deferEffects registration failed" warning when effect throws,
+      // mutating `ctx` inside an effect cannot spoof committed correlation fields, and control chars in meta strings are sanitized
+      const mutMachine = defineMachine({
+        name: "mutCorr",
+        context: context<{ id: string }>(),
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", effects: ["MUTATE_AND_FAIL"] }] }, B: {} },
+        correlate: (c) => ({ rowId: c.id }),
+      });
+      const mutLogs = createSpyLogger();
+      const mutRow = { id: "clean-id\nFORGED_META_LINE" };
+      const mutRunner = createRunner(mutMachine, {
+        logger: mutLogs,
+        adapter: {
+          async load() {
+            return { state: "A" as const, ctx: mutRow, row: mutRow };
+          },
+          async compareAndSet() {
+            return { applied: true, row: mutRow };
+          },
+        },
+        effects: {
+          MUTATE_AND_FAIL: () => {
+            mutRow.id = "spoofed-after-commit";
+            throw new Error("boom\r\ninjected-error-line");
+          },
+        },
+      });
+
+      let inlineDeferredPromise: Promise<void> | undefined;
+      const mutRes = await mutRunner.dispatch("k1", "GO", {
+        deferEffects: (run) => {
+          inlineDeferredPromise = run();
+          return inlineDeferredPromise as unknown as undefined;
+        },
+      });
+      expect(mutRes.ok).toBe(true);
+      await expect(inlineDeferredPromise).rejects.toThrowError(EffectsFailedError);
+
+      expect(
+        mutLogs.warns.some((w) => w.message.includes("deferEffects registration failed")),
+      ).toBe(false);
+      expect(mutLogs.infos[0]?.meta?.rowId).toBe("clean-id FORGED_META_LINE");
+      expect(mutLogs.errors[0]?.meta?.rowId).toBe("clean-id FORGED_META_LINE");
+      expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\n");
+      expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\r");
     });
   });
 });

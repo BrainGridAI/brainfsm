@@ -1,0 +1,701 @@
+import { isIdentPart, isIdentStart, readCodePoint } from "./lex.js";
+import { EXPRESSION_PREFIX_KEYWORDS } from "./scanner-rules.js";
+
+export interface CodeToken {
+  readonly kind: "id" | "str" | "num" | "punc";
+  readonly text: string;
+  readonly pos: number;
+}
+
+export const TOP_LEVEL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
+  "export",
+  "import",
+  "const",
+  "let",
+  "var",
+  "function",
+  "class",
+  "interface",
+  "type",
+  "enum",
+  "if",
+  "for",
+  "while",
+  "switch",
+  "try",
+  "return",
+  "throw",
+]);
+
+export function isArrowStatementEndToken(tok: CodeToken | undefined): boolean {
+  if (tok === undefined) return true;
+  if (tok.text === ";") return true;
+  return tok.kind === "id" && TOP_LEVEL_BOUNDARY_KEYWORDS.has(tok.text);
+}
+
+export function tokenizeCleanCode(
+  code: string,
+  stringLiterals: ReadonlyMap<number, string>,
+): CodeToken[] {
+  const tokens: CodeToken[] = [];
+  const n = code.length;
+  let i = 0;
+
+  while (i < n) {
+    const ch = code[i] ?? "";
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      const quote = ch;
+      i++;
+      while (i < n && code[i] !== quote) {
+        i++;
+      }
+      i++;
+      tokens.push({
+        kind: "str",
+        text: stringLiterals.get(start) ?? "",
+        pos: start,
+      });
+      continue;
+    }
+    const cpStr = readCodePoint(code, i);
+    if (isIdentStart(cpStr)) {
+      const start = i;
+      i += cpStr.length;
+      while (i < n) {
+        const nextCp = readCodePoint(code, i);
+        if (!isIdentPart(nextCp)) break;
+        i += nextCp.length;
+      }
+      tokens.push({ kind: "id", text: code.slice(start, i), pos: start });
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      const start = i;
+      i++;
+      while (i < n && (isIdentPart(code[i] ?? "") || code[i] === ".")) {
+        i++;
+      }
+      tokens.push({ kind: "num", text: code.slice(start, i), pos: start });
+      continue;
+    }
+    if (ch === "." && code[i + 1] === "." && code[i + 2] === ".") {
+      tokens.push({ kind: "punc", text: "...", pos: i });
+      i += 3;
+      continue;
+    }
+    if (ch === "=" && code[i + 1] === ">") {
+      tokens.push({ kind: "punc", text: "=>", pos: i });
+      i += 2;
+      continue;
+    }
+    if (ch === "?" && code[i + 1] === ".") {
+      tokens.push({ kind: "punc", text: "?.", pos: i });
+      i += 2;
+      continue;
+    }
+    tokens.push({ kind: "punc", text: ch, pos: i });
+    i++;
+  }
+
+  return tokens;
+}
+
+export function findMatchingIndex(
+  tokens: readonly CodeToken[],
+  openIdx: number,
+  openText: string,
+  closeText: string,
+): number {
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i++) {
+    const t = tokens[i]?.text;
+    if (t === openText) depth++;
+    else if (t === closeText) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx: number): number {
+  if (tokens[startIdx]?.text !== "<") return startIdx;
+  let depth = 0;
+  for (let i = startIdx; i < tokens.length; i++) {
+    const t = tokens[i]?.text;
+    if (t === "<") depth++;
+    else if (t === ">") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return startIdx;
+}
+
+export function collectTypeTokenIndices(
+  tokens: readonly CodeToken[],
+  code: string,
+  paramSpans: ReadonlyArray<[number, number]>,
+): Set<number> {
+  const typeIndices = new Set<number>();
+  const n = tokens.length;
+
+  const hasNewlineBetween = (a: CodeToken | undefined, b: CodeToken | undefined): boolean => {
+    if (!a || !b) return false;
+    const slice = code.slice(a.pos + a.text.length, b.pos);
+    return slice.includes("\n") || slice.includes("\r");
+  };
+
+  const TYPE_MODIFIER_KEYWORDS = new Set([
+    "typeof",
+    "keyof",
+    "readonly",
+    "unique",
+    "infer",
+    "extends",
+    "in",
+    "out",
+    "is",
+    "asserts",
+  ]);
+
+  const isTypeContinuationToken = (txt: string | undefined): boolean =>
+    txt === "|" || txt === "&" || txt === "?" || txt === ":" || txt === "extends" || txt === "<";
+
+  const isExprEndingToken = (idx: number): boolean => {
+    const tok = tokens[idx];
+    if (!tok) return false;
+    if (tok.kind === "str" || tok.kind === "num") return true;
+    if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
+    if (tok.text === "!" && idx > 0) return isExprEndingToken(idx - 1);
+    if (tok.kind === "id" && !EXPRESSION_PREFIX_KEYWORDS.has(tok.text)) return true;
+    return false;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const t = tokens[i]?.text;
+    const prev = tokens[i - 1]?.text;
+
+    if (
+      t === "type" &&
+      prev !== "." &&
+      prev !== "?." &&
+      tokens[i + 1]?.kind === "id" &&
+      !hasNewlineBetween(tokens[i], tokens[i + 1])
+    ) {
+      const eqIdx = skipBalancedAngleBrackets(tokens, i + 2);
+      if (tokens[eqIdx]?.text === "=") {
+        for (let k = i; k <= eqIdx; k++) typeIndices.add(k);
+        let bd = 0;
+        let pd = 0;
+        let kd = 0;
+        let ad = 0;
+        for (let k = eqIdx + 1; k < n; k++) {
+          const kt = tokens[k]?.text ?? "";
+          if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+            if (kt === ";") break;
+            if (
+              tokens[k]?.kind === "id" &&
+              TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+              !TYPE_MODIFIER_KEYWORDS.has(kt) &&
+              tokens[k - 1]?.text !== "." &&
+              tokens[k - 1]?.text !== ":" &&
+              tokens[k - 1]?.text !== "|" &&
+              tokens[k - 1]?.text !== "&"
+            ) {
+              break;
+            }
+            if (
+              k > eqIdx + 1 &&
+              hasNewlineBetween(tokens[k - 1], tokens[k]) &&
+              !isTypeContinuationToken(tokens[k - 1]?.text) &&
+              !isTypeContinuationToken(kt)
+            ) {
+              break;
+            }
+          }
+          if (kt === "{") bd++;
+          else if (kt === "}") bd = Math.max(0, bd - 1);
+          else if (kt === "(") pd++;
+          else if (kt === ")") pd = Math.max(0, pd - 1);
+          else if (kt === "[") kd++;
+          else if (kt === "]") kd = Math.max(0, kd - 1);
+          else if (kt === "<") ad++;
+          else if (kt === ">" && ad > 0) ad--;
+          typeIndices.add(k);
+        }
+      }
+      continue;
+    }
+
+    if (
+      t === "interface" &&
+      prev !== "." &&
+      prev !== "?." &&
+      tokens[i + 1]?.kind === "id" &&
+      !hasNewlineBetween(tokens[i], tokens[i + 1])
+    ) {
+      let openBrace = i + 2;
+      while (openBrace < n && tokens[openBrace]?.text !== "{" && tokens[openBrace]?.text !== ";") {
+        openBrace++;
+      }
+      if (openBrace < n && tokens[openBrace]?.text === "{") {
+        const closeBrace = findMatchingIndex(tokens, openBrace, "{", "}");
+        if (closeBrace !== -1) {
+          for (let k = i; k <= closeBrace; k++) typeIndices.add(k);
+          i = closeBrace;
+          continue;
+        }
+      }
+    }
+
+    if (t === "class" && prev !== "." && prev !== "?.") {
+      let openClass = i + 1;
+      while (openClass < n && tokens[openClass]?.text !== "{" && tokens[openClass]?.text !== ";") {
+        if (tokens[openClass]?.text === "extends" || tokens[openClass]?.text === "implements") {
+          let scanExt = openClass + 1;
+          while (
+            scanExt < n &&
+            tokens[scanExt]?.text !== "{" &&
+            tokens[scanExt]?.text !== ";" &&
+            tokens[scanExt]?.text !== "implements"
+          ) {
+            if (tokens[scanExt]?.text === "<") {
+              const afterGen = skipBalancedAngleBrackets(tokens, scanExt);
+              for (let g = scanExt; g < afterGen; g++) typeIndices.add(g);
+              scanExt = afterGen;
+              continue;
+            }
+            scanExt++;
+          }
+          openClass = scanExt;
+          continue;
+        }
+        if (tokens[openClass]?.text === "<") {
+          const afterGen = skipBalancedAngleBrackets(tokens, openClass);
+          for (let g = openClass; g < afterGen; g++) typeIndices.add(g);
+          openClass = afterGen;
+          continue;
+        }
+        openClass++;
+      }
+      if (openClass < n && tokens[openClass]?.text === "{") {
+        const closeClass = findMatchingIndex(tokens, openClass, "{", "}");
+        if (closeClass !== -1) {
+          let cbd = 0;
+          let cpd = 0;
+          let ckd = 0;
+          for (let m = openClass + 1; m < closeClass; m++) {
+            const mt = tokens[m]?.text ?? "";
+            if (mt === "{") cbd++;
+            else if (mt === "}") cbd = Math.max(0, cbd - 1);
+            else if (mt === "(") cpd++;
+            else if (mt === ")") cpd = Math.max(0, cpd - 1);
+            else if (mt === "[") ckd++;
+            else if (mt === "]") ckd = Math.max(0, ckd - 1);
+            else if (cbd === 0 && cpd === 0 && ckd === 0 && mt === ":") {
+              const beforeColon = tokens[m - 1]?.text;
+              const fieldTok =
+                beforeColon === "?" || beforeColon === "!" ? tokens[m - 2] : tokens[m - 1];
+              if (fieldTok?.kind === "id" || fieldTok?.kind === "str" || beforeColon === "]") {
+                let fbd = 0;
+                let fpd = 0;
+                let fkd = 0;
+                let fad = 0;
+                for (let fk = m + 1; fk < closeClass; fk++) {
+                  const fkt = tokens[fk]?.text ?? "";
+                  if (fbd === 0 && fpd === 0 && fkd === 0 && fad === 0) {
+                    if (fkt === "=" || fkt === ";") break;
+                    if (
+                      fk > m + 1 &&
+                      hasNewlineBetween(tokens[fk - 1], tokens[fk]) &&
+                      !isTypeContinuationToken(tokens[fk - 1]?.text) &&
+                      !isTypeContinuationToken(fkt)
+                    ) {
+                      break;
+                    }
+                  }
+                  if (fkt === "{") fbd++;
+                  else if (fkt === "}") fbd = Math.max(0, fbd - 1);
+                  else if (fkt === "(") fpd++;
+                  else if (fkt === ")") fpd = Math.max(0, fpd - 1);
+                  else if (fkt === "[") fkd++;
+                  else if (fkt === "]") fkd = Math.max(0, fkd - 1);
+                  else if (fkt === "<") fad++;
+                  else if (fkt === ">" && fad > 0) fad--;
+                  typeIndices.add(fk);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (t === "const" || t === "let" || t === "var") {
+      let colonIdx = -1;
+      if (tokens[i + 1]?.kind === "id") {
+        if (tokens[i + 2]?.text === ":") colonIdx = i + 2;
+        else if (tokens[i + 2]?.text === "!" && tokens[i + 3]?.text === ":") colonIdx = i + 3;
+      } else if (tokens[i + 1]?.text === "{" || tokens[i + 1]?.text === "[") {
+        const closer = tokens[i + 1]?.text === "{" ? "}" : "]";
+        const closePat = findMatchingIndex(tokens, i + 1, tokens[i + 1]?.text ?? "{", closer);
+        if (closePat !== -1 && tokens[closePat + 1]?.text === ":") {
+          colonIdx = closePat + 1;
+        }
+      }
+      if (colonIdx !== -1) {
+        let bd = 0;
+        let pd = 0;
+        let kd = 0;
+        let ad = 0;
+        for (let k = colonIdx + 1; k < n; k++) {
+          const kt = tokens[k]?.text ?? "";
+          if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+            if (
+              kt === "=" ||
+              kt === ";" ||
+              kt === "," ||
+              kt === ")" ||
+              kt === "in" ||
+              kt === "of" ||
+              (kt === "|" && tokens[k + 1]?.text === "|") ||
+              (kt === "&" && tokens[k + 1]?.text === "&")
+            ) {
+              break;
+            }
+            if (
+              tokens[k]?.kind === "id" &&
+              TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+              !TYPE_MODIFIER_KEYWORDS.has(kt) &&
+              tokens[k - 1]?.text !== "."
+            ) {
+              break;
+            }
+            if (
+              k > colonIdx + 1 &&
+              hasNewlineBetween(tokens[k - 1], tokens[k]) &&
+              !isTypeContinuationToken(tokens[k - 1]?.text) &&
+              !isTypeContinuationToken(kt)
+            ) {
+              break;
+            }
+          }
+          if (kt === "{") bd++;
+          else if (kt === "}") {
+            if (bd === 0) break;
+            bd--;
+          } else if (kt === "(") pd++;
+          else if (kt === ")") {
+            if (pd === 0) break;
+            pd--;
+          } else if (kt === "[") kd++;
+          else if (kt === "]") {
+            if (kd === 0) break;
+            kd--;
+          } else if (kt === "<") ad++;
+          else if (kt === ">" && ad > 0) ad--;
+          typeIndices.add(k);
+        }
+      }
+    }
+
+    if (
+      (t === "as" || t === "satisfies") &&
+      prev !== "." &&
+      prev !== "?." &&
+      tokens[i + 1]?.text !== "const" &&
+      i > 0 &&
+      isExprEndingToken(i - 1) &&
+      !hasNewlineBetween(tokens[i - 1], tokens[i])
+    ) {
+      let bd = 0;
+      let pd = 0;
+      let kd = 0;
+      let ad = 0;
+      for (let k = i + 1; k < n; k++) {
+        const kt = tokens[k]?.text ?? "";
+        if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+          if (
+            kt === "," ||
+            kt === ";" ||
+            kt === ")" ||
+            kt === "]" ||
+            kt === "}" ||
+            kt === "=" ||
+            kt === "?" ||
+            kt === ":" ||
+            kt === "+" ||
+            kt === "*" ||
+            kt === "/" ||
+            kt === "%" ||
+            kt === "!" ||
+            kt === "~" ||
+            kt === "^" ||
+            (kt === "|" && tokens[k + 1]?.text === "|") ||
+            (kt === "&" && tokens[k + 1]?.text === "&")
+          ) {
+            break;
+          }
+          if (
+            tokens[k]?.kind === "id" &&
+            TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+            !TYPE_MODIFIER_KEYWORDS.has(kt) &&
+            tokens[k - 1]?.text !== "."
+          ) {
+            break;
+          }
+          if (
+            k > i + 1 &&
+            hasNewlineBetween(tokens[k - 1], tokens[k]) &&
+            tokens[k - 1]?.text !== "|" &&
+            tokens[k - 1]?.text !== "&" &&
+            kt !== "|" &&
+            kt !== "&"
+          ) {
+            break;
+          }
+        }
+        if (kt === "{") bd++;
+        else if (kt === "}") {
+          if (bd === 0) break;
+          bd--;
+        } else if (kt === "(") pd++;
+        else if (kt === ")") {
+          if (pd === 0) break;
+          pd--;
+        } else if (kt === "[") kd++;
+        else if (kt === "]") {
+          if (kd === 0) break;
+          kd--;
+        } else if (kt === "<") ad++;
+        else if (kt === ">" && ad > 0) ad--;
+        typeIndices.add(k);
+      }
+    }
+
+    if (tokens[i]?.kind === "id" && tokens[i + 1]?.text === "<") {
+      const afterAngle = skipBalancedAngleBrackets(tokens, i + 1);
+      if (afterAngle > i + 1) {
+        const followText = tokens[afterAngle]?.text ?? "";
+        const isGenericDecl =
+          prev === "function" ||
+          (prev === "*" && tokens[i - 2]?.text === "function") ||
+          prev === "class" ||
+          prev === "interface" ||
+          prev === "type";
+        let validGeneric =
+          followText === "(" ||
+          followText === "[" ||
+          followText === "," ||
+          followText === ";" ||
+          followText === ")" ||
+          followText === ">" ||
+          followText === "=" ||
+          followText === "|" ||
+          followText === "&" ||
+          followText === "{";
+        if (validGeneric) {
+          let gbd = 0;
+          let gpd = 0;
+          let gkd = 0;
+          for (let k = i + 2; k < afterAngle - 1; k++) {
+            const kt = tokens[k]?.text ?? "";
+            if (kt === "{") gbd++;
+            else if (kt === "}") {
+              if (gbd === 0) {
+                validGeneric = false;
+                break;
+              }
+              gbd--;
+            } else if (kt === "(") {
+              const prevGen = tokens[k - 1];
+              const closeGenP = findMatchingIndex(tokens, k, "(", ")");
+              const afterGenP = closeGenP !== -1 ? tokens[closeGenP + 1]?.text : undefined;
+              const isFnTypeParens = afterGenP === "=>";
+              const isMethodSigParens = gbd > 0 && afterGenP === ":";
+              const isGroupingParens =
+                prevGen?.kind !== "id" &&
+                prevGen?.text !== ")" &&
+                prevGen?.text !== "]" &&
+                prevGen?.text !== "}";
+              if (!isFnTypeParens && !isMethodSigParens && !isGroupingParens) {
+                validGeneric = false;
+                break;
+              }
+              gpd++;
+            } else if (kt === ")") {
+              if (gpd === 0) {
+                validGeneric = false;
+                break;
+              }
+              gpd--;
+            } else if (kt === "[") gkd++;
+            else if (kt === "]") {
+              if (gkd === 0) {
+                validGeneric = false;
+                break;
+              }
+              gkd--;
+            } else if (
+              kt === ";" ||
+              kt === "+" ||
+              kt === "*" ||
+              kt === "/" ||
+              kt === "%" ||
+              kt === "!" ||
+              kt === "throw" ||
+              kt === "yield" ||
+              kt === "await" ||
+              kt === "delete" ||
+              (kt === "|" && tokens[k + 1]?.text === "|") ||
+              (kt === "&" && tokens[k + 1]?.text === "&") ||
+              (kt === "=" && (!isGenericDecl || gbd > 0 || gpd > 0 || gkd > 0))
+            ) {
+              validGeneric = false;
+              break;
+            }
+          }
+        }
+        if (validGeneric) {
+          for (let k = i + 1; k < afterAngle; k++) typeIndices.add(k);
+        }
+      }
+    }
+  }
+
+  for (const [openP, closeP] of paramSpans) {
+    if (tokens[openP - 1]?.text === ">") {
+      let depth = 0;
+      let openAngle = -1;
+      for (let k = openP - 1; k >= 0; k--) {
+        const kt = tokens[k]?.text;
+        if (kt === ">") depth++;
+        else if (kt === "<") {
+          depth--;
+          if (depth === 0) {
+            openAngle = k;
+            break;
+          }
+        }
+      }
+      if (openAngle !== -1) {
+        let cleanGen = true;
+        for (let k = openAngle + 1; k < openP - 1; k++) {
+          const kt = tokens[k]?.text;
+          if (
+            kt === ";" ||
+            (kt === "|" && tokens[k + 1]?.text === "|") ||
+            (kt === "&" && tokens[k + 1]?.text === "&")
+          ) {
+            cleanGen = false;
+            break;
+          }
+        }
+        if (cleanGen) {
+          for (let k = openAngle; k < openP; k++) typeIndices.add(k);
+        }
+      }
+    }
+
+    let bd = 0;
+    let pd = 0;
+    let kd = 0;
+    let ad = 0;
+    let inParamType = false;
+    let inParamDefault = false;
+    for (let k = openP + 1; k < closeP; k++) {
+      const kt = tokens[k]?.text ?? "";
+      if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+        if (kt === ",") {
+          inParamType = false;
+          inParamDefault = false;
+          continue;
+        }
+        if (kt === "=") {
+          inParamType = false;
+          inParamDefault = true;
+          continue;
+        }
+        if (!inParamType && !inParamDefault && kt === ":") {
+          inParamType = true;
+          continue;
+        }
+      }
+      if (kt === "{") bd++;
+      else if (kt === "}") bd = Math.max(0, bd - 1);
+      else if (kt === "(") pd++;
+      else if (kt === ")") pd = Math.max(0, pd - 1);
+      else if (kt === "[") kd++;
+      else if (kt === "]") kd = Math.max(0, kd - 1);
+      else if (inParamType && kt === "<") ad++;
+      else if (inParamType && kt === ">" && ad > 0) ad--;
+      if (inParamType) typeIndices.add(k);
+    }
+
+    if (tokens[openP - 1]?.text !== "catch" && tokens[closeP + 1]?.text === ":") {
+      let rbd = 0;
+      let rpd = 0;
+      let rkd = 0;
+      let rad = 0;
+      for (let k = closeP + 2; k < n; k++) {
+        const kt = tokens[k]?.text ?? "";
+        if (rbd === 0 && rpd === 0 && rkd === 0 && rad === 0) {
+          if (
+            kt === "=>" ||
+            kt === ";" ||
+            kt === "=" ||
+            (kt === "|" && tokens[k + 1]?.text === "|") ||
+            (kt === "&" && tokens[k + 1]?.text === "&")
+          ) {
+            break;
+          }
+          if (kt === "{" && k > closeP + 2) {
+            const prevRet = tokens[k - 1]?.text;
+            if (prevRet !== "|" && prevRet !== "&" && prevRet !== ":") break;
+          }
+          if (
+            tokens[k]?.kind === "id" &&
+            TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+            !TYPE_MODIFIER_KEYWORDS.has(kt) &&
+            tokens[k - 1]?.text !== "."
+          ) {
+            break;
+          }
+          if (
+            k > closeP + 2 &&
+            hasNewlineBetween(tokens[k - 1], tokens[k]) &&
+            !isTypeContinuationToken(tokens[k - 1]?.text) &&
+            !isTypeContinuationToken(kt) &&
+            kt !== "{" &&
+            kt !== "=>"
+          ) {
+            break;
+          }
+        }
+        if (kt === "{") rbd++;
+        else if (kt === "}") {
+          if (rbd === 0) break;
+          rbd--;
+        } else if (kt === "(") rpd++;
+        else if (kt === ")") {
+          if (rpd === 0) break;
+          rpd--;
+        } else if (kt === "[") rkd++;
+        else if (kt === "]") {
+          if (rkd === 0) break;
+          rkd--;
+        } else if (kt === "<") rad++;
+        else if (kt === ">" && rad > 0) rad--;
+        typeIndices.add(k);
+      }
+    }
+  }
+
+  return typeIndices;
+}

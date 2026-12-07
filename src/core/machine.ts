@@ -233,10 +233,6 @@ export function defineMachine<
   const staticValidEvents = stateList.map((_, s) =>
     freeze(eventList.filter((__, e) => cells[s * E + e] !== undefined)),
   );
-  const frozenStates = freeze(stateList);
-  const frozenTerminal = freeze(terminalList);
-  const frozenEvents = freeze(eventList);
-  const frozenEdges = freeze(rawEdges);
 
   freeze(stateLookup);
   freeze(eventLookup);
@@ -319,37 +315,26 @@ export function defineMachine<
 
   const internal: MachineInternal<State, Event, Ctx, Effect> = freeze({
     correlate: rawCorrelate,
-    edges: frozenEdges,
+    edges: freeze(rawEdges),
     hasPayload: (ev: Event) => Boolean(eventRequiresPayload[eventLookup[ev] as number]),
     evaluate: evaluateDetailed,
   });
 
-  const transition = ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
-    transitionFast(s, e, ctx, p)) as Machine<
-    State,
-    Event,
-    Ctx,
-    Effect,
-    Terminal,
-    EventsMap
-  >["transition"];
-  const can = ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
-    transitionFast(s, e, ctx, p).ok) as Machine<
-    State,
-    Event,
-    Ctx,
-    Effect,
-    Terminal,
-    EventsMap
-  >["can"];
-
   const machine: Machine<State, Event, Ctx, Effect, Terminal, EventsMap> = {
     name: rawName,
     initial: initialState,
-    states: frozenStates,
-    terminal: frozenTerminal,
-    events: frozenEvents,
-    transition,
+    states: freeze(stateList),
+    terminal: freeze(terminalList),
+    events: freeze(eventList),
+    transition: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
+      transitionFast(s, e, ctx, p)) as Machine<
+      State,
+      Event,
+      Ctx,
+      Effect,
+      Terminal,
+      EventsMap
+    >["transition"],
     assert(s, e, ctx, ...p) {
       const { result, guardError } = evaluateDetailed(s, e, ctx, p[0]);
       if (result.ok) return result;
@@ -358,7 +343,15 @@ export function defineMachine<
       }
       throw new GuardBlockedError(rawName, s, e, guardError);
     },
-    can,
+    can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
+      transitionFast(s, e, ctx, p).ok) as Machine<
+      State,
+      Event,
+      Ctx,
+      Effect,
+      Terminal,
+      EventsMap
+    >["can"],
     validEvents,
     isTerminal: (s): s is Terminal => terminalLookup[s] === true,
   };

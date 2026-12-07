@@ -1,0 +1,1061 @@
+import { MAX_CORRELATION_KEYS, PROTECTED_SET } from "./scanner-rules.js";
+import {
+  type CodeToken,
+  findMatchingIndex,
+  isArrowStatementEndToken,
+  skipBalancedAngleBrackets,
+} from "./scanner-tokens.js";
+
+interface ParsedParamSpec {
+  readonly ok: boolean;
+  readonly rootParam: string | null;
+  readonly destructuredVars: ReadonlySet<string>;
+  readonly reason?: string | undefined;
+}
+
+export interface ExportedProjectionInfo {
+  readonly declIdx: number;
+  readonly bodySpan: readonly [number, number] | null;
+  readonly valid: boolean;
+  readonly reason?: string | undefined;
+}
+
+function validateSingleParamTypeAnnotation(rem: readonly CodeToken[]): string | null {
+  let idx = 0;
+  if (rem[idx]?.text === "?") idx++;
+  if (idx >= rem.length) return null;
+  if (rem[idx]?.text !== ":") {
+    return "multiple parameters or default parameter values refused in correlation projection";
+  }
+  idx++;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let angleDepth = 0;
+  while (idx < rem.length) {
+    const t = rem[idx]?.text ?? "";
+    const prev = rem[idx - 1]?.text ?? "";
+    const next = rem[idx + 1]?.text ?? "";
+    if (t === "(") parenDepth++;
+    else if (t === ")" && parenDepth > 0) parenDepth--;
+    else if (t === "[") bracketDepth++;
+    else if (t === "]" && bracketDepth > 0) bracketDepth--;
+    else if (t === "{") braceDepth++;
+    else if (t === "}" && braceDepth > 0) braceDepth--;
+    else if (t === "<") angleDepth++;
+    else if (t === ">" && prev !== "=" && angleDepth > 0) angleDepth--;
+    else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      angleDepth === 0 &&
+      (t === "," || (t === "=" && next !== ">"))
+    ) {
+      return "multiple parameters or default parameter values refused in correlation projection";
+    }
+    idx++;
+  }
+  return null;
+}
+
+function parseProjectionParams(
+  tokens: readonly CodeToken[],
+  openParenIdx: number,
+  closeParenIdx: number,
+): ParsedParamSpec {
+  const inner = tokens.slice(openParenIdx + 1, closeParenIdx);
+  if (inner.length === 0) {
+    return { ok: true, rootParam: null, destructuredVars: new Set() };
+  }
+
+  const first = inner[0];
+  if (!first) {
+    return { ok: true, rootParam: null, destructuredVars: new Set() };
+  }
+
+  if (first.kind === "id") {
+    const remErr = validateSingleParamTypeAnnotation(inner.slice(1));
+    if (remErr !== null) {
+      return {
+        ok: false,
+        rootParam: null,
+        destructuredVars: new Set(),
+        reason: remErr,
+      };
+    }
+    return { ok: true, rootParam: first.text, destructuredVars: new Set() };
+  }
+
+  if (first.text === "{") {
+    const closeBrace = findMatchingIndex(inner, 0, "{", "}");
+    if (closeBrace === -1) {
+      return {
+        ok: false,
+        rootParam: null,
+        destructuredVars: new Set(),
+        reason: "malformed destructured parameter",
+      };
+    }
+    const remErr = validateSingleParamTypeAnnotation(inner.slice(closeBrace + 1));
+    if (remErr !== null) {
+      return {
+        ok: false,
+        rootParam: null,
+        destructuredVars: new Set(),
+        reason: remErr,
+      };
+    }
+    const vars = new Set<string>();
+    let k = 1;
+    while (k < closeBrace) {
+      const tok = inner[k];
+      if (!tok || tok.text === ",") {
+        k++;
+        continue;
+      }
+      if (tok.text === "...") {
+        return {
+          ok: false,
+          rootParam: null,
+          destructuredVars: new Set(),
+          reason: "rest spread in destructured correlation parameter refused",
+        };
+      }
+      if (tok.kind !== "id") {
+        return {
+          ok: false,
+          rootParam: null,
+          destructuredVars: new Set(),
+          reason: "unsupported destructured parameter pattern",
+        };
+      }
+      if (inner[k + 1]?.text === ":") {
+        const alias = inner[k + 2];
+        if (alias?.kind !== "id") {
+          return {
+            ok: false,
+            rootParam: null,
+            destructuredVars: new Set(),
+            reason: "nested destructuring refused in correlation parameter",
+          };
+        }
+        const afterAlias = inner[k + 3];
+        if (k + 3 !== closeBrace && afterAlias?.text !== ",") {
+          return {
+            ok: false,
+            rootParam: null,
+            destructuredVars: new Set(),
+            reason: "default values refused in destructured correlation parameter",
+          };
+        }
+        vars.add(alias.text);
+        k += 3;
+      } else {
+        const afterProp = inner[k + 1];
+        if (k + 1 !== closeBrace && afterProp?.text !== ",") {
+          return {
+            ok: false,
+            rootParam: null,
+            destructuredVars: new Set(),
+            reason: "default values refused in destructured correlation parameter",
+          };
+        }
+        vars.add(tok.text);
+        k += 1;
+      }
+    }
+    return { ok: true, rootParam: null, destructuredVars: vars };
+  }
+
+  return {
+    ok: false,
+    rootParam: null,
+    destructuredVars: new Set(),
+    reason: "unsupported correlation parameter pattern",
+  };
+}
+
+function isValidMemberValueExpr(
+  exprTokens: readonly CodeToken[],
+  paramSpec: ParsedParamSpec,
+): boolean {
+  if (exprTokens.length === 0) return false;
+  const first = exprTokens[0];
+  if (first?.kind !== "id") return false;
+
+  const isDestructured = paramSpec.destructuredVars.has(first.text);
+  const isRootParam = paramSpec.rootParam !== null && first.text === paramSpec.rootParam;
+  if (!isDestructured && !isRootParam) {
+    return false;
+  }
+
+  if (isRootParam && exprTokens.length === 1) {
+    return false;
+  }
+
+  let idx = 1;
+  while (idx < exprTokens.length) {
+    const op = exprTokens[idx];
+    const prop = exprTokens[idx + 1];
+    if (!op || (op.text !== "." && op.text !== "?.")) return false;
+    if (prop?.kind !== "id") return false;
+    idx += 2;
+  }
+  return true;
+}
+
+function validateProjectionObjectTokens(
+  tokens: readonly CodeToken[],
+  openBraceIdx: number,
+  closeBraceIdx: number,
+  paramSpec: ParsedParamSpec,
+): string | null {
+  const entries: CodeToken[][] = [];
+  let current: CodeToken[] = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = openBraceIdx + 1; i < closeBraceIdx; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    if (tok.text === "{") braceDepth++;
+    else if (tok.text === "}") braceDepth--;
+    else if (tok.text === "(") parenDepth++;
+    else if (tok.text === ")") parenDepth--;
+    else if (tok.text === "[") bracketDepth++;
+    else if (tok.text === "]") bracketDepth--;
+
+    if (tok.text === "," && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      if (current.length > 0) entries.push(current);
+      current = [];
+      continue;
+    }
+    current.push(tok);
+  }
+  if (current.length > 0) entries.push(current);
+
+  if (entries.length === 0) {
+    return "empty correlation projection object ({}) refused";
+  }
+  if (entries.length > MAX_CORRELATION_KEYS) {
+    return `correlation projection exceeds maximum of ${MAX_CORRELATION_KEYS} keys`;
+  }
+
+  const seenKeys = new Set<string>();
+  for (const entry of entries) {
+    const first = entry[0];
+    if (!first) continue;
+
+    if (first.text === "...") {
+      return "spread property refused in correlation projection";
+    }
+    if (first.text === "[") {
+      return "computed property key refused in correlation projection";
+    }
+    if (
+      (first.text === "get" || first.text === "set" || first.text === "async") &&
+      entry[1] !== undefined &&
+      entry[1].text !== ":"
+    ) {
+      return "getter/method refused in correlation projection";
+    }
+    if (entry[1]?.text === "(" || entry[1]?.text === "<") {
+      return "getter/method refused in correlation projection";
+    }
+
+    if (first.kind !== "id" && first.kind !== "str") {
+      return "projection property key must be a static identifier or string literal";
+    }
+
+    const keyName = first.text;
+    if (PROTECTED_SET.has(keyName)) {
+      return `protected key "${keyName}" is reserved for engine and request telemetry`;
+    }
+    if (seenKeys.has(keyName)) {
+      return `duplicate key "${keyName}" in correlation projection`;
+    }
+    seenKeys.add(keyName);
+
+    if (entry.length === 1) {
+      if (first.kind !== "id" || !paramSpec.destructuredVars.has(first.text)) {
+        return `non-member value expression on key "${keyName}"`;
+      }
+      continue;
+    }
+
+    if (entry[1]?.text !== ":") {
+      return `getter/method or invalid syntax on key "${keyName}"`;
+    }
+
+    const valueTokens = entry.slice(2);
+    if (!isValidMemberValueExpr(valueTokens, paramSpec)) {
+      return `non-member value expression on key "${keyName}"`;
+    }
+  }
+
+  return null;
+}
+
+function unwrapStrictObjectSpan(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+  endIdxExclusive: number,
+): { openBrace: number; closeBrace: number } | null {
+  let left = startIdx;
+  let right = endIdxExclusive - 1;
+  if (left > right) return null;
+
+  while (tokens[left]?.text === "(") {
+    const matchingClose = findMatchingIndex(tokens, left, "(", ")");
+    if (matchingClose !== right) return null;
+    left++;
+    right--;
+    if (left > right) return null;
+  }
+
+  if (tokens[left]?.text !== "{" || tokens[right]?.text !== "}") {
+    return null;
+  }
+  const matchingBrace = findMatchingIndex(tokens, left, "{", "}");
+  if (matchingBrace !== right) {
+    return null;
+  }
+  return { openBrace: left, closeBrace: right };
+}
+
+function extractBlockReturnedObjectRange(
+  tokens: readonly CodeToken[],
+  blockOpenBraceIdx: number,
+): { openBrace: number; closeBrace: number; afterBodyIdx: number } | null {
+  if (tokens[blockOpenBraceIdx]?.text !== "{") return null;
+  const blockEnd = findMatchingIndex(tokens, blockOpenBraceIdx, "{", "}");
+  if (blockEnd === -1) return null;
+
+  const returnIdx = blockOpenBraceIdx + 1;
+  if (tokens[returnIdx]?.text !== "return") return null;
+
+  let exprEnd = blockEnd;
+  if (tokens[blockEnd - 1]?.text === ";") {
+    exprEnd = blockEnd - 1;
+  }
+
+  const unwrapped = unwrapStrictObjectSpan(tokens, returnIdx + 1, exprEnd);
+  if (!unwrapped) return null;
+
+  return {
+    openBrace: unwrapped.openBrace,
+    closeBrace: unwrapped.closeBrace,
+    afterBodyIdx: blockEnd + 1,
+  };
+}
+
+function extractArrowReturnedObjectRange(
+  tokens: readonly CodeToken[],
+  bodyStartIdx: number,
+): { openBrace: number; closeBrace: number } | null {
+  const first = tokens[bodyStartIdx];
+  if (!first) return null;
+
+  if (first.text === "{") {
+    const blockRange = extractBlockReturnedObjectRange(tokens, bodyStartIdx);
+    if (!blockRange) return null;
+    if (!isArrowStatementEndToken(tokens[blockRange.afterBodyIdx])) {
+      return null;
+    }
+    return { openBrace: blockRange.openBrace, closeBrace: blockRange.closeBrace };
+  }
+
+  if (first.text === "(") {
+    const closeParen = findMatchingIndex(tokens, bodyStartIdx, "(", ")");
+    if (closeParen === -1) return null;
+    if (!isArrowStatementEndToken(tokens[closeParen + 1])) {
+      return null;
+    }
+    return unwrapStrictObjectSpan(tokens, bodyStartIdx, closeParen + 1);
+  }
+
+  return null;
+}
+
+export function parseExportedProjections(
+  tokens: readonly CodeToken[],
+): ReadonlyMap<string, ExportedProjectionInfo> {
+  const projections = new Map<string, ExportedProjectionInfo>();
+  let moduleBraceDepth = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const curText = tokens[i]?.text;
+    if (curText === "{") {
+      moduleBraceDepth++;
+      continue;
+    }
+    if (curText === "}") {
+      if (moduleBraceDepth > 0) moduleBraceDepth--;
+      continue;
+    }
+    if (moduleBraceDepth !== 0 || curText !== "export") continue;
+    const next = tokens[i + 1];
+    if (!next) continue;
+
+    if (next.text === "function" && tokens[i + 2]?.kind === "id") {
+      const declIdx = i + 2;
+      const fnName = tokens[declIdx]?.text ?? "";
+      let cursor = skipBalancedAngleBrackets(tokens, i + 3);
+      if (tokens[cursor]?.text !== "(") continue;
+      const closeParen = findMatchingIndex(tokens, cursor, "(", ")");
+      if (closeParen === -1) continue;
+      const paramSpec = parseProjectionParams(tokens, cursor, closeParen);
+      if (!paramSpec.ok) {
+        projections.set(fnName, {
+          declIdx,
+          bodySpan: null,
+          valid: false,
+          reason: paramSpec.reason,
+        });
+        continue;
+      }
+      cursor = closeParen + 1;
+      while (cursor < tokens.length && tokens[cursor]?.text !== "{") {
+        cursor++;
+      }
+      const blockClose = findMatchingIndex(tokens, cursor, "{", "}");
+      const bodySpan: readonly [number, number] | null =
+        blockClose !== -1 ? [cursor, blockClose] : null;
+      const objRange = extractBlockReturnedObjectRange(tokens, cursor);
+      if (!objRange) {
+        projections.set(fnName, {
+          declIdx,
+          bodySpan,
+          valid: false,
+          reason: `exported projection "${fnName}" must return a plain object literal with no trailing expressions`,
+        });
+        continue;
+      }
+      const objErr = validateProjectionObjectTokens(
+        tokens,
+        objRange.openBrace,
+        objRange.closeBrace,
+        paramSpec,
+      );
+      projections.set(
+        fnName,
+        objErr
+          ? { declIdx, bodySpan, valid: false, reason: objErr }
+          : { declIdx, bodySpan: [objRange.openBrace, objRange.closeBrace], valid: true },
+      );
+      continue;
+    }
+
+    if (next.text === "const" && tokens[i + 2]?.kind === "id") {
+      const declIdx = i + 2;
+      const varName = tokens[declIdx]?.text ?? "";
+      let eqIdx = -1;
+      let angleDepth = 0;
+      let parenDepth = 0;
+      let braceDepth = 0;
+      for (let k = i + 3; k < tokens.length; k++) {
+        const t = tokens[k]?.text ?? "";
+        if (t === ";" && angleDepth === 0 && parenDepth === 0 && braceDepth === 0) break;
+        if (t === "<") angleDepth++;
+        else if (t === ">" && angleDepth > 0) angleDepth--;
+        else if (t === "(") parenDepth++;
+        else if (t === ")") parenDepth--;
+        else if (t === "{") braceDepth++;
+        else if (t === "}") braceDepth--;
+        else if (t === "=" && angleDepth === 0 && parenDepth === 0 && braceDepth === 0) {
+          eqIdx = k;
+          break;
+        }
+      }
+      if (eqIdx === -1) continue;
+
+      const rhs = skipBalancedAngleBrackets(tokens, eqIdx + 1);
+      let paramSpec: ParsedParamSpec | null = null;
+      let arrowIdx = -1;
+
+      if (tokens[rhs]?.kind === "id" && tokens[rhs + 1]?.text === "=>") {
+        paramSpec = {
+          ok: true,
+          rootParam: tokens[rhs]?.text ?? null,
+          destructuredVars: new Set(),
+        };
+        arrowIdx = rhs + 1;
+      } else if (tokens[rhs]?.text === "(") {
+        const closeParen = findMatchingIndex(tokens, rhs, "(", ")");
+        if (closeParen !== -1) {
+          let scanArrow = closeParen + 1;
+          let ad = 0;
+          let bd = 0;
+          let pd = 0;
+          while (scanArrow < tokens.length) {
+            const st = tokens[scanArrow]?.text ?? "";
+            if (st === "=>" && ad === 0 && bd === 0 && pd === 0) {
+              arrowIdx = scanArrow;
+              break;
+            }
+            if ((st === ";" || st === ",") && ad === 0 && bd === 0 && pd === 0) break;
+            if (st === "<") ad++;
+            else if (st === ">" && ad > 0) ad--;
+            else if (st === "{") bd++;
+            else if (st === "}") bd--;
+            else if (st === "(") pd++;
+            else if (st === ")") pd--;
+            scanArrow++;
+          }
+          if (arrowIdx !== -1) {
+            paramSpec = parseProjectionParams(tokens, rhs, closeParen);
+          }
+        }
+      }
+
+      if (!paramSpec || arrowIdx === -1) {
+        continue;
+      }
+      if (!paramSpec.ok) {
+        projections.set(varName, {
+          declIdx,
+          bodySpan: null,
+          valid: false,
+          reason: paramSpec.reason,
+        });
+        continue;
+      }
+
+      const objRange = extractArrowReturnedObjectRange(tokens, arrowIdx + 1);
+      if (!objRange) {
+        projections.set(varName, {
+          declIdx,
+          bodySpan: null,
+          valid: false,
+          reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+        });
+        continue;
+      }
+      const objErr = validateProjectionObjectTokens(
+        tokens,
+        objRange.openBrace,
+        objRange.closeBrace,
+        paramSpec,
+      );
+      projections.set(
+        varName,
+        objErr
+          ? { declIdx, bodySpan: null, valid: false, reason: objErr }
+          : { declIdx, bodySpan: [objRange.openBrace, objRange.closeBrace], valid: true },
+      );
+    }
+  }
+
+  return projections;
+}
+
+const METHOD_MODIFIERS = new Set([
+  "public",
+  "private",
+  "protected",
+  "readonly",
+  "static",
+  "async",
+  "override",
+  "abstract",
+  "get",
+  "set",
+  "*",
+]);
+
+const NON_ASI_FIELD_END_TOKENS = new Set([
+  "?",
+  ":",
+  "=",
+  "return",
+  "throw",
+  "case",
+  "&&",
+  "||",
+  "??",
+  "(",
+  "[",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "=>",
+]);
+
+function skipBackwardDecorator(tokens: readonly CodeToken[], endIdx: number): number {
+  let k = endIdx;
+  if (tokens[k]?.text === ")") {
+    let pd = 1;
+    k--;
+    while (k >= 0 && pd > 0) {
+      if (tokens[k]?.text === ")") pd++;
+      else if (tokens[k]?.text === "(") pd--;
+      k--;
+    }
+  }
+  if (tokens[k]?.text === ">") {
+    let ad = 1;
+    k--;
+    while (k >= 0 && ad > 0) {
+      if (tokens[k]?.text === ">") ad++;
+      else if (tokens[k]?.text === "<") ad--;
+      k--;
+    }
+  }
+  while (k >= 0 && tokens[k]?.kind === "id") {
+    k--;
+    if (tokens[k]?.text === ".") {
+      k--;
+      continue;
+    }
+    break;
+  }
+  return tokens[k]?.text === "@" ? k - 1 : endIdx;
+}
+
+function isClassOrObjectMethodHeader(
+  tokens: readonly CodeToken[],
+  code: string,
+  openParenIdx: number,
+  enclosingBraceDepth: number,
+): boolean {
+  if (enclosingBraceDepth < 1) return false;
+  let k = openParenIdx - 1;
+  if (tokens[k]?.text === ">") {
+    let ad = 1;
+    k--;
+    while (k >= 0 && ad > 0) {
+      if (tokens[k]?.text === ">") ad++;
+      else if (tokens[k]?.text === "<") ad--;
+      k--;
+    }
+  }
+  if (tokens[k]?.text === "]") {
+    let kd = 1;
+    k--;
+    while (k >= 0 && kd > 0) {
+      if (tokens[k]?.text === "]") kd++;
+      else if (tokens[k]?.text === "[") kd--;
+      k--;
+    }
+  } else if (tokens[k]?.kind === "id" || tokens[k]?.kind === "str") {
+    const nameTok = tokens[k]?.text ?? "";
+    if (
+      nameTok === "if" ||
+      nameTok === "for" ||
+      nameTok === "while" ||
+      nameTok === "switch" ||
+      nameTok === "catch" ||
+      nameTok === "with"
+    ) {
+      return false;
+    }
+    k--;
+    if (tokens[k]?.text === "#") k--;
+  } else {
+    return false;
+  }
+
+  let memberStartIdx = k + 1;
+  while (k >= 0) {
+    if (METHOD_MODIFIERS.has(tokens[k]?.text ?? "")) {
+      memberStartIdx = k;
+      k--;
+      continue;
+    }
+    const beforeDec = skipBackwardDecorator(tokens, k);
+    if (beforeDec !== k) {
+      memberStartIdx = beforeDec + 1;
+      k = beforeDec;
+      continue;
+    }
+    break;
+  }
+
+  const prevTok = tokens[k];
+  const prev = prevTok?.text ?? "";
+  if (prev === "{" || prev === ";" || prev === "}" || prev === ",") return true;
+
+  const memberStartTok = tokens[memberStartIdx];
+  if (prevTok && memberStartTok && !NON_ASI_FIELD_END_TOKENS.has(prev)) {
+    const between = code.slice(prevTok.pos, memberStartTok.pos);
+    if (between.includes("\n") || between.includes("\r")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function collectParamListSpans(
+  tokens: readonly CodeToken[],
+  code: string,
+): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let braceDepth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]?.text;
+    if (t === "{") {
+      braceDepth++;
+      continue;
+    }
+    if (t === "}") {
+      if (braceDepth > 0) braceDepth--;
+      continue;
+    }
+    if (t === "function") {
+      let cursor = i + 1;
+      if (tokens[cursor]?.text === "*") cursor++;
+      if (tokens[cursor]?.kind === "id") cursor++;
+      cursor = skipBalancedAngleBrackets(tokens, cursor);
+      if (tokens[cursor]?.text === "(") {
+        const closeParen = findMatchingIndex(tokens, cursor, "(", ")");
+        if (closeParen !== -1) spans.push([cursor, closeParen]);
+      }
+      continue;
+    }
+    if (t === "catch" && tokens[i + 1]?.text === "(") {
+      const closeParen = findMatchingIndex(tokens, i + 1, "(", ")");
+      if (closeParen !== -1) spans.push([i + 1, closeParen]);
+      continue;
+    }
+    if (t === "(") {
+      const closeParen = findMatchingIndex(tokens, i, "(", ")");
+      if (closeParen !== -1) {
+        const isMethod = isClassOrObjectMethodHeader(tokens, code, i, braceDepth);
+        const afterClose = tokens[closeParen + 1]?.text ?? "";
+        if (afterClose === "=>") {
+          spans.push([i, closeParen]);
+          continue;
+        }
+        if (afterClose === "{") {
+          if (isMethod) spans.push([i, closeParen]);
+          continue;
+        }
+        if (afterClose === ":") {
+          const precededByQuestion = tokens[i - 1]?.text === "?";
+          let scan = closeParen + 2;
+          let ad = 0;
+          let bd = 0;
+          let pd = 0;
+          let kd = 0;
+          let seenExtends = false;
+          while (scan < tokens.length) {
+            const st = tokens[scan]?.text ?? "";
+            if (ad === 0 && bd === 0 && pd === 0 && kd === 0) {
+              if (st === "=>") {
+                if (!precededByQuestion) {
+                  spans.push([i, closeParen]);
+                } else {
+                  let td = 0;
+                  let hasOuterColon = false;
+                  for (let m = scan + 1; m < tokens.length; m++) {
+                    const mt = tokens[m]?.text ?? "";
+                    if (mt === "(" || mt === "{" || mt === "[") td++;
+                    else if (mt === ")" || mt === "}" || mt === "]") {
+                      if (td === 0) break;
+                      td--;
+                    } else if (td === 0 && mt === ";") break;
+                    else if (td === 0 && mt === ":") {
+                      hasOuterColon = true;
+                      break;
+                    }
+                  }
+                  if (hasOuterColon) spans.push([i, closeParen]);
+                }
+                break;
+              }
+              if (st === "{") {
+                const prevRet = tokens[scan - 1]?.text ?? "";
+                if (
+                  isMethod &&
+                  scan > closeParen + 2 &&
+                  prevRet !== ":" &&
+                  prevRet !== "|" &&
+                  prevRet !== "&"
+                ) {
+                  spans.push([i, closeParen]);
+                  break;
+                }
+              }
+              if (st === "extends") {
+                seenExtends = true;
+              } else if (
+                st === ";" ||
+                st === "," ||
+                st === "=" ||
+                st === "+" ||
+                st === "*" ||
+                st === "/" ||
+                st === "%" ||
+                st === "!" ||
+                (st === "|" && tokens[scan + 1]?.text === "|") ||
+                (st === "&" && tokens[scan + 1]?.text === "&") ||
+                ((st === "?" || st === ":") && !seenExtends)
+              ) {
+                break;
+              }
+            }
+            if (st === "<") ad++;
+            else if (st === ">" && ad > 0) ad--;
+            else if (st === "{") bd++;
+            else if (st === "}") {
+              if (bd === 0) break;
+              bd--;
+            } else if (st === "(") pd++;
+            else if (st === ")") {
+              if (pd === 0) break;
+              pd--;
+            } else if (st === "[") kd++;
+            else if (ktOrSt(st) === "]") {
+              if (kd === 0) break;
+              kd--;
+            }
+            scan++;
+          }
+        }
+      }
+    }
+  }
+  return spans;
+}
+
+function ktOrSt(s: string): string {
+  return s;
+}
+
+function isPrefixUpdateBefore(tokens: readonly CodeToken[], idx: number): boolean {
+  const p1 = tokens[idx - 1]?.text;
+  const p2 = tokens[idx - 2]?.text;
+  return (p1 === "+" && p2 === "+") || (p1 === "-" && p2 === "-");
+}
+
+function isAssignmentOrUpdateAfter(tokens: readonly CodeToken[], idx: number): boolean {
+  const n1 = tokens[idx + 1]?.text ?? "";
+  const n2 = tokens[idx + 2]?.text ?? "";
+  const n3 = tokens[idx + 3]?.text ?? "";
+  const n4 = tokens[idx + 4]?.text ?? "";
+
+  // `=` (but not `==` or `===`)
+  if (n1 === "=" && n2 !== "=") return true;
+
+  // Postfix `++` / `--`
+  if ((n1 === "+" && n2 === "+") || (n1 === "-" && n2 === "-")) return true;
+
+  // Compound `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`
+  if ("+-*/%&|^".includes(n1) && n1.length === 1 && n2 === "=") return true;
+
+  // Logical / exponent / shift compound `&&=`, `||=`, `??=`, `**=`, `<<=`, `>>=`, `>>>=`
+  if (
+    ((n1 === "&" && n2 === "&") ||
+      (n1 === "|" && n2 === "|") ||
+      (n1 === "?" && n2 === "?") ||
+      (n1 === "*" && n2 === "*") ||
+      (n1 === "<" && n2 === "<") ||
+      (n1 === ">" && n2 === ">")) &&
+    n3 === "="
+  ) {
+    return true;
+  }
+  if (n1 === ">" && n2 === ">" && n3 === ">" && n4 === "=") return true;
+
+  return false;
+}
+
+function patternBindsIdentifier(
+  tokens: readonly CodeToken[],
+  openIdx: number,
+  closeIdx: number,
+  refName: string,
+  exportedDeclIdx: number,
+): boolean {
+  const isObjPattern = tokens[openIdx]?.text === "{";
+  let inDefaultExpr = false;
+  let nestedDepth = 0;
+
+  for (let k = openIdx + 1; k < closeIdx; k++) {
+    const t = tokens[k];
+    if (!t) continue;
+
+    if (t.text === "{" || t.text === "[") {
+      if (!inDefaultExpr) {
+        const subClose = findMatchingIndex(tokens, k, t.text, t.text === "{" ? "}" : "]");
+        if (subClose !== -1 && subClose < closeIdx) {
+          // Inside `{ prop: { corr } }`, recurse into nested pattern; inside `{ [expr]: target }`, skip `[expr]`
+          if (
+            isObjPattern &&
+            t.text === "[" &&
+            (tokens[k - 1]?.text === "{" || tokens[k - 1]?.text === ",")
+          ) {
+            k = subClose;
+            continue;
+          }
+          if (patternBindsIdentifier(tokens, k, subClose, refName, exportedDeclIdx)) {
+            return true;
+          }
+          k = subClose;
+          continue;
+        }
+      }
+      nestedDepth++;
+      continue;
+    }
+    if (t.text === "}" || t.text === "]") {
+      if (nestedDepth > 0) nestedDepth--;
+      continue;
+    }
+    if (t.text === "(") {
+      nestedDepth++;
+      continue;
+    }
+    if (t.text === ")") {
+      if (nestedDepth > 0) nestedDepth--;
+      continue;
+    }
+
+    if (nestedDepth === 0) {
+      if (t.text === ",") {
+        inDefaultExpr = false;
+        continue;
+      }
+      if (t.text === "=" && tokens[k + 1]?.text !== "=") {
+        inDefaultExpr = true;
+        continue;
+      }
+    }
+
+    if (inDefaultExpr || k === exportedDeclIdx) continue;
+    if (t.kind !== "id" || t.text !== refName) continue;
+    if (tokens[k - 1]?.text === "." || tokens[k - 1]?.text === "?.") continue;
+
+    // In `{ corr: alias }`, `corr` is the source property key, not the bound variable
+    if (isObjPattern && tokens[k + 1]?.text === ":" && tokens[k - 1]?.text !== ":") {
+      continue;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+export function isProjectionNameShadowed(
+  tokens: readonly CodeToken[],
+  paramSpans: ReadonlyArray<[number, number]>,
+  refName: string,
+  exportedDeclIdx: number,
+): boolean {
+  for (let i = 0; i < tokens.length; i++) {
+    if (i === exportedDeclIdx) continue;
+    const tok = tokens[i];
+    if (tok?.kind !== "id" || tok.text !== refName) continue;
+
+    const prev = tokens[i - 1]?.text;
+    const next = tokens[i + 1]?.text;
+
+    if (prev === "." || prev === "?.") continue;
+
+    // Direct declaration, import alias, single-arg arrow parameter, prefix/postfix update, or any `=` / `op=` assignment
+    if (
+      prev === "const" ||
+      prev === "let" ||
+      prev === "var" ||
+      prev === "function" ||
+      prev === "class" ||
+      prev === "import" ||
+      prev === "as" ||
+      next === "=>" ||
+      isPrefixUpdateBefore(tokens, i) ||
+      isAssignmentOrUpdateAfter(tokens, i)
+    ) {
+      return true;
+    }
+
+    // Bare loop variable `for (corr of ...)` / `for (corr in ...)` / `for await (corr of ...)`
+    if (
+      prev === "(" &&
+      (next === "of" || next === "in") &&
+      (tokens[i - 2]?.text === "for" ||
+        (tokens[i - 2]?.text === "await" && tokens[i - 3]?.text === "for"))
+    ) {
+      return true;
+    }
+
+    // Parameter binding inside any function/arrow/method/catch parameter list
+    for (const [openP, closeP] of paramSpans) {
+      if (i > openP && i < closeP) {
+        if (prev === ":") {
+          let braceDepth = 0;
+          for (let k = openP + 1; k < i; k++) {
+            if (tokens[k]?.text === "{") braceDepth++;
+            else if (tokens[k]?.text === "}") braceDepth--;
+          }
+          if (braceDepth > 0) return true;
+        } else if (next !== ":") {
+          return true;
+        } else {
+          let braceDepth = 0;
+          for (let k = openP + 1; k < i; k++) {
+            if (tokens[k]?.text === "{") braceDepth++;
+            else if (tokens[k]?.text === "}") braceDepth--;
+          }
+          if (braceDepth === 0) return true;
+        }
+      }
+    }
+  }
+
+  // Check destructured declarations AND destructuring reassignments (`[corr] = ...`, `({ corr } = ...)`, `for ([corr] of ...)`)
+  for (let i = 0; i < tokens.length; i++) {
+    const opener = tokens[i]?.text;
+    if (opener !== "{" && opener !== "[") continue;
+    const prev = tokens[i - 1]?.text;
+    // Skip member indexing `arr[i]`
+    if (
+      opener === "[" &&
+      prev !== undefined &&
+      prev !== ";" &&
+      prev !== "(" &&
+      prev !== "," &&
+      prev !== "{" &&
+      prev !== "}" &&
+      prev !== "[" &&
+      prev !== "=" &&
+      prev !== "const" &&
+      prev !== "let" &&
+      prev !== "var"
+    ) {
+      continue;
+    }
+    const closer = opener === "{" ? "}" : "]";
+    const closeIdx = findMatchingIndex(tokens, i, opener, closer);
+    if (closeIdx === -1) continue;
+
+    // Check if followed by `=` (or `: Type =` on `const/let/var`), `of`, or `in`
+    let afterClose = closeIdx + 1;
+    if (
+      (prev === "const" || prev === "let" || prev === "var") &&
+      tokens[afterClose]?.text === ":"
+    ) {
+      while (
+        afterClose < tokens.length &&
+        tokens[afterClose]?.text !== "=" &&
+        tokens[afterClose]?.text !== ";"
+      ) {
+        afterClose++;
+      }
+    }
+    const afterText = tokens[afterClose]?.text;
+    const isDestructTarget =
+      (afterText === "=" && tokens[afterClose + 1]?.text !== "=") ||
+      afterText === "of" ||
+      afterText === "in";
+    if (!isDestructTarget) continue;
+
+    if (patternBindsIdentifier(tokens, i, closeIdx, refName, exportedDeclIdx)) {
+      return true;
+    }
+  }
+
+  return false;
+}

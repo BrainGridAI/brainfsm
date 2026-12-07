@@ -31,7 +31,7 @@ export interface GraphSnapshot<State extends string, Event extends string, Effec
 }
 
 export interface MermaidOptions {
-  readonly direction?: "TB" | "LR";
+  readonly direction?: "TB" | "LR" | undefined;
 }
 
 // biome-ignore lint/complexity/noBannedTypes: internal guard function reference
@@ -48,22 +48,28 @@ function sanitizeGuardLabel(guard: Function | null): string | null {
 }
 
 function escapeMermaidQuotedLabel(value: string): string {
-  return value.replace(/[#";]|[\r\n\u2028\u2029]+/g, (match) => {
+  if (value.length === 0) return "#32;";
+  return value.replace(/%%|[#";<>]|[\r\n\u2028\u2029]+/g, (match) => {
+    if (match === "%%") return "#37;#37;";
     if (match === "#") return "#35;";
     if (match === '"') return "#quot;";
     if (match === ";") return "#59;";
+    if (match === "<") return "#60;";
+    if (match === ">") return "#62;";
     return " ";
   });
 }
 
 function sanitizeInlineSegment(value: string): string {
   return value
-    .replace(/%%|-->|[#:;]|[\r\n\u2028\u2029]+/g, (match) => {
+    .replace(/%%|-->|[#:;<>]|[\r\n\u2028\u2029]+/g, (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "-->") return "--#62;";
       if (match === "#") return "#35;";
       if (match === ":") return "#58;";
       if (match === ";") return "#59;";
+      if (match === "<") return "#60;";
+      if (match === ">") return "#62;";
       return " ";
     })
     .trim();
@@ -80,15 +86,37 @@ export function inspectGraph<M extends AnyMachine>(
   const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
     | MachineInternal<State, Event, Ctx, Effect>
     | undefined;
-  if (!internal || !Array.isArray(internal.edges)) {
+  if (
+    !machine ||
+    typeof machine.name !== "string" ||
+    typeof machine.initial !== "string" ||
+    !Array.isArray(machine.states) ||
+    !Array.isArray(machine.terminal) ||
+    !Array.isArray(machine.events) ||
+    !internal ||
+    typeof internal.evaluate !== "function" ||
+    typeof internal.hasPayload !== "function" ||
+    !Array.isArray(internal.edges)
+  ) {
     throw new InvalidMachineDefinitionError(
       String(machine?.name ?? "<invalid>"),
       "inspectGraph requires a machine created by defineMachine",
     );
   }
 
-  const edges: GraphEdge<State, Event, Effect>[] = internal.edges.map((edge) =>
-    freeze({
+  const edges: GraphEdge<State, Event, Effect>[] = internal.edges.map((edge) => {
+    if (
+      !edge ||
+      typeof edge.from !== "string" ||
+      typeof edge.to !== "string" ||
+      !Array.isArray(edge.effects)
+    ) {
+      throw new InvalidMachineDefinitionError(
+        machine.name,
+        "inspectGraph requires a machine created by defineMachine",
+      );
+    }
+    return freeze({
       from: edge.from as State,
       to: edge.to as State,
       event: edge.event as Event,
@@ -96,8 +124,8 @@ export function inspectGraph<M extends AnyMachine>(
       guardName: sanitizeGuardLabel(edge.guard),
       effects: freeze([...(edge.effects as readonly Effect[])]),
       shared: edge.shared,
-    }),
-  );
+    });
+  });
 
   return freeze({
     name: machine.name,
@@ -126,12 +154,24 @@ export function toMermaid<M extends AnyMachine>(machine: M, options?: MermaidOpt
     lines.push(`    state "${escapeMermaidQuotedLabel(stateName)}" as ${alias}`);
   }
 
-  const initialAlias = stateAlias.get(graph.initial) ?? "s0";
+  const initialAlias = stateAlias.get(graph.initial);
+  if (initialAlias === undefined) {
+    throw new InvalidMachineDefinitionError(
+      graph.name,
+      `initial state "${graph.initial}" missing from states`,
+    );
+  }
   lines.push(`    [*] --> ${initialAlias}`);
 
   for (const edge of graph.edges) {
-    const fromAlias = stateAlias.get(edge.from) ?? "s0";
-    const toAlias = stateAlias.get(edge.to) ?? "s0";
+    const fromAlias = stateAlias.get(edge.from);
+    const toAlias = stateAlias.get(edge.to);
+    if (fromAlias === undefined || toAlias === undefined) {
+      throw new InvalidMachineDefinitionError(
+        graph.name,
+        `edge "${edge.from}" -> "${edge.to}" references an undeclared state`,
+      );
+    }
     let label = sanitizeInlineSegment(edge.event);
     if (edge.guardName !== null) {
       label += ` [${edge.guardName}]`;

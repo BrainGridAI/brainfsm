@@ -1,10 +1,10 @@
 export interface ContextMarker<Ctx> {
-  readonly __context?: (ctx: Ctx) => Ctx;
+  readonly __context?: ((ctx: Ctx) => Ctx) | undefined;
 }
 
 export interface PayloadMarker<P> {
   readonly __payload: true;
-  readonly __type?: () => P;
+  readonly __type?: (() => P) | undefined;
 }
 
 export type EventsRecord = Record<string, PayloadMarker<unknown> | null>;
@@ -15,11 +15,23 @@ export type EventPayload<EventsMap, E> = E extends keyof EventsMap
     : undefined
   : undefined;
 
-export type PayloadArgs<EventsMap, E> = E extends keyof EventsMap
-  ? EventsMap[E] extends PayloadMarker<infer P>
-    ? [payload: P]
-    : []
-  : [];
+export type IntersectEventPayloads<EventsMap, E> = (
+  E extends keyof EventsMap
+    ? EventsMap[E] extends PayloadMarker<infer P>
+      ? (arg: P) => void
+      : never
+    : never
+) extends (arg: infer I) => void
+  ? I
+  : never;
+
+export type PayloadArgs<EventsMap, E> = [
+  Extract<EventsMap[E & keyof EventsMap], PayloadMarker<unknown>>,
+] extends [never]
+  ? []
+  : [EventsMap[E & keyof EventsMap]] extends [PayloadMarker<unknown>]
+    ? [payload: IntersectEventPayloads<EventsMap, E>]
+    : [payload: never];
 
 export interface GuardInput<Event extends string, Ctx, Payload> {
   readonly ctx: Ctx;
@@ -35,8 +47,8 @@ export interface TransitionBranch<
   Effect extends string,
 > {
   readonly to: State;
-  readonly guard?: (input: GuardInput<Event, Ctx, Payload>) => boolean;
-  readonly effects?: readonly Effect[];
+  readonly guard?: ((input: GuardInput<Event, Ctx, Payload>) => boolean) | undefined;
+  readonly effects?: readonly Effect[] | undefined;
 }
 
 export interface SharedTransitionBlock<
@@ -47,13 +59,15 @@ export interface SharedTransitionBlock<
 > {
   readonly from: readonly NoInfer<State>[];
   readonly on: {
-    readonly [E in Extract<keyof EventsMap, string>]?: readonly TransitionBranch<
-      NoInfer<State>,
-      E,
-      NoInfer<Ctx>,
-      EventPayload<EventsMap, E>,
-      Effect
-    >[];
+    readonly [E in Extract<keyof EventsMap, string>]?:
+      | readonly TransitionBranch<
+          NoInfer<State>,
+          E,
+          NoInfer<Ctx>,
+          EventPayload<EventsMap, E>,
+          Effect
+        >[]
+      | undefined;
   };
 }
 
@@ -65,23 +79,19 @@ export interface MachineConfig<
   Terminal extends State,
 > {
   readonly name: string;
-  readonly context?: ContextMarker<Ctx>;
+  readonly context?: ContextMarker<Ctx> | undefined;
   readonly events: EventsMap;
   readonly initial: NoInfer<State>;
-  readonly terminal?: readonly Terminal[];
+  readonly terminal?: readonly Terminal[] | undefined;
   readonly transitions: {
     readonly [S in State]: {
-      readonly [E in Extract<keyof EventsMap, string>]?: readonly TransitionBranch<
-        NoInfer<State>,
-        E,
-        Ctx,
-        EventPayload<EventsMap, E>,
-        Effect
-      >[];
+      readonly [E in Extract<keyof EventsMap, string>]?:
+        | readonly TransitionBranch<NoInfer<State>, E, Ctx, EventPayload<EventsMap, E>, Effect>[]
+        | undefined;
     };
   };
-  readonly shared?: readonly SharedTransitionBlock<State, EventsMap, Ctx, Effect>[];
-  readonly correlate?: (ctx: Ctx) => Record<string, unknown>;
+  readonly shared?: readonly SharedTransitionBlock<State, EventsMap, Ctx, Effect>[] | undefined;
+  readonly correlate?: ((ctx: Ctx) => Record<string, unknown>) | undefined;
 }
 
 export type TransitionSuccess<State extends string, Event extends string, Effect extends string> = {

@@ -110,7 +110,7 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
 
     expect(checksum).toBe(iterations * 5);
     const nsPerOp = nsSamples[2] ?? nsSamples[0] ?? 0;
-    const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);
+    const heapDeltaBytes = heapAfter - heapBefore;
 
     expect(nsPerOp).toBeLessThanOrEqual(250);
     expect(heapDeltaBytes).toBeLessThanOrEqual(65_536);

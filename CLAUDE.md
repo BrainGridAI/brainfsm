@@ -38,7 +38,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 |---|---|
 | Pure machine compiler, dispatch table, errors, `safeCorrelate` | `src/core/` and `src/index.ts` |
 | Adapter-based CAS retry runner, `isOwned` fence check, `deferEffects` | `src/runner/index.ts` |
-| Graph verifier (`verifyMachine`) and TS lexer scanner (`assertCorrelatedMachines`) | `src/testing/index.ts` |
+| Graph verifier (`verifyMachine`), TS lexer (`lex.ts`), and correlation scanner (`correlate-scanner.ts`, `scanner-*.ts`) | `src/testing/` |
 | Mermaid `stateDiagram-v2` exporter and `inspectGraph` | `src/mermaid/index.ts` |
 | Unit, SQLite CAS concurrency integration, and V8 microbenchmarks | `tests/unit/`, `tests/integration/`, `tests/bench/` |
 

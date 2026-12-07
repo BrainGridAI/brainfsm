@@ -17,9 +17,9 @@ export interface EffectFailureRecord<Effect extends string = string> {
 
 export interface GraphViolationRecord {
   readonly kind: "UNREACHABLE_STATE" | "TRAP_STATE" | "SHADOWED_BRANCH" | "UNUSED_EVENT";
-  readonly state?: string;
-  readonly event?: string;
-  readonly branchIndex?: number;
+  readonly state?: string | undefined;
+  readonly event?: string | undefined;
+  readonly branchIndex?: number | undefined;
   readonly message: string;
 }
 
@@ -67,6 +67,8 @@ export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
     event: string,
     validEvents: readonly string[] = [],
   ) {
+    from = String(from);
+    event = String(event);
     super(
       "NO_TRANSITION",
       "NoTransitionError",
@@ -84,10 +86,12 @@ export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
   readonly from: string;
   readonly event: string;
   constructor(machineName: string, from: string, event: string, cause?: unknown) {
+    from = String(from);
+    event = String(event);
     super(
       "GUARD_BLOCKED",
       "GuardBlockedError",
-      `[${machineName}] Guard blocked "${from}" -> "${event}"`,
+      `[${machineName}] Guard blocked "${event}" from "${from}"`,
       cause,
     );
     this.machineName = machineName;
@@ -103,6 +107,7 @@ export class RunnerAttemptError<
   readonly event: string;
   readonly attempts: number;
   constructor(code: Code, name: string, machineName: string, event: string, attempts = 1) {
+    event = String(event);
     super(code, name, `[${machineName}] ${code} on "${event}" after ${attempts} attempt(s)`);
     this.machineName = machineName;
     this.event = event;
@@ -136,7 +141,7 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
     super(
       "EFFECTS_FAILED",
       "EffectsFailedError",
-      `[${machineName}] Committed, post-commit effect(s) failed: ${errors.map((e) => e.effect).join(", ")}`,
+      `[${machineName}] Committed, post-commit effect(s) failed: ${errors.map((e) => String(e.effect)).join(", ")}`,
     );
     this.machineName = machineName;
     this.result = result;

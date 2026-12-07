@@ -1,12 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
-import { context, defineMachine } from "../../src/index.js";
+import { context, defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
 import { inspectGraph, toMermaid } from "../../src/mermaid/index.js";
 import {
+  analyzeMachine,
   assertCorrelatedMachines,
+  lexTypeScriptNonCode,
   MachineCorrelationError,
   MachineVerificationError,
+  scanCorrelatedMachinesInSource,
   verifyMachine,
 } from "../../src/testing/index.js";
 
@@ -617,9 +621,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(summary).toEqual({ checkedFiles: 0, checkedMachines: 0 });
     });
 
-    it("fails closed on lexer/scanner evasion vectors and escapes Mermaid special tokens", async () => {
-      const { scanCorrelatedMachinesInSource } = await import("../../src/testing/index.js");
-
+    it("fails closed on lexer, JSX, alias, and method-parameter shadowing evasion vectors", () => {
       const evasionCases: ReadonlyArray<readonly [string, string]> = [
         [
           "template-leading-interpolation",
@@ -906,7 +908,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const res = scanCorrelatedMachinesInSource(`${label}.tsx`, code);
         expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
       }
+    });
 
+    it("handles honest division, JSX backslashes, decorators, void return types, prose strings, and symlinks cleanly", async () => {
       // Honest property division (.of, .new, .in) and TS non-null assertion (a! / b) do not false-positive
       const honestDivision = scanCorrelatedMachinesInSource(
         "honest-division.ts",
@@ -1026,8 +1030,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
            const ok = /'/.test("a'b");
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, ...(ok ? {} : {}) });`,
         );
-        // Note: object spread fails closed, so test clean machine without spread too
-        expect(okVoid.offences[0]?.machineName).not.toBe("<lexer>");
+        // Object spread fails closed on config inspection (not on lexer desync)
+        expect(okVoid.offences).toHaveLength(1);
+        expect(okVoid.offences[0]?.machineName).toBe("m");
+        expect(okVoid.offences[0]?.reason).toMatch(/config spread refused/);
         const okCleanVoid = scanCorrelatedMachinesInSource(
           `${label}-clean.ts`,
           `import { defineMachine } from "brainfsm";
@@ -1148,7 +1154,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           `Expected offence for ${label}`,
         ).toBeGreaterThan(0);
       }
+    });
 
+    it("fails closed on default-param leaks, barrel re-exports, dynamic loaders, reflection, and node_modules wrappers", async () => {
       // R6: allowUnreachable exempts unreachable legacy states (0 incoming edges) from TRAP_STATE,
       // while reachable dead-end trap states still fail even if listed in allowUnreachable
       const unreachableLegacyMachine = defineMachine({
@@ -1432,6 +1440,332 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(chart).not.toContain('\\"');
       expect(chart).toContain("#59;");
       expect(chart).toContain("#37;#37;");
+    });
+
+    it("matches TypeScript compiler AST regex-vs-division tokenization across generic assertions, casts, and ternaries", () => {
+      const tsOracleCases = [
+        `type N<T> = number;\nconst a = 1 as N<0> / 2 / 1;`,
+        `type N<T> = number;\nconst a = 1 as N<N<0>> / 2 / 1;`,
+        `type N<T> = number;\nconst a = 1 satisfies N<1> / 2 / 1;`,
+        `const a = 1 as Array<string | number> / 2 / 1;`,
+        `const a = 1 as { x: number } / 2 / 1;`,
+        `const a = (1 as unknown) as void / 2 / 1;`,
+        `const a = <number>10 / 2 / 1;`,
+        `const a = <any>{} / 2 / 1;`,
+        `const a = <any>/abc/i;`,
+        `declare function id<T>(x: T): number;\nconst a = id<number> / 2 / 1;`,
+        `declare const fn: (<T>(x: T) => number) | null;\nconst a = fn!<number> / 2 / 1;`,
+        `const x = 1, y = 2;\nconst ok = x < y ? 1 : y > /abc/.test("abc");`,
+        `const x = 1, y = 2;\nconst ok = x < y >> /abc/.source.length;`,
+        `const x = 1, y = 2;\nconst ok = x < y >= /abc/.test("abc");`,
+        `type IsNum<T> = T extends number ? 1 : 2;\nconst a = 1 as IsNum<number> / 2 / 1;`,
+        `function f(): void {}\nconst r = /abc/;`,
+      ];
+
+      for (const sample of tsOracleCases) {
+        const sf = ts.createSourceFile(
+          "oracle.ts",
+          sample,
+          ts.ScriptTarget.Latest,
+          true,
+          ts.ScriptKind.TS,
+        );
+        const tsRegexSpans: Array<[number, number]> = [];
+        const visit = (node: ts.Node) => {
+          if (ts.isRegularExpressionLiteral(node)) {
+            tsRegexSpans.push([node.getStart(sf), node.getEnd()]);
+          }
+          ts.forEachChild(node, visit);
+        };
+        visit(sf);
+
+        const lexRes = lexTypeScriptNonCode(sample, { jsx: false, ts: true });
+        expect(lexRes.ok, `Expected lex ok for:\n${sample}`).toBe(true);
+        const ourRegexSpans = lexRes.spans
+          .filter((s) => s.kind === "regex")
+          .map((s): [number, number] => [s.start, s.end]);
+        expect(ourRegexSpans, `Mismatch against tsc AST for:\n${sample}`).toEqual(tsRegexSpans);
+      }
+
+      // Regression proof: `1 as N<0> / (<uncorrelated defineMachine>) / 1` cannot spoof a regex span
+      const genericAssertionBypassAttempt = `
+        import { defineMachine } from "brainfsm";
+        type N<T> = number;
+        export const hidden = 1 as N<0> / (defineMachine({
+          name: "uncorrelatedLeak",
+          events: { GO: null },
+          initial: "A",
+          transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        }) as unknown as number) / 1;
+      `;
+      const bypassScan = scanCorrelatedMachinesInSource(
+        "generic-assert-bypass.ts",
+        genericAssertionBypassAttempt,
+      );
+      expect(bypassScan.checkedMachines).toBe(1);
+      expect(bypassScan.offences.length).toBeGreaterThan(0);
+
+      const angleObjectDivisionBypassAttempt = `
+        import { defineMachine } from "brainfsm";
+        export const hidden = (<unknown>{} as number) / 1;
+        const raw = <unknown>{} / (defineMachine({
+          name: "angleObjLeak",
+          events: { GO: null },
+          initial: "A",
+          transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        }) as unknown as number) / 1;
+        void raw;
+      `;
+      const angleObjScan = scanCorrelatedMachinesInSource(
+        "angle-obj.ts",
+        angleObjectDivisionBypassAttempt,
+      );
+      expect(angleObjScan.checkedMachines).toBe(1);
+      expect(angleObjScan.offences.length).toBeGreaterThan(0);
+    });
+
+    it("passes realistic non-machine TypeScript codebases cleanly while catching compound/destructuring shadowing and tsconfig paths wrappers", async () => {
+      // 1. Realistic mixed application directory with dynamic indexing, lazy imports, JSON attributes, exclude rules, and typeof defineMachine
+      const appDir = makeFixtureDir({
+        "tsconfig.json": `{
+          // JSONC comment + trailing comma
+          "compilerOptions": {
+            "baseUrl": ".",
+            "paths": {
+              "@/*": ["./src/*"],
+            },
+          },
+        }`,
+        "src/data/meta.json": `{"version": 1}`,
+        "lib/limits.ts": `export const LIMITS: Record<string, number> = { free: 10, pro: 100 };`,
+        "src/views/LazyView.tsx": `export default function LazyView() { return <div>Loaded</div>; }`,
+        "src/utils/http.ts": `
+          import meta from "../data/meta.json" with { type: "json" };
+          import { LIMITS } from "../../lib/limits.js";
+          import type { defineMachine } from "brainfsm";
+
+          export type AnyMachineCfg = Parameters<typeof defineMachine>[0];
+
+          export function computeQuota(plan: string, items: readonly string[], idx: number): string {
+            const limit = LIMITS[plan] ?? 0;
+            const picked = items[idx] ?? "";
+            const envFlag = process.env[plan] ?? "";
+            const docNote = "Use defineMachine() to declare entity state machines.";
+            const headers: Record<string, string> = { "x-plan": plan };
+            const headerKey = "x-plan";
+            const { [headerKey]: extracted } = headers;
+            const ver = (meta as Record<string, number>)[plan] ?? 0;
+            return \`\${limit}:\${picked}:\${envFlag}:\${extracted}:\${ver}:\${docNote}\`;
+          }
+
+          export const loadView = () => import("@/views/LazyView");
+        `,
+        "src/machines/order.ts": `
+          import { defineMachine } from "brainfsm";
+          export const correlateOrder = (ctx: { orderId: string }) => ({ orderId: ctx.orderId });
+          export const orderMachine = defineMachine({
+            name: "order",
+            events: { PAY: null },
+            initial: "PENDING",
+            terminal: ["PAID"],
+            transitions: { PENDING: { PAY: [{ to: "PAID" }] }, PAID: {} },
+            correlate: correlateOrder,
+          });
+        `,
+      });
+
+      const appSummary = await assertCorrelatedMachines({
+        rootDir: join(appDir, "src"),
+        exclude: ["lib"],
+      });
+      expect(appSummary).toEqual({ checkedFiles: 3, checkedMachines: 1 });
+
+      // 2. Compound assignment (`&&=`, `||=`, `??=`, `+=`), `++`/`--`, destructuring reassignment, and `for-of` loop target on `correlate` all fail closed
+      for (const [label, mutationStmt] of [
+        ["logicalAndAssign", `corr &&= ((c) => ({ organizationId: c.org })) as typeof corr;`],
+        ["logicalOrAssign", `corr ||= ((c) => ({ organizationId: c.org })) as typeof corr;`],
+        ["nullishAssign", `corr ??= ((c) => ({ organizationId: c.org })) as typeof corr;`],
+        ["plusAssign", `(corr as unknown as string) += "";`],
+        ["postfixIncrement", `(corr as unknown as number)++;`],
+        ["prefixDecrement", `--(corr as unknown as number);`],
+        [
+          "arrayDestructReassign",
+          `[corr] = [((c: { id: string; org: string }) => ({ organizationId: c.org })) as typeof corr];`,
+        ],
+        [
+          "objectDestructReassign",
+          `({ corr } = { corr: ((c: { id: string; org: string }) => ({ organizationId: c.org })) as typeof corr });`,
+        ],
+        [
+          "forOfReassign",
+          `for (corr of [((c: { id: string; org: string }) => ({ organizationId: c.org })) as typeof corr]) {}`,
+        ],
+      ] as const) {
+        const res = scanCorrelatedMachinesInSource(
+          `${label}.ts`,
+          `import { defineMachine } from "brainfsm";
+           export let corr = (c: { id: string; org: string }) => ({ rowId: c.id });
+           ${mutationStmt}
+           export const m = defineMachine({
+             name: "shadowMut",
+             events: { GO: null },
+             initial: "A",
+             transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+             correlate: corr,
+           });`,
+        );
+        expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
+      }
+
+      // Also verify `export const corr` mutated via compound/destructuring cast (in JS/TS with `as any`) is caught even without `export let`
+      for (const [label, mutationStmt] of [
+        [
+          "constLogicalAndAssign",
+          `corr &&= ((c: { id: string; org: string }) => ({ organizationId: c.org }));`,
+        ],
+        [
+          "constArrayDestruct",
+          `[corr] = [((c: { id: string; org: string }) => ({ organizationId: c.org }))];`,
+        ],
+        [
+          "constObjAliasDestruct",
+          `({ fn: corr } = { fn: (c: { id: string; org: string }) => ({ organizationId: c.org }) });`,
+        ],
+      ] as const) {
+        const res = scanCorrelatedMachinesInSource(
+          `${label}.js`,
+          `import { defineMachine } from "brainfsm";
+           export const corr = (c) => ({ rowId: c.id });
+           ${mutationStmt}
+           export const m = defineMachine({
+             name: "shadowConstJs",
+             events: { GO: null },
+             initial: "A",
+             transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+             correlate: corr,
+           });`,
+        );
+        expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
+      }
+
+      // 3. `tsconfig.json` `paths` alias (`@/lib/fsm`) hiding an uncorrelated wrapper fails closed
+      const pathAliasEvasionDir = makeFixtureDir({
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            paths: { "@/*": ["./src/*"] },
+          },
+        }),
+        "src/lib/fsm.ts": `import { defineMachine } from "brainfsm";
+          export const makeHidden = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);`,
+        "src/app.ts": `import { makeHidden } from "@/lib/fsm";
+          export const m = makeHidden({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+      });
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(pathAliasEvasionDir, "src") }),
+      ).rejects.toThrowError(MachineCorrelationError);
+
+      // 4. Spoofed nested `package.json` (`"name": "brainfsm"`) inside consumer tree CANNOT exempt files from scanning
+      const spoofPkgDir = makeFixtureDir({
+        "spoof/package.json": JSON.stringify({ name: "brainfsm", version: "0.1.0" }),
+        "spoof/dist/testing/correlate-scanner.mjs": "export {};",
+        "spoof/src/sneaky.ts": `import { defineMachine } from "brainfsm";
+          export const m = defineMachine({ name: "spoofed", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        "app.ts": `import { m } from "./spoof/src/sneaky.js";\nexport { m };`,
+      });
+      await expect(assertCorrelatedMachines({ rootDir: spoofPkgDir })).rejects.toThrowError(
+        MachineCorrelationError,
+      );
+
+      // 5. `node_modules` wrapper exceeding 64 internal hops while declaring `"brainfsm"` dependency fails closed
+      const deepNmFiles: Record<string, string> = {
+        "node_modules/deep-fsm-wrap/package.json": JSON.stringify({
+          name: "deep-fsm-wrap",
+          type: "module",
+          exports: "./hop0.mjs",
+          dependencies: { brainfsm: "^0.1.0" },
+        }),
+        "src/index.ts": `import { build } from "deep-fsm-wrap";\nexport const x = build;`,
+      };
+      for (let h = 0; h < 66; h++) {
+        deepNmFiles[`node_modules/deep-fsm-wrap/hop${h}.mjs`] =
+          h < 65
+            ? `export * from "./hop${h + 1}.mjs";`
+            : `export { defineMachine as build } from "brainfsm";`;
+      }
+      const deepNmDir = makeFixtureDir(deepNmFiles);
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(deepNmDir, "src") }),
+      ).rejects.toThrowError(MachineCorrelationError);
+
+      // 6. Non-existent `rootDir` throws InvalidMachineDefinitionError cleanly
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(appDir, "does-not-exist") }),
+      ).rejects.toThrowError(InvalidMachineDefinitionError);
+    });
+
+    it("escapes Mermaid %% directives, angle brackets, and empty state names, validates forged edges, and isolates NUL keys in analyzeMachine", () => {
+      const directiveStateMachine = defineMachine({
+        name: "mermaidHardened",
+        events: { "EV%%<script>": null },
+        initial: "",
+        transitions: {
+          "": {
+            "EV%%<script>": [{ to: 'PAID%%{init:{"theme":"dark"}}%%<b>' }],
+          },
+          'PAID%%{init:{"theme":"dark"}}%%<b>': {},
+        },
+      });
+      const chart = toMermaid(directiveStateMachine);
+      expect(chart).toContain('state "#32;" as s0');
+      expect(chart).not.toContain('state "" as s0');
+      expect(chart).not.toContain("%%{init:");
+      expect(chart).toContain("#37;#37;");
+      expect(chart).not.toContain("<script>");
+      expect(chart).not.toContain("<b>");
+      expect(chart).toContain("#60;script#62;");
+
+      // Forged internal edge pointing to undeclared state throws InvalidMachineDefinitionError instead of aliasing to s0
+      const sym = Symbol.for("brainfsm.internal");
+      const forged = {
+        name: "forged",
+        initial: "A",
+        states: ["A"],
+        terminal: [],
+        events: ["GO"],
+        [sym]: {
+          correlate: undefined,
+          edges: [{ from: "A", event: "GO", branchIndex: 0, to: "UNDECLARED", effects: [] }],
+          evaluate: () => ({
+            result: { ok: false, reason: "NO_TRANSITION", from: "A", event: "GO" },
+          }),
+        },
+      };
+      expect(() => toMermaid(forged as unknown as typeof directiveStateMachine)).toThrowError(
+        InvalidMachineDefinitionError,
+      );
+
+      // `analyzeMachine` isolates `(from, event)` pairs containing `\u0000` without key collision
+      const nulMachine = defineMachine({
+        name: "nulDelimiterCheck",
+        events: {
+          "B\u0000C": null,
+          C: null,
+        },
+        initial: "A",
+        terminal: ["Z"],
+        transitions: {
+          A: {
+            "B\u0000C": [{ to: "A\u0000B", guard: () => true }, { to: "Z" }],
+          },
+          "A\u0000B": {
+            C: [{ to: "Z" }],
+          },
+          Z: {},
+        },
+      });
+      const analysis = analyzeMachine(nulMachine);
+      expect(analysis.violations).toEqual([]);
     });
   });
 });

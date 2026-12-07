@@ -1,32 +1,32 @@
-export const PROTECTED_KEYS = Object.freeze(
+export type ProtectedCorrelationKey =
+  | "requestId"
+  | "route"
+  | "method"
+  | "action"
+  | "userId"
+  | "organizationId"
+  | "clientAgent"
+  | "timestamp"
+  | "level"
+  | "message"
+  | "component"
+  | "service"
+  | "env"
+  | "_time"
+  | "from"
+  | "event"
+  | "to"
+  | "machineName"
+  | "effects"
+  | "guardError"
+  | "attempts";
+
+export const PROTECTED_KEYS: readonly ProtectedCorrelationKey[] = Object.freeze(
   "requestId route method action userId organizationId clientAgent timestamp level message component service env _time from event to machineName effects guardError attempts".split(
     " ",
-  ) as unknown as readonly [
-    "requestId",
-    "route",
-    "method",
-    "action",
-    "userId",
-    "organizationId",
-    "clientAgent",
-    "timestamp",
-    "level",
-    "message",
-    "component",
-    "service",
-    "env",
-    "_time",
-    "from",
-    "event",
-    "to",
-    "machineName",
-    "effects",
-    "guardError",
-    "attempts",
-  ],
+  ) as ProtectedCorrelationKey[],
 );
 
-export type ProtectedCorrelationKey = (typeof PROTECTED_KEYS)[number];
 export type CorrelationPrimitive = string | number | boolean | null;
 
 export const MAX_CORRELATION_KEYS = 32;
@@ -45,7 +45,10 @@ export function safeCorrelate<Ctx>(
     const c = correlate(ctx);
     if (c === null || typeof c !== "object" || Array.isArray(c)) return {};
     const p = Object.getPrototypeOf(c);
-    if (p !== Object.prototype && p !== null) return {};
+    if (p !== Object.prototype && p !== null) {
+      Promise.resolve(c).catch(() => {});
+      return {};
+    }
     raw = c as Record<string, unknown>;
     keys = Object.keys(raw);
   } catch {

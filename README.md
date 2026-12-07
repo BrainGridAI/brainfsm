@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,114` B tree-shaken gzip (`2,962` B bundled ESM closure, `3,051` B raw `dist/` closure, `<= 3,072` B budget), `12.71` ns/op (`78.7M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,111` B tree-shaken gzip (`2,976` B bundled ESM closure, `3,066` B raw `dist/` closure, `<= 3,072` B budget), `11.87` ns/op (`84.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -52,7 +52,7 @@ Long-running agent turns and background leases rotate a generation counter (`tur
 
 When one SQL transaction advances both a child `publishAttempt` (`DEPLOY_TRIGGERED -> READY`) and its parent `workspace` (`PUBLISHING -> BUILDING`), firing the child's commit logs and webhooks immediately leaks side effects whenever the parent update fails and rolls back the transaction.
 
-`brainfsm/runner` provides `deferEffects: (run) => afterCommit.push(run)`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits.
+`brainfsm/runner` provides `deferEffects: (run) => afterCommit.push(run)`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits. Because each deferred `run` thunk rejects with `EffectsFailedError` if a post-commit effect handler throws, wrap `await run()` in `try/catch` inside your post-commit flush loop so every staged callback runs.
 
 ### 4. Silent Trap States and Shadowed Guards
 
@@ -210,22 +210,22 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.71`** | **`78,679,754`** | **`1.0x` (baseline)** | **`2,114`** | **`2,962`** |
-| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `49.09` | `20,372,304` | `3.9x` | `1,232` | `1,207` |
-| `ts-pattern` (`match([state, event])`) | `5.9.2` | `346.06` | `2,889,690` | `27.2x` | `1,816` | `2,680` |
-| `robot3` (`interpret + send`) | `1.4.0` | `582.36` | `1,717,153` | `45.8x` | `1,024` | `1,259` |
-| `@xstate/store` (`createStore + send`) | `4.3.0` | `695.34` | `1,438,145` | `54.7x` | `2,994` | `4,373` |
-| `@zag-js/core` (`findTransition`) | `1.49.0` | `708.49` | `1,411,459` | `55.7x` | `747` | `16,456` |
-| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,546.65` | `392,673` | `200.4x` | `11,921` | `15,018` |
-| `xstate` v5 (stateless `transition`) | `5.33.5` | `7,711.34` | `129,679` | `606.7x` | `12,058` | `15,018` |
-| `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `147,152.92` | `6,796` | `11,577.7x` | `0` | `0` |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`11.87`** | **`84,267,892`** | **`1.0x` (baseline)** | **`2,111`** | **`2,976`** |
+| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `42.81` | `23,361,528` | `3.6x` | `1,232` | `1,207` |
+| `@zag-js/core` (`findTransition`) | `1.49.0` | `103.60` | `9,652,967` | `8.7x` | `747` | `16,456` |
+| `ts-pattern` (`match([state, event])`) | `5.9.2` | `238.01` | `4,201,482` | `20.1x` | `1,816` | `2,680` |
+| `@xstate/store` (`createStore + send`) | `4.3.0` | `244.67` | `4,087,138` | `20.6x` | `2,994` | `4,373` |
+| `robot3` (`interpret + send`) | `1.4.0` | `479.98` | `2,083,441` | `40.4x` | `1,024` | `1,259` |
+| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,169.53` | `460,930` | `182.8x` | `11,921` | `15,018` |
+| `xstate` v5 (stateless `transition`) | `5.33.5` | `5,425.18` | `184,326` | `457.1x` | `12,058` | `15,018` |
+| `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `11,982.17` | `83,457` | `1,009.4x` | `0` | `0` |
 
 *Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically.
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
-- **`brainfsm` guarded `SYNTH_FAILED` transition**: `18.78` ns/op (`53,259,273` ops/sec).
-- **`brainfsm` `validEvents("RUNNING")` lookup**: `13.94` ns/op (`71,737,032` ops/sec, returns pre-frozen tuple).
+- **`brainfsm` guarded `SYNTH_FAILED` transition**: `39.25` ns/op (`25,479,388` ops/sec).
+- **`brainfsm` `validEvents("RUNNING")` lookup**: `9.69` ns/op (`103,233,407` ops/sec, returns pre-frozen tuple).
 
 Reproduce locally at any time:
 
@@ -239,8 +239,8 @@ pnpm bench                 # Vitest v5 bench.compare statistical comparison
 
 Engineers building high-throughput Node services often ask whether state evaluation should move to a Rust N-API native addon or a Node `worker_threads` pool:
 
-1. **Pure V8 table lookup costs `~12.7` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns per call before Rust executes a single instruction, and native `.node` binaries cannot ship inside React `'use client'` or Edge bundles.
-2. **Cross-thread IPC costs `~147,153` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`11,578x` slower** than evaluating the transition inline on the calling V8 thread.
+1. **Pure V8 table lookup costs `~11.9` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns per call before Rust executes a single instruction, and native `.node` binaries cannot ship inside React `'use client'` or Edge bundles.
+2. **Cross-thread IPC costs `~11,982` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`1,009x` slower** than evaluating the transition inline on the calling V8 thread.
 3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Concurrency correctness comes from atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`), not OS mutexes inside Node memory.
 
 ## Persistence Adapters
@@ -663,7 +663,14 @@ export async function handleRoutePost(
   });
   const res = await runner.dispatch(key, "CLAIM", {
     isOwned: (snap) => snap.ctx.worker_fence === fence,
-    deferEffects: (thunk) => afterResponse(thunk),
+    deferEffects: (thunk) =>
+      afterResponse(async () => {
+        try {
+          await thunk();
+        } catch {
+          // Effect failures are already logged via FsmLogger; swallow inside background hook.
+        }
+      }),
   });
   return res.ok;
 }
@@ -830,8 +837,8 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | Dimension | `brainfsm` (`0.1.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
-| **2. Latency (`ns/op`)** | **`12.71`** | `2,546.65` to `7,711.34` | `582.36` | `708.49` | `695.34` | `49.09` | `346.06` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,114` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **2. Latency (`ns/op`)** | **`11.87`** | `2,169.53` to `5,425.18` | `479.98` | `103.60` | `244.67` | `42.81` | `238.01` | `1,000,000+` (network step) |
+| **3. Tree-shaken gzip** | **`2,111` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
@@ -863,6 +870,8 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `BrainFsmAdapter`, `Runner`, `RunnerConfig`, `DispatchSuccess`, `DispatchFailure`, `EffectHandler`, `FsmLogger` |
 | `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation` |
 | `brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions` |
+
+Every `BrainFsmError` subclass exposes a stable `err.code` (`BrainFsmErrorCode`) string discriminant alongside `instanceof`. Across mixed ESM/CJS or bundled module graphs where separate copies of a package can exist, check `typeof err === "object" && err !== null && "code" in err` (for example `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`).
 
 ## License
 

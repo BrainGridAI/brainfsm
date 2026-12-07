@@ -766,4 +766,62 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       }),
     ).toThrowError(InvalidMachineDefinitionError);
   });
+
+  it("rejects mixed payload/non-payload event unions at compile time and formats Symbol inputs safely", () => {
+    const unionMachine = defineMachine({
+      name: "unionEventSafety",
+      context: context<{ readonly count: number }>(),
+      events: {
+        PING: null,
+        CLAIM: payload<{ readonly workerId: string }>(),
+        ASSIGN: payload<{ readonly workerId: string; readonly priority: number }>(),
+      },
+      initial: "IDLE",
+      transitions: {
+        IDLE: {
+          PING: [{ to: "IDLE" }],
+          CLAIM: [{ to: "ACTIVE" }],
+          ASSIGN: [{ to: "ACTIVE" }],
+        },
+        ACTIVE: {},
+      },
+    });
+
+    const mixedEv = "CLAIM" as "PING" | "CLAIM";
+    // @ts-expect-error Mixed payload-free and payload-requiring event union cannot omit payload
+    unionMachine.transition("IDLE", mixedEv, { count: 0 });
+    // @ts-expect-error Mixed event union cannot pass partial payload either (`[payload: never]`)
+    unionMachine.can("IDLE", mixedEv, { count: 0 }, { workerId: "w1" });
+
+    // Union of two payload-requiring events accepts intersection of payload shapes
+    const payloadUnion = "ASSIGN" as "CLAIM" | "ASSIGN";
+    expect(
+      unionMachine.transition("IDLE", payloadUnion, { count: 0 }, { workerId: "w1", priority: 2 }),
+    ).toMatchObject({ ok: true, to: "ACTIVE" });
+
+    // Symbol passed via runtime cast to error constructors or transition methods never throws TypeError
+    const sym = Symbol("untrusted");
+    expect(
+      unionMachine.transition(sym as unknown as "IDLE", sym as unknown as "PING", { count: 0 }),
+    ).toMatchObject({ ok: false, reason: "NO_TRANSITION" });
+    expect(() =>
+      unionMachine.assert(sym as unknown as "IDLE", sym as unknown as "PING", { count: 0 }),
+    ).toThrowError(NoTransitionError);
+
+    const symGuardErr = new GuardBlockedError(
+      "m",
+      sym as unknown as string,
+      sym as unknown as string,
+    );
+    expect(symGuardErr.message).toBe(
+      '[m] Guard blocked "Symbol(untrusted)" from "Symbol(untrusted)"',
+    );
+    expect(symGuardErr.from).toBe("Symbol(untrusted)");
+    expect(symGuardErr.event).toBe("Symbol(untrusted)");
+
+    const symEffErr = new EffectsFailedError("m", {}, [
+      { effect: sym as unknown as string, error: new Error("boom") },
+    ]);
+    expect(symEffErr.message).toContain("Symbol(untrusted)");
+  });
 });

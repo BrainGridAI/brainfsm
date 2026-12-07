@@ -112,4 +112,22 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     expect(Object.keys(result)).toHaveLength(32);
     expect(result).toEqual(expected);
   });
+
+  it("swallows rejected Promises returned by cast async correlate functions without unhandledRejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const asyncCorrelate = (async () => {
+        throw new Error("async-correlate-boom");
+      }) as unknown as (ctx: typeof inputCtx) => Record<string, unknown>;
+      expect(safeCorrelate(asyncCorrelate, inputCtx)).toEqual({});
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

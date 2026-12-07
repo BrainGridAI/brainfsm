@@ -458,6 +458,43 @@ export const r = createRunner(m, {
     for (const [id, code] of snippets.entries()) {
       virtualFiles.set(resolve(virtualDir, `${id}.ts`), code);
     }
+    // Verify explicit `undefined` on all optional properties compiles cleanly under exactOptionalPropertyTypes: true
+    virtualFiles.set(
+      resolve(virtualDir, "exact-optional-props.ts"),
+      `import { context, defineMachine } from "brainfsm";
+       import { createRunner } from "brainfsm/runner";
+       import { toMermaid } from "brainfsm/mermaid";
+       import { assertCorrelatedMachines, verifyMachine } from "brainfsm/testing";
+
+       export const corr = (c: { id: string }) => ({ rowId: c.id });
+       export const m = defineMachine({
+         name: "exactOpt",
+         context: context<{ id: string }>(),
+         events: { GO: null },
+         initial: "A",
+         terminal: undefined,
+         correlate: corr,
+         shared: undefined,
+         transitions: {
+           A: { GO: [{ to: "B", guard: undefined, effects: undefined }] },
+           B: {},
+         },
+       });
+       export function checkExactOptional() {
+         verifyMachine(m, { allowUnreachable: undefined });
+         toMermaid(m, { direction: undefined });
+         const runner = createRunner(m, {
+           adapter: {
+             load: async () => ({ state: "A" as const, ctx: { id: "1" }, token: undefined, row: {} }),
+             compareAndSet: async () => ({ applied: false as const, current: undefined }),
+           },
+           maxAttempts: undefined,
+           logger: undefined,
+         });
+         void runner.dispatch("1", "GO", { isOwned: undefined, deferEffects: undefined });
+         void assertCorrelatedMachines({ rootDir: "src", include: undefined, exclude: undefined });
+       }`,
+    );
 
     const defaultHost = ts.createCompilerHost(options, true);
     const customHost: ts.CompilerHost = {
@@ -520,8 +557,8 @@ export const r = createRunner(m, {
       "1.6.0",
       "5.9.2",
       "22.23.4",
-      "2,114",
-      "2,962",
+      "2,111",
+      "2,976",
       "12,058",
       "11,921",
       "node:worker_threads",

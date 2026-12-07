@@ -17,7 +17,7 @@ import {
 const freeze = Object.freeze;
 
 export interface VerifyMachineOptions<State extends string> {
-  readonly allowUnreachable?: readonly State[];
+  readonly allowUnreachable?: readonly State[] | undefined;
 }
 
 export type GraphViolation = GraphViolationRecord;
@@ -41,7 +41,18 @@ export function analyzeMachine<M extends AnyMachine>(
   const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
     | MachineInternal<State, Event, Ctx, Effect>
     | undefined;
-  if (!internal || !Array.isArray(internal.edges)) {
+  if (
+    !machine ||
+    typeof machine.name !== "string" ||
+    typeof machine.initial !== "string" ||
+    !Array.isArray(machine.states) ||
+    !Array.isArray(machine.terminal) ||
+    !Array.isArray(machine.events) ||
+    !internal ||
+    typeof internal.evaluate !== "function" ||
+    typeof internal.hasPayload !== "function" ||
+    !Array.isArray(internal.edges)
+  ) {
     throw new InvalidMachineDefinitionError(
       String(machine?.name ?? "<invalid>"),
       "analyzeMachine requires a machine created by defineMachine",
@@ -75,6 +86,17 @@ export function analyzeMachine<M extends AnyMachine>(
   }
 
   for (const edge of internal.edges) {
+    if (
+      !edge ||
+      typeof edge.from !== "string" ||
+      typeof edge.to !== "string" ||
+      typeof edge.event !== "string"
+    ) {
+      throw new InvalidMachineDefinitionError(
+        machine.name,
+        "analyzeMachine requires a machine created by defineMachine",
+      );
+    }
     outgoing.get(edge.from)?.push(edge);
     reverse.get(edge.to)?.push(edge.from);
   }
@@ -153,33 +175,39 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   }
 
-  // 3. Shadowed branch check
-  const groupedCells = new Map<string, InternalEdgeDescriptor[]>();
+  // 3. Shadowed branch check (nested Map avoids delimiter collisions on state/event names containing NUL)
+  const groupedByState = new Map<string, Map<string, InternalEdgeDescriptor[]>>();
   for (const edge of internal.edges) {
-    const key = `${edge.from}\u0000${edge.event}`;
-    const list = groupedCells.get(key);
+    let byEvent = groupedByState.get(edge.from);
+    if (!byEvent) {
+      byEvent = new Map<string, InternalEdgeDescriptor[]>();
+      groupedByState.set(edge.from, byEvent);
+    }
+    const list = byEvent.get(edge.event);
     if (list) {
       list.push(edge);
     } else {
-      groupedCells.set(key, [edge]);
+      byEvent.set(edge.event, [edge]);
     }
   }
 
-  for (const branches of groupedCells.values()) {
-    let unguardedIdx = -1;
-    for (const b of branches) {
-      if (unguardedIdx !== -1) {
-        violations.push(
-          freeze({
-            kind: "SHADOWED_BRANCH",
-            state: b.from,
-            event: b.event,
-            branchIndex: b.branchIndex,
-            message: `Shadowed branch index ${b.branchIndex} on ("${b.from}", "${b.event}") after unguarded branch ${unguardedIdx}`,
-          }),
-        );
-      } else if (b.guard === null) {
-        unguardedIdx = b.branchIndex;
+  for (const byEvent of groupedByState.values()) {
+    for (const branches of byEvent.values()) {
+      let unguardedIdx = -1;
+      for (const b of branches) {
+        if (unguardedIdx !== -1) {
+          violations.push(
+            freeze({
+              kind: "SHADOWED_BRANCH",
+              state: b.from,
+              event: b.event,
+              branchIndex: b.branchIndex,
+              message: `Shadowed branch index ${b.branchIndex} on ("${b.from}", "${b.event}") after unguarded branch ${unguardedIdx}`,
+            }),
+          );
+        } else if (b.guard === null) {
+          unguardedIdx = b.branchIndex;
+        }
       }
     }
   }
