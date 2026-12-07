@@ -66,8 +66,10 @@ function escapeMermaidQuotedLabel(value: string): string {
   if (value.trim().length === 0) {
     return value.length === 0 ? "#32;" : Array.from(value, (c) => `#${c.charCodeAt(0)};`).join("");
   }
+  // AC10.3 preserves readable `:` inside quoted state labels (`state "state: legacy-v1" as s2`),
+  // escaping `:` to `#58;` only when Mermaid's `style` / `classDef` preprocessor could match it.
   const needsColonEntity = /style|classdef/i.test(value);
-  const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\r\n\u2028\u2029]+/g, (match) => {
+  const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\t\r\n\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "#") return "#35;";
     if (match === '"') return "#quot;";
@@ -84,7 +86,7 @@ function escapeMermaidQuotedLabel(value: string): string {
 }
 
 function sanitizeInlineSegment(value: string): string {
-  const escaped = value.replace(/%%|-->|[#"\\:;<>[\]/]|[\r\n\u2028\u2029]+/g, (match) => {
+  const escaped = value.replace(/%%|-->|[#"\\:;<>[\]/]|[\t\r\n\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "-->") return "--#62;";
     if (match === "#") return "#35;";
@@ -99,7 +101,8 @@ function sanitizeInlineSegment(value: string): string {
     if (match === ">") return "#62;";
     return " ";
   });
-  return escapeDirectionKeyword(escaped).trim();
+  const trimmed = escapeDirectionKeyword(escaped).trim();
+  return trimmed.length === 0 ? "#32;" : trimmed;
 }
 
 export function inspectGraph<M extends AnyMachine>(
@@ -142,6 +145,21 @@ export function inspectGraph<M extends AnyMachine>(
 
 export function toMermaid<M extends AnyMachine>(machine: M, options?: MermaidOptions): string {
   const graph = inspectGraph(machine);
+  if (options !== undefined) {
+    if (options === null || typeof options !== "object") {
+      throw new InvalidMachineDefinitionError(graph.name, "toMermaid options must be an object");
+    }
+    if (
+      options.direction !== undefined &&
+      options.direction !== "TB" &&
+      options.direction !== "LR"
+    ) {
+      throw new InvalidMachineDefinitionError(
+        graph.name,
+        `toMermaid direction must be "TB" or "LR" (received "${String(options.direction)}")`,
+      );
+    }
+  }
   const lines: string[] = ["stateDiagram-v2"];
 
   if (options?.direction === "TB" || options?.direction === "LR") {

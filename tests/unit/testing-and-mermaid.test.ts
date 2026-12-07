@@ -905,10 +905,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
       ];
 
+      const failures: string[] = [];
       for (const [label, code] of evasionCases) {
         const res = scanCorrelatedMachinesInSource(`${label}.tsx`, code);
-        expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
+        if (res.offences.length === 0) {
+          failures.push(label);
+        }
       }
+      expect(failures).toEqual([]);
     });
 
     it("handles honest division, JSX backslashes, decorators, void return types, prose strings, and symlinks cleanly", async () => {
@@ -2828,6 +2832,177 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           checkedMachines: 1,
         },
       });
+
+      // 8. Round 19 regressions:
+      // - JS/MJS/JSX/CJS parameter and catch shadowing of exported correlation projections
+      for (const [ext, jsShadowSrc] of [
+        [
+          "js",
+          [
+            'import { defineMachine } from "brainfsm";',
+            "export const correlateRun = (c) => ({ runId: c.id });",
+            "export function buildRunMachine(correlateRun) {",
+            '  return defineMachine({ name: "jsParamShadow", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+            "}",
+          ].join("\n"),
+        ],
+        [
+          "mjs",
+          [
+            'import { defineMachine } from "brainfsm";',
+            "export const correlateRun = (c) => ({ runId: c.id });",
+            "export const buildArrow = (correlateRun) =>",
+            '  defineMachine({ name: "mjsArrowShadow", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          ].join("\n"),
+        ],
+        [
+          "jsx",
+          [
+            'import { defineMachine } from "brainfsm";',
+            "export const correlateRun = (c) => ({ runId: c.id });",
+            "export function buildCatch() {",
+            "  try { throw null; } catch (correlateRun) {",
+            '    return defineMachine({ name: "jsxCatchShadow", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+            "  }",
+            "}",
+          ].join("\n"),
+        ],
+        [
+          "cjs",
+          [
+            'const { defineMachine } = require("brainfsm");',
+            "export const correlateRun = (c) => ({ runId: c.id });",
+            "const factory = {",
+            "  make(correlateRun) {",
+            '    return defineMachine({ name: "cjsMethodShadow", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+            "  },",
+            "};",
+            "module.exports = factory;",
+          ].join("\n"),
+        ],
+      ] as const) {
+        const rep = scanCorrelatedMachinesInSource(`src/shadow.${ext}`, jsShadowSrc);
+        expect(rep.offences.length, `Expected JS shadowing offence in .${ext}`).toBeGreaterThan(0);
+      }
+
+      // - Exported correlation projections with `as const` and `satisfies` pass cleanly; `Object.prototype` keys fail closed
+      const asConstProjSrc = [
+        'import { context, defineMachine } from "brainfsm";',
+        "export const corrConst = (c: { id: string; ver: number }) => ({ rowId: c.id, ver: c.ver } as const);",
+        "export const corrSat = (c: { id: string }) => ({ rowId: c.id } satisfies Record<string, string>);",
+        'export const m1 = defineMachine({ name: "mConst", context: context<{ id: string; ver: number }>(), correlate: corrConst, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        'export const m2 = defineMachine({ name: "mSat", context: context<{ id: string }>(), correlate: corrSat, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+      ].join("\n");
+      expect(scanCorrelatedMachinesInSource("src/as-const-corr.ts", asConstProjSrc)).toEqual({
+        checkedMachines: 2,
+        offences: [],
+      });
+
+      const protoKeyProjSrc = [
+        'import { context, defineMachine } from "brainfsm";',
+        "export const corrProto = (c: { id: string }) => ({ toString: c.id });",
+        'export const mProto = defineMachine({ name: "mProto", context: context<{ id: string }>(), correlate: corrProto, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+      ].join("\n");
+      expect(
+        scanCorrelatedMachinesInSource("src/proto-key.ts", protoKeyProjSrc).offences[0]?.reason,
+      ).toMatch(/Object\.prototype key "toString" is refused/);
+
+      // - Parenthesized dynamic import, const-specifier dynamic import, and `{ default: ns }` destructuring
+      for (const destructuringEvasionSrc of [
+        'const { defineMachine: dm } = (await import("brainfsm"));\nexport const m = dm({ name: "p1", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const SPEC = "brainfsm";\nconst { defineMachine: dm } = await import(SPEC);\nexport const m = dm({ name: "p2", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const { default: ns } = await import("brainfsm");\nexport const m = ns.defineMachine({ name: "p3", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const { default: { defineMachine: dm } } = await import("brainfsm");\nexport const m = dm({ name: "p4", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      ]) {
+        expect(
+          scanCorrelatedMachinesInSource("src/destructure-evasion.ts", destructuringEvasionSrc)
+            .offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      // - Vite composite `references`, TS 5.0+ array `extends`, UTF-8 BOM, `${configDir}`, `jsconfig.json`, broken tsconfig, and undeclared bare aliases
+      const viteRefsDir = makeFixtureDir({
+        "tsconfig.json":
+          '\uFEFF{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }\n',
+        "tsconfig.base.json": JSON.stringify({
+          compilerOptions: { paths: { "@lib/*": [`\${${"configDir"}}/src/lib/*`] } },
+        }),
+        "tsconfig.app.json": '{ "extends": ["./tsconfig.base.json"] }\n',
+        "src/lib/fsm.ts": 'import { defineMachine } from "brainfsm";\nexport { defineMachine };\n',
+        "src/machines/leak.ts":
+          'import { defineMachine } from "@lib/fsm";\nexport const leak = defineMachine({ name: "viteAliasLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(viteRefsDir, "src", "machines") }),
+      ).rejects.toThrowError(MachineCorrelationError);
+
+      const jsConfigDir = makeFixtureDir({
+        "jsconfig.json": '{ "compilerOptions": { "paths": { "#fsm": ["./src/lib/fsm.js"] } } }\n',
+        "src/lib/fsm.js": 'export { defineMachine } from "brainfsm";\n',
+        "src/machines/leak.js":
+          'import { defineMachine } from "#fsm";\nexport const leak = defineMachine({ name: "jsCfgLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(jsConfigDir, "src", "machines") }),
+      ).rejects.toThrowError(MachineCorrelationError);
+
+      const brokenTsConfigDir = makeFixtureDir({
+        "tsconfig.json": "{ invalid json\n",
+        "src/ok.ts": "export const x = 1;\n",
+      });
+      const brokenCfgScan = await scanCorrelatedMachines({
+        rootDir: join(brokenTsConfigDir, "src"),
+      });
+      expect(brokenCfgScan.offences.some((o) => o.machineName === "<tsconfig>")).toBe(true);
+
+      const unlinkedWorkspacePkgDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "sample-app",
+          dependencies: { "@acme/fsm-wrapper": "workspace:*", zod: "^3.0.0" },
+        }),
+        "src/machines/order.ts":
+          'import { z } from "zod";\nimport { defineMachine } from "@acme/fsm-wrapper";\nvoid z;\nexport const m = defineMachine({ name: "wsAliasLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const unlinkedWsRep = await scanCorrelatedMachines({
+        rootDir: join(unlinkedWorkspacePkgDir, "src"),
+      });
+      expect(unlinkedWsRep.offences.length).toBeGreaterThan(0);
+
+      // - Mermaid tab normalization, whitespace-only inline segments, style/classDef colon escaping, and runtime direction validation
+      const colonMermaidMachine = defineMachine({
+        name: "colonMermaid",
+        events: { "   ": null, "TAB\tEV": null },
+        initial: "QUEUED\tretry",
+        terminal: ["DONE"],
+        transitions: {
+          "QUEUED\tretry": {
+            "   ": [{ to: "DONE" }],
+            "TAB\tEV": [{ to: "DONE" }],
+          },
+          DONE: {},
+        },
+      });
+      const colonMermaidOut = toMermaid(colonMermaidMachine);
+      expect(colonMermaidOut).toContain('state "QUEUED retry" as s0');
+      expect(colonMermaidOut).toContain("s0 --> s1: #32;");
+      expect(colonMermaidOut).toContain("TAB EV");
+      expect(colonMermaidOut).not.toContain("\t");
+      expect(() =>
+        toMermaid(colonMermaidMachine, { direction: "lr" as unknown as "LR" }),
+      ).toThrowError(InvalidMachineDefinitionError);
+      expect(() => toMermaid(colonMermaidMachine, "LR" as never)).toThrowError(
+        InvalidMachineDefinitionError,
+      );
+
+      // - O(N) bracket lookup table handles 10,000 deeply nested parens/braces in linear time
+      const deepDepth = 5000;
+      const deepExpr = `${"(".repeat(deepDepth)}1${")".repeat(deepDepth)}`;
+      const deepSrc = `import { context, defineMachine } from "brainfsm";\nconst v = ${deepExpr};\nvoid v;\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "deepFast", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+      const t0 = performance.now();
+      const deepRep = scanCorrelatedMachinesInSource("src/deep-fast.ts", deepSrc);
+      const elapsedMs = performance.now() - t0;
+      expect(deepRep).toEqual({ checkedMachines: 1, offences: [] });
+      expect(elapsedMs).toBeLessThan(1000);
     });
   });
 });

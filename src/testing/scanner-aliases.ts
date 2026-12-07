@@ -1176,7 +1176,9 @@ export function collectDefineMachineAliases(
         }
 
         let rhs = eqIdx + 1;
-        if (tokens[rhs]?.text === "await") rhs++;
+        while (tokens[rhs]?.text === "(" || tokens[rhs]?.text === "await") {
+          rhs++;
+        }
         if (
           tokens[rhs]?.kind === "id" &&
           (tokens[rhs]?.text === "module" || globalContainerAliases.has(tokens[rhs]?.text ?? "")) &&
@@ -1187,26 +1189,31 @@ export function collectDefineMachineAliases(
         }
 
         let isNsSource = false;
+        let isDirectBrainfsmDestructSource = false;
         let markRhsAsDeclared = false;
         const isGlobalSource =
           tokens[rhs]?.kind === "id" && globalContainerAliases.has(tokens[rhs]?.text ?? "");
         if (tokens[rhs]?.kind === "id" && namespaceNames.has(tokens[rhs]?.text ?? "")) {
           isNsSource = true;
+          isDirectBrainfsmDestructSource = directBrainfsmNamespaceNames.has(
+            tokens[rhs]?.text ?? "",
+          );
           markRhsAsDeclared = true;
         } else if (
-          tokens[rhs]?.text === "require" &&
-          tokens[rhs + 1]?.text === "(" &&
-          tokens[rhs + 2]?.kind === "str" &&
-          isKnownMachineSpecifier(tokens[rhs + 2]?.text ?? "")
+          (tokens[rhs]?.text === "require" || tokens[rhs]?.text === "import") &&
+          tokens[rhs + 1]?.text === "("
         ) {
-          isNsSource = true;
-        } else if (
-          tokens[rhs]?.text === "import" &&
-          tokens[rhs + 1]?.text === "(" &&
-          tokens[rhs + 2]?.kind === "str" &&
-          isKnownMachineSpecifier(tokens[rhs + 2]?.text ?? "")
-        ) {
-          isNsSource = true;
+          const argTok = tokens[rhs + 2];
+          const resolvedRhsSpec =
+            argTok?.kind === "str"
+              ? argTok.text
+              : argTok?.kind === "id"
+                ? constStringLiterals.get(argTok.text)
+                : undefined;
+          if (resolvedRhsSpec !== undefined && isKnownMachineSpecifier(resolvedRhsSpec)) {
+            isNsSource = true;
+            isDirectBrainfsmDestructSource = isDirectBrainfsmModuleSpecifier(resolvedRhsSpec);
+          }
         }
         if (isGlobalSource) {
           for (let k = i + 1; k < closeBrace; k++) {
@@ -1268,6 +1275,38 @@ export function collectDefineMachineAliases(
           if (tok.text === "[") {
             pushEvasion(
               "computed destructuring (`{ [key]: fn }`) of brainfsm module namespace refused",
+            );
+            validNsDestruct = false;
+            break;
+          }
+          if (tok.text === "{") {
+            pushEvasion("nested destructuring of brainfsm module namespace refused");
+            validNsDestruct = false;
+            break;
+          }
+          if ((tok.kind === "id" || tok.kind === "str") && tok.text === "default") {
+            const nextText = tokens[k + 1]?.text;
+            if (
+              nextText === ":" &&
+              tokens[k + 2]?.kind === "id" &&
+              (tokens[k + 3]?.text === "," || tokens[k + 3]?.text === "}")
+            ) {
+              const target = tokens[k + 2]?.text ?? "";
+              if (!namespaceNames.has(target)) {
+                namespaceNames.add(target);
+                changed = true;
+              }
+              if (isDirectBrainfsmDestructSource && !directBrainfsmNamespaceNames.has(target)) {
+                directBrainfsmNamespaceNames.add(target);
+                changed = true;
+              }
+              declarationIndices.add(k);
+              declarationIndices.add(k + 2);
+              k += 2;
+              continue;
+            }
+            pushEvasion(
+              "complex or defaulted destructuring of default from brainfsm namespace refused",
             );
             validNsDestruct = false;
             break;

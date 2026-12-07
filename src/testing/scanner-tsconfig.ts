@@ -8,7 +8,9 @@ export interface TsPathMapping {
 export interface ResolvedTsConfigPaths {
   readonly configDir: string;
   readonly baseUrlDir: string | null;
+  readonly baseUrlDirs?: readonly string[];
   readonly mappings: readonly TsPathMapping[];
+  readonly configErrors?: readonly string[];
 }
 
 const SOURCE_RESOLVE_EXTENSIONS: readonly string[] = [
@@ -24,27 +26,30 @@ const SOURCE_RESOLVE_EXTENSIONS: readonly string[] = [
   "/index.ts",
   "/index.tsx",
   "/index.mts",
+  "/index.cts",
   "/index.js",
+  "/index.jsx",
   "/index.mjs",
   "/index.cjs",
 ];
 
 /**
- * Strip `//` and `/* ... * /` comments plus trailing commas from `tsconfig.json` text
+ * Strip UTF-8 BOM, `//` and `/* ... * /` comments, and trailing commas from `tsconfig.json` text
  * while leaving string literals intact.
  */
 export function stripJsonCommentsAndTrailingCommas(raw: string): string {
+  const src = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   let out = "";
   let i = 0;
-  const n = raw.length;
+  const n = src.length;
   let inString = false;
 
   while (i < n) {
-    const ch = raw[i] ?? "";
+    const ch = src[i] ?? "";
     if (inString) {
       out += ch;
       if (ch === "\\" && i + 1 < n) {
-        out += raw[i + 1] ?? "";
+        out += src[i + 1] ?? "";
         i += 2;
         continue;
       }
@@ -62,17 +67,17 @@ export function stripJsonCommentsAndTrailingCommas(raw: string): string {
       continue;
     }
 
-    if (ch === "/" && raw[i + 1] === "/") {
+    if (ch === "/" && src[i + 1] === "/") {
       i += 2;
-      while (i < n && raw[i] !== "\n" && raw[i] !== "\r") {
+      while (i < n && src[i] !== "\n" && src[i] !== "\r") {
         i++;
       }
       continue;
     }
 
-    if (ch === "/" && raw[i + 1] === "*") {
+    if (ch === "/" && src[i + 1] === "*") {
       i += 2;
-      while (i < n && !(raw[i] === "*" && raw[i + 1] === "/")) {
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
         i++;
       }
       i += 2;
@@ -82,25 +87,25 @@ export function stripJsonCommentsAndTrailingCommas(raw: string): string {
     if (ch === ",") {
       let look = i + 1;
       while (look < n) {
-        const lc = raw[look] ?? "";
+        const lc = src[look] ?? "";
         if (lc === " " || lc === "\t" || lc === "\r" || lc === "\n") {
           look++;
           continue;
         }
-        if (lc === "/" && raw[look + 1] === "/") {
+        if (lc === "/" && src[look + 1] === "/") {
           look += 2;
-          while (look < n && raw[look] !== "\n" && raw[look] !== "\r") look++;
+          while (look < n && src[look] !== "\n" && src[look] !== "\r") look++;
           continue;
         }
-        if (lc === "/" && raw[look + 1] === "*") {
+        if (lc === "/" && src[look + 1] === "*") {
           look += 2;
-          while (look < n && !(raw[look] === "*" && raw[look + 1] === "/")) look++;
+          while (look < n && !(src[look] === "*" && src[look + 1] === "/")) look++;
           look += 2;
           continue;
         }
         break;
       }
-      const nextSig = raw[look];
+      const nextSig = src[look];
       if (nextSig === "}" || nextSig === "]") {
         i++;
         continue;
@@ -112,6 +117,27 @@ export function stripJsonCommentsAndTrailingCommas(raw: string): string {
   }
 
   return out;
+}
+
+const CONFIG_DIR_TOKEN = `\${${"configDir"}}`;
+
+function substituteConfigDir(value: string, leafConfigDir: string): string {
+  return value.includes(CONFIG_DIR_TOKEN)
+    ? value.split(CONFIG_DIR_TOKEN).join(leafConfigDir)
+    : value;
+}
+
+function splitBarePackageSpec(spec: string): {
+  readonly pkgName: string;
+  readonly subpath: string;
+} {
+  if (spec.startsWith("@")) {
+    const parts = spec.split("/");
+    const pkgName = parts.length >= 2 ? `${parts[0]}/${parts[1]}` : spec;
+    return { pkgName, subpath: spec.slice(pkgName.length) };
+  }
+  const pkgName = spec.split("/")[0] ?? spec;
+  return { pkgName, subpath: spec.slice(pkgName.length) };
 }
 
 export async function loadNearestTsConfigPaths(
@@ -126,44 +152,168 @@ export async function loadNearestTsConfigPaths(
     readonly join: (...parts: string[]) => string;
   },
 ): Promise<ResolvedTsConfigPaths | null> {
+  const isFileOk = async (p: string): Promise<boolean> => {
+    try {
+      return (await fsOps.stat(p)).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  const resolveExtendsSpec = async (
+    fromConfigDir: string,
+    extSpec: string,
+  ): Promise<{ readonly path: string | null; readonly isLocalRelative: boolean }> => {
+    const isLocal =
+      extSpec.startsWith(".") || extSpec.startsWith("/") || /^[A-Za-z]:[\\/]/.test(extSpec);
+    if (isLocal) {
+      const base = pathOps.resolve(fromConfigDir, extSpec);
+      const candidates = base.endsWith(".json")
+        ? [base]
+        : [base, `${base}.json`, pathOps.join(base, "tsconfig.json")];
+      for (const c of candidates) {
+        if (await isFileOk(c)) return { path: c, isLocalRelative: true };
+      }
+      return { path: null, isLocalRelative: true };
+    }
+
+    // Package `extends` (e.g. `"@tsconfig/node22/tsconfig.json"`, `"@acme/tsconfig/base"`, `"@acme/tsconfig"`)
+    const { pkgName, subpath } = splitBarePackageSpec(extSpec);
+    let searchDir = fromConfigDir;
+    for (let hop = 0; hop < 8; hop++) {
+      const nmPkgDir = pathOps.join(searchDir, "node_modules", pkgName);
+      if (subpath.length > 0) {
+        const subTarget = pathOps.join(nmPkgDir, subpath);
+        const candidates = subTarget.endsWith(".json")
+          ? [subTarget]
+          : [subTarget, `${subTarget}.json`, pathOps.join(subTarget, "tsconfig.json")];
+        for (const c of candidates) {
+          if (await isFileOk(c)) return { path: c, isLocalRelative: false };
+        }
+      } else {
+        const pkgJsonPath = pathOps.join(nmPkgDir, "package.json");
+        if (await isFileOk(pkgJsonPath)) {
+          try {
+            const pkgRaw = await fsOps.readFile(pkgJsonPath, "utf8");
+            const pkgObj = JSON.parse(stripJsonCommentsAndTrailingCommas(pkgRaw)) as {
+              readonly tsconfig?: unknown;
+              readonly exports?: unknown;
+            };
+            if (typeof pkgObj.tsconfig === "string") {
+              const target = pathOps.resolve(nmPkgDir, pkgObj.tsconfig);
+              if (await isFileOk(target)) return { path: target, isLocalRelative: false };
+            }
+            if (pkgObj.exports && typeof pkgObj.exports === "object") {
+              const expRec = pkgObj.exports as Record<string, unknown>;
+              for (const k of [".", "./tsconfig.json"]) {
+                if (typeof expRec[k] === "string") {
+                  const target = pathOps.resolve(nmPkgDir, expRec[k] as string);
+                  if (await isFileOk(target)) return { path: target, isLocalRelative: false };
+                }
+              }
+            }
+          } catch {
+            // fall through to tsconfig.json probe
+          }
+          const defaultTsConfig = pathOps.join(nmPkgDir, "tsconfig.json");
+          if (await isFileOk(defaultTsConfig)) {
+            return { path: defaultTsConfig, isLocalRelative: false };
+          }
+        }
+      }
+      const parent = pathOps.dirname(searchDir);
+      if (parent === searchDir) break;
+      searchDir = parent;
+    }
+
+    return { path: null, isLocalRelative: false };
+  };
+
+  interface InheritedChainState {
+    readonly configDir: string;
+    readonly rawBaseUrl: string | null;
+    readonly baseUrlDeclDir: string | null;
+    readonly pathsObj: Record<string, readonly string[]>;
+    readonly pathsDeclDir: string;
+    readonly references: readonly string[];
+  }
+
+  const configErrors: string[] = [];
+
   const parseConfigChain = async (
     configPath: string,
+    leafConfigDir: string,
     depth: number,
-  ): Promise<{
-    configDir: string;
-    baseUrlDir: string | null;
-    pathsObj: Record<string, readonly string[]>;
-    pathsBaseDir: string;
-  } | null> => {
-    if (depth > 6) return null;
+    seenChain: ReadonlySet<string>,
+  ): Promise<InheritedChainState | null> => {
+    if (depth > 10 || seenChain.has(configPath)) return null;
+    const nextSeen = new Set(seenChain);
+    nextSeen.add(configPath);
+
     let raw: string;
     try {
       raw = await fsOps.readFile(configPath, "utf8");
     } catch {
+      configErrors.push(`unreadable tsconfig file "${configPath}"`);
       return null;
     }
+
     let parsed: Record<string, unknown>;
     try {
       const cleaned = stripJsonCommentsAndTrailingCommas(raw);
       const val: unknown = JSON.parse(cleaned);
-      if (val === null || typeof val !== "object" || Array.isArray(val)) return null;
+      if (val === null || typeof val !== "object" || Array.isArray(val)) {
+        configErrors.push(`invalid non-object tsconfig JSON in "${configPath}"`);
+        return null;
+      }
       parsed = val as Record<string, unknown>;
     } catch {
+      configErrors.push(`malformed JSON in tsconfig file "${configPath}"`);
       return null;
     }
 
     const cfgDir = pathOps.dirname(configPath);
-    let inherited: {
-      configDir: string;
-      baseUrlDir: string | null;
-      pathsObj: Record<string, readonly string[]>;
-      pathsBaseDir: string;
-    } | null = null;
+    const rawExtendsList: string[] = [];
+    if (typeof parsed.extends === "string") {
+      rawExtendsList.push(parsed.extends);
+    } else if (Array.isArray(parsed.extends)) {
+      for (const item of parsed.extends) {
+        if (typeof item === "string") rawExtendsList.push(item);
+      }
+    }
 
-    if (typeof parsed.extends === "string" && parsed.extends.startsWith(".")) {
-      let extPath = pathOps.resolve(cfgDir, parsed.extends);
-      if (!extPath.endsWith(".json")) extPath += ".json";
-      inherited = await parseConfigChain(extPath, depth + 1);
+    let rawBaseUrl: string | null = null;
+    let baseUrlDeclDir: string | null = null;
+    let pathsObj: Record<string, readonly string[]> = {};
+    let pathsDeclDir = cfgDir;
+
+    for (const extSpec of rawExtendsList) {
+      const resolvedExt = await resolveExtendsSpec(
+        cfgDir,
+        substituteConfigDir(extSpec, leafConfigDir),
+      );
+      if (resolvedExt.path === null) {
+        if (resolvedExt.isLocalRelative) {
+          configErrors.push(`unresolved relative extends "${extSpec}" in "${configPath}"`);
+        }
+        continue;
+      }
+      const baseChain = await parseConfigChain(
+        resolvedExt.path,
+        leafConfigDir,
+        depth + 1,
+        nextSeen,
+      );
+      if (baseChain) {
+        if (baseChain.rawBaseUrl !== null) {
+          rawBaseUrl = baseChain.rawBaseUrl;
+          baseUrlDeclDir = baseChain.baseUrlDeclDir;
+        }
+        if (Object.keys(baseChain.pathsObj).length > 0) {
+          pathsObj = baseChain.pathsObj;
+          pathsDeclDir = baseChain.pathsDeclDir;
+        }
+      }
     }
 
     const co =
@@ -173,13 +323,11 @@ export async function loadNearestTsConfigPaths(
         ? (parsed.compilerOptions as Record<string, unknown>)
         : {};
 
-    const baseUrlDir =
-      typeof co.baseUrl === "string"
-        ? pathOps.resolve(cfgDir, co.baseUrl)
-        : (inherited?.baseUrlDir ?? null);
+    if (typeof co.baseUrl === "string") {
+      rawBaseUrl = co.baseUrl;
+      baseUrlDeclDir = cfgDir;
+    }
 
-    let pathsObj = inherited?.pathsObj ?? {};
-    let pathsBaseDir = inherited?.pathsBaseDir ?? baseUrlDir ?? cfgDir;
     if (co.paths !== null && typeof co.paths === "object" && !Array.isArray(co.paths)) {
       const nextPaths: Record<string, readonly string[]> = {};
       for (const [pat, arr] of Object.entries(co.paths as Record<string, unknown>)) {
@@ -189,49 +337,143 @@ export async function loadNearestTsConfigPaths(
         }
       }
       pathsObj = nextPaths;
-      pathsBaseDir = typeof co.baseUrl === "string" ? pathOps.resolve(cfgDir, co.baseUrl) : cfgDir;
+      pathsDeclDir = cfgDir;
     }
 
-    return { configDir: cfgDir, baseUrlDir, pathsObj, pathsBaseDir };
+    const references: string[] = [];
+    if (Array.isArray(parsed.references)) {
+      for (const refItem of parsed.references) {
+        if (
+          refItem !== null &&
+          typeof refItem === "object" &&
+          typeof (refItem as { readonly path?: unknown }).path === "string"
+        ) {
+          const refRaw = substituteConfigDir(
+            (refItem as { readonly path: string }).path,
+            leafConfigDir,
+          );
+          const refBase = pathOps.resolve(cfgDir, refRaw);
+          const refCandidates = refBase.endsWith(".json")
+            ? [refBase]
+            : [pathOps.join(refBase, "tsconfig.json"), `${refBase}.json`];
+          let matchedRef: string | null = null;
+          for (const rc of refCandidates) {
+            if (await isFileOk(rc)) {
+              matchedRef = rc;
+              break;
+            }
+          }
+          if (matchedRef !== null) {
+            references.push(matchedRef);
+          }
+        }
+      }
+    }
+
+    return {
+      configDir: cfgDir,
+      rawBaseUrl,
+      baseUrlDeclDir,
+      pathsObj,
+      pathsDeclDir,
+      references,
+    };
+  };
+
+  const visitedRootConfigs = new Set<string>();
+  const evaluateRootConfigGraph = async (
+    rootConfigPath: string,
+    depth: number,
+  ): Promise<{
+    readonly configDir: string;
+    readonly baseUrlDirs: readonly string[];
+    readonly mappings: readonly TsPathMapping[];
+  } | null> => {
+    if (depth > 8 || visitedRootConfigs.has(rootConfigPath)) return null;
+    visitedRootConfigs.add(rootConfigPath);
+
+    const leafDir = pathOps.dirname(rootConfigPath);
+    const chain = await parseConfigChain(rootConfigPath, leafDir, 0, new Set());
+    if (!chain) return null;
+
+    const baseUrlDirs: string[] = [];
+    const mappings: TsPathMapping[] = [];
+
+    const effectiveBaseUrlDir =
+      chain.rawBaseUrl !== null && chain.baseUrlDeclDir !== null
+        ? pathOps.resolve(chain.baseUrlDeclDir, substituteConfigDir(chain.rawBaseUrl, leafDir))
+        : null;
+    if (effectiveBaseUrlDir !== null) {
+      baseUrlDirs.push(effectiveBaseUrlDir);
+    }
+
+    // In TypeScript, relative `paths` entries resolve against `baseUrl` when `baseUrl` is active
+    // and was declared at or after `paths`, or against the directory of the config declaring `paths`.
+    const targetResolutionBase = effectiveBaseUrlDir ?? chain.pathsDeclDir;
+    for (const [pattern, rawTargets] of Object.entries(chain.pathsObj)) {
+      const starIdx = pattern.indexOf("*");
+      const resolvedTargets = rawTargets.map((t) =>
+        pathOps.resolve(targetResolutionBase, substituteConfigDir(t, leafDir)),
+      );
+      if (starIdx === -1) {
+        mappings.push({
+          prefix: pattern,
+          suffix: "",
+          hasWildcard: false,
+          targets: resolvedTargets,
+        });
+      } else {
+        mappings.push({
+          prefix: pattern.slice(0, starIdx),
+          suffix: pattern.slice(starIdx + 1),
+          hasWildcard: true,
+          targets: resolvedTargets,
+        });
+      }
+    }
+
+    for (const refConfigPath of chain.references) {
+      const subGraph = await evaluateRootConfigGraph(refConfigPath, depth + 1);
+      if (subGraph) {
+        for (const b of subGraph.baseUrlDirs) {
+          if (!baseUrlDirs.includes(b)) baseUrlDirs.push(b);
+        }
+        mappings.push(...subGraph.mappings);
+      }
+    }
+
+    return {
+      configDir: leafDir,
+      baseUrlDirs,
+      mappings,
+    };
   };
 
   let dir = startDir;
   for (let hop = 0; hop < 8; hop++) {
-    const candidate = pathOps.join(dir, "tsconfig.json");
-    try {
-      const st = await fsOps.stat(candidate);
-      if (st.isFile()) {
-        const chain = await parseConfigChain(candidate, 0);
-        if (chain) {
-          const mappings: TsPathMapping[] = [];
-          for (const [pattern, rawTargets] of Object.entries(chain.pathsObj)) {
-            const starIdx = pattern.indexOf("*");
-            const resolvedTargets = rawTargets.map((t) => pathOps.resolve(chain.pathsBaseDir, t));
-            if (starIdx === -1) {
-              mappings.push({
-                prefix: pattern,
-                suffix: "",
-                hasWildcard: false,
-                targets: resolvedTargets,
-              });
-            } else {
-              mappings.push({
-                prefix: pattern.slice(0, starIdx),
-                suffix: pattern.slice(starIdx + 1),
-                hasWildcard: true,
-                targets: resolvedTargets,
-              });
-            }
-          }
+    for (const configFileName of ["tsconfig.json", "jsconfig.json"]) {
+      const candidate = pathOps.join(dir, configFileName);
+      if (await isFileOk(candidate)) {
+        const evaluated = await evaluateRootConfigGraph(candidate, 0);
+        if (evaluated) {
           return {
-            configDir: chain.configDir,
-            baseUrlDir: chain.baseUrlDir,
-            mappings,
+            configDir: evaluated.configDir,
+            baseUrlDir: evaluated.baseUrlDirs[0] ?? null,
+            baseUrlDirs: evaluated.baseUrlDirs,
+            mappings: evaluated.mappings,
+            configErrors,
+          };
+        }
+        if (configErrors.length > 0) {
+          return {
+            configDir: dir,
+            baseUrlDir: null,
+            baseUrlDirs: [],
+            mappings: [],
+            configErrors,
           };
         }
       }
-    } catch {
-      // keep walking upward
     }
     const parent = pathOps.dirname(dir);
     if (parent === dir) break;
@@ -298,38 +540,50 @@ export async function resolvePathAliasOrSubpathSpecifier(
     return { realPath: null, matchedRule: true };
   }
 
-  // 2. `tsconfig.json` `compilerOptions.paths`
+  // 2. `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` (including referenced configs)
   if (tsPaths !== null) {
+    let matchedAnyRule = false;
     for (const m of tsPaths.mappings) {
       if (!m.hasWildcard) {
         if (spec === m.prefix) {
+          matchedAnyRule = true;
           for (const target of m.targets) {
             const found = await probeModuleFileCandidates(target, statFn, realpathFn);
             if (found !== null) return { realPath: found, matchedRule: true };
           }
-          return { realPath: null, matchedRule: true };
         }
       } else if (
         spec.startsWith(m.prefix) &&
         spec.endsWith(m.suffix) &&
         spec.length >= m.prefix.length + m.suffix.length
       ) {
+        matchedAnyRule = true;
         const matched = spec.slice(m.prefix.length, spec.length - m.suffix.length);
         for (const targetTpl of m.targets) {
           const expanded = targetTpl.replace("*", matched);
           const found = await probeModuleFileCandidates(expanded, statFn, realpathFn);
           if (found !== null) return { realPath: found, matchedRule: true };
         }
-        return { realPath: null, matchedRule: true };
       }
     }
+    if (matchedAnyRule) {
+      return { realPath: null, matchedRule: true };
+    }
 
-    // 3. `compilerOptions.baseUrl` non-relative lookup
-    if (tsPaths.baseUrlDir !== null && !spec.startsWith(".")) {
-      const baseCandidate = resolveFn(tsPaths.baseUrlDir, spec);
-      const found = await probeModuleFileCandidates(baseCandidate, statFn, realpathFn);
-      if (found !== null) {
-        return { realPath: found, matchedRule: true };
+    // 3. `compilerOptions.baseUrl` non-relative lookup across active and referenced baseUrl dirs
+    if (!spec.startsWith(".")) {
+      const candidateBaseDirs =
+        tsPaths.baseUrlDirs && tsPaths.baseUrlDirs.length > 0
+          ? tsPaths.baseUrlDirs
+          : tsPaths.baseUrlDir !== null
+            ? [tsPaths.baseUrlDir]
+            : [];
+      for (const bDir of candidateBaseDirs) {
+        const baseCandidate = resolveFn(bDir, spec);
+        const found = await probeModuleFileCandidates(baseCandidate, statFn, realpathFn);
+        if (found !== null) {
+          return { realPath: found, matchedRule: true };
+        }
       }
     }
   }

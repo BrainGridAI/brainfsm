@@ -532,12 +532,67 @@ function scanCorrelatedMachinesInSourceInternal(
   }
 
   const lexed = lexTypeScriptNonCode(source, {
-    jsx: file.endsWith(".tsx") || file.endsWith(".jsx"),
+    jsx: /\.[jt]sx$/i.test(file),
     htmlComments,
     ts: !isJsOnlyFile,
     cjs,
   });
   return scanLexedCorrelatedMachines(file, source, lexed, knownMachineSpecifiers);
+}
+
+interface CompiledParityPatterns {
+  readonly suspiciousRegexTokenPattern: RegExp;
+  readonly suspiciousSpanPattern: RegExp;
+  readonly suspiciousJsxTagPattern: RegExp;
+  readonly stringMachineConfigPattern: RegExp;
+}
+
+const PARITY_PATTERN_CACHE = new Map<string, CompiledParityPatterns>();
+
+function getCompiledParityPatterns(directAlt: string, nsAlt: string): CompiledParityPatterns {
+  const cacheKey = `${directAlt}\0${nsAlt}`;
+  const cached = PARITY_PATTERN_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const wsCommentAtom = "(?:\\s+|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/|\\/\\/[^\\r\\n]*)";
+  const wsOrComment = `(?:${wsCommentAtom})*`;
+  const wsOrCloseParens = `(?:${wsCommentAtom}|\\))*`;
+
+  const suspiciousSpanRegexParts = [
+    `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(`,
+  ];
+  const stringMachineConfigParts = [
+    `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
+  ];
+  if (nsAlt.length > 0) {
+    suspiciousSpanRegexParts.push(`(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)`);
+    stringMachineConfigParts.push(
+      `(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
+    );
+  }
+  const suspiciousRegexParts = [
+    ...suspiciousSpanRegexParts,
+    `(?:=|[,:(]|=>|\\breturn)\\s*(?:${directAlt})(?![\\w$])`,
+  ];
+  if (nsAlt.length > 0) {
+    suspiciousRegexParts.push(`(?:=|[,:(]|=>|\\breturn)\\s*(?:${nsAlt})(?![\\w$])`);
+  }
+  const suspiciousJsxTagParts = [`<${wsOrComment}(?:${directAlt})(?![\\w$])`];
+  if (nsAlt.length > 0) {
+    suspiciousJsxTagParts.push(`<${wsOrComment}(?:${nsAlt})${wsOrComment}\\.`);
+  }
+
+  const built: CompiledParityPatterns = {
+    suspiciousRegexTokenPattern: new RegExp(`(?:${suspiciousRegexParts.join("|")})`),
+    suspiciousSpanPattern: new RegExp(`(?<![\\w$])(?:${suspiciousSpanRegexParts.join("|")})`),
+    suspiciousJsxTagPattern: new RegExp(`(?:${suspiciousJsxTagParts.join("|")})`),
+    stringMachineConfigPattern: new RegExp(`(?<![\\w$])(?:${stringMachineConfigParts.join("|")})`),
+  };
+  if (PARITY_PATTERN_CACHE.size > 256) {
+    PARITY_PATTERN_CACHE.clear();
+  }
+  PARITY_PATTERN_CACHE.set(cacheKey, built);
+  return built;
 }
 
 function scanLexedCorrelatedMachines(
@@ -565,7 +620,7 @@ function scanLexedCorrelatedMachines(
 
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const tokens = tokenizeCleanCode(lexed.code, lexed.stringLiterals);
-  const paramSpans = isJsOnlyFile ? [] : collectParamListSpans(tokens, lexed.code);
+  const paramSpans = collectParamListSpans(tokens, lexed.code, isJsOnlyFile);
   const typeIndices = isJsOnlyFile
     ? new Set<number>()
     : collectTypeTokenIndices(tokens, lexed.code, paramSpans);
@@ -595,38 +650,12 @@ function scanLexedCorrelatedMachines(
   // while permitting ordinary human documentation strings (`"Use defineMachine() to declare machines"`).
   const directAlt = Array.from(aliases.directNames, escapeRegExp).join("|");
   const nsAlt = Array.from(aliases.namespaceNames, escapeRegExp).join("|");
-  const wsOrComment = "(?:\\s|\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\r\\n]*)*";
-  const suspiciousSpanRegexParts = [
-    `(?:${directAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(`,
-  ];
-  const stringMachineConfigParts = [
-    `(?:${directAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
-  ];
-  if (nsAlt.length > 0) {
-    suspiciousSpanRegexParts.push(
-      `(?:${nsAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:\\.|\\?\\.|\\[)`,
-    );
-    stringMachineConfigParts.push(
-      `(?:${nsAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
-    );
-  }
-  const suspiciousRegexParts = [
-    ...suspiciousSpanRegexParts,
-    `(?:=|[,:(]|=>|\\breturn)\\s*(?:${directAlt})(?![\\w$])`,
-  ];
-  if (nsAlt.length > 0) {
-    suspiciousRegexParts.push(`(?:=|[,:(]|=>|\\breturn)\\s*(?:${nsAlt})(?![\\w$])`);
-  }
-  const suspiciousJsxTagParts = [`<${wsOrComment}(?:${directAlt})(?![\\w$])`];
-  if (nsAlt.length > 0) {
-    suspiciousJsxTagParts.push(`<${wsOrComment}(?:${nsAlt})${wsOrComment}\\.`);
-  }
-  const suspiciousRegexTokenPattern = new RegExp(`(?:${suspiciousRegexParts.join("|")})`);
-  const suspiciousSpanPattern = new RegExp(`(?<![\\w$])(?:${suspiciousSpanRegexParts.join("|")})`);
-  const suspiciousJsxTagPattern = new RegExp(`(?:${suspiciousJsxTagParts.join("|")})`);
-  const stringMachineConfigPattern = new RegExp(
-    `(?<![\\w$])(?:${stringMachineConfigParts.join("|")})`,
-  );
+  const {
+    suspiciousRegexTokenPattern,
+    suspiciousSpanPattern,
+    suspiciousJsxTagPattern,
+    stringMachineConfigPattern,
+  } = getCompiledParityPatterns(directAlt, nsAlt);
 
   for (const span of lexed.spans) {
     if (!hasMachineImport) break;
@@ -1844,6 +1873,7 @@ export async function scanCorrelatedMachines(
   }
 
   const { readdir, readFile, realpath, stat } = await import("node:fs/promises");
+  const { isBuiltin } = await import("node:module");
   const { dirname, join, relative, resolve, sep } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
 
@@ -1884,12 +1914,17 @@ export async function scanCorrelatedMachines(
     return relOwn.startsWith("src/") || relOwn.startsWith("dist/");
   };
 
-  const matchesIncludeFilter = (relNormalized: string): boolean =>
-    includeFilters.some((inc) =>
+  const matchesIncludeFilter = (relNormalized: string): boolean => {
+    const relLower = relNormalized.toLowerCase();
+    return includeFilters.some((inc) =>
       inc.startsWith(".")
-        ? relNormalized.endsWith(inc)
+        ? relLower.endsWith(inc.toLowerCase())
         : relNormalized.endsWith(inc) || relNormalized.includes(inc),
     );
+  };
+
+  const isDeclarationFile = (relNormalized: string): boolean =>
+    /\.d\.[cm]?ts$/i.test(relNormalized);
 
   const isInsideRootReal = (candidateReal: string): boolean =>
     candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
@@ -1925,12 +1960,6 @@ export async function scanCorrelatedMachines(
     return false;
   };
 
-  const tsPaths = await loadNearestTsConfigPaths(
-    rootReal,
-    { readFile, stat },
-    { dirname, resolve, join },
-  );
-
   const candidateFiles: Array<{
     readonly absPath: string;
     readonly realPath: string;
@@ -1941,6 +1970,60 @@ export async function scanCorrelatedMachines(
   const visitedDirs = new Set<string>();
   const visitedFiles = new Set<string>();
   const allOffences: CorrelationOffenceRecord[] = [];
+  const reportedTsConfigErrors = new Set<string>();
+  const tsPathsByDir = new Map<string, Awaited<ReturnType<typeof loadNearestTsConfigPaths>>>();
+
+  const getTsPathsForDir = async (
+    dir: string,
+  ): Promise<Awaited<ReturnType<typeof loadNearestTsConfigPaths>>> => {
+    const cached = tsPathsByDir.get(dir);
+    if (cached !== undefined) return cached;
+
+    let hasDirectConfig = false;
+    for (const configName of ["tsconfig.json", "jsconfig.json"]) {
+      try {
+        const st = await stat(join(dir, configName));
+        if (st.isFile()) {
+          hasDirectConfig = true;
+          break;
+        }
+      } catch {
+        // not in this directory
+      }
+    }
+
+    if (!hasDirectConfig) {
+      const parent = dirname(dir);
+      const inherited = parent === dir ? null : await getTsPathsForDir(parent);
+      tsPathsByDir.set(dir, inherited);
+      return inherited;
+    }
+
+    const loaded = await loadNearestTsConfigPaths(
+      dir,
+      { readFile, stat },
+      { dirname, resolve, join },
+    );
+    tsPathsByDir.set(dir, loaded);
+    if (loaded?.configErrors) {
+      const relCfgDir = relative(rootReal, loaded.configDir).split(sep).join("/");
+      const cfgFileLabel = relCfgDir.length > 0 ? `${relCfgDir}/tsconfig.json` : "tsconfig.json";
+      for (const cfgErr of loaded.configErrors) {
+        const errKey = `${loaded.configDir}\0${cfgErr}`;
+        if (!reportedTsConfigErrors.has(errKey)) {
+          reportedTsConfigErrors.add(errKey);
+          allOffences.push({
+            file: cfgFileLabel,
+            machineName: "<tsconfig>",
+            reason: cfgErr,
+          });
+        }
+      }
+    }
+    return loaded;
+  };
+
+  await getTsPathsForDir(rootReal);
 
   async function walk(dir: string): Promise<void> {
     const dirReal = await realpath(dir);
@@ -1957,11 +2040,7 @@ export async function scanCorrelatedMachines(
       let isDir = entry.isDirectory();
       let isFile = entry.isFile();
       if (entry.isSymbolicLink()) {
-        const matchesSourceFilter =
-          !rel.endsWith(".d.ts") &&
-          !rel.endsWith(".d.mts") &&
-          !rel.endsWith(".d.cts") &&
-          matchesIncludeFilter(rel);
+        const matchesSourceFilter = !isDeclarationFile(rel) && matchesIncludeFilter(rel);
         try {
           const st = await stat(fullPath);
           isDir = st.isDirectory();
@@ -1986,8 +2065,8 @@ export async function scanCorrelatedMachines(
       }
 
       if (!isFile) continue;
-      if (rel.endsWith(".d.ts") || rel.endsWith(".d.mts") || rel.endsWith(".d.cts")) continue;
-      if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+      if (isDeclarationFile(rel)) continue;
+      if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(entry.name)) continue;
       if (isPathExcluded(rel, fullPath)) continue;
 
       const matchedInclude = matchesIncludeFilter(rel);
@@ -2008,20 +2087,46 @@ export async function scanCorrelatedMachines(
 
   await walk(rootReal);
 
-  // Discover `package.json#imports` (`#shim`) up from `rootReal`
+  // Discover `package.json#imports` (`#shim`) and local workspace dependencies up from `rootReal`
   const subpathImports = new Map<string, string>();
+  let foundSubpathImports = false;
+  const localWorkspaceDepNames = new Set<string>();
+  const isScratchInsideOwnPkg =
+    ownPkgRootReal !== null && rootReal.startsWith(`${ownPkgRootReal}${sep}.context`);
   {
     let pkgSearchDir = rootReal;
     for (let hop = 0; hop < 6; hop++) {
+      if (isScratchInsideOwnPkg && pkgSearchDir === ownPkgRootReal) break;
       try {
         const pkgText = await readFile(join(pkgSearchDir, "package.json"), "utf8");
-        const pkgJson = JSON.parse(pkgText) as { imports?: Record<string, unknown> };
-        if (pkgJson.imports && typeof pkgJson.imports === "object") {
+        const pkgJson = JSON.parse(pkgText) as {
+          imports?: Record<string, unknown>;
+          dependencies?: Record<string, unknown>;
+          devDependencies?: Record<string, unknown>;
+          peerDependencies?: Record<string, unknown>;
+          optionalDependencies?: Record<string, unknown>;
+        };
+        for (const depGroup of [
+          pkgJson.dependencies,
+          pkgJson.devDependencies,
+          pkgJson.peerDependencies,
+          pkgJson.optionalDependencies,
+        ]) {
+          if (depGroup && typeof depGroup === "object") {
+            for (const [depName, depSpec] of Object.entries(depGroup)) {
+              if (
+                typeof depSpec === "string" &&
+                /^(?:workspace:|file:|link:|portal:)/.test(depSpec.trim())
+              ) {
+                localWorkspaceDepNames.add(depName);
+              }
+            }
+          }
+        }
+        if (!foundSubpathImports && pkgJson.imports && typeof pkgJson.imports === "object") {
           const extractTarget = (val: unknown): string | null => {
             if (typeof val === "string") {
-              return val.endsWith(".d.ts") || val.endsWith(".d.mts") || val.endsWith(".d.cts")
-                ? null
-                : val;
+              return isDeclarationFile(val) ? null : val;
             }
             if (val !== null && typeof val === "object") {
               const rec = val as Record<string, unknown>;
@@ -2045,7 +2150,7 @@ export async function scanCorrelatedMachines(
               subpathImports.set(k, resolve(pkgSearchDir, target));
             }
           }
-          break;
+          foundSubpathImports = true;
         }
       } catch {
         // continue walking up
@@ -2064,12 +2169,18 @@ export async function scanCorrelatedMachines(
     return spec.split("/")[0] ?? spec;
   };
 
+  interface BarePackageCheckResult {
+    readonly canExportWrapper: boolean;
+    readonly foundInNodeModules: boolean;
+  }
+
   const MAX_BARE_PACKAGE_DEPTH = 32;
   const bareSpecResultCache = new Map<string, boolean>();
   const inProgressBareSpecs = new Set<string>();
   let ownBuiltIndexCache: string | null | undefined;
   const WRAPPER_CAPABLE_OFFENCE_NAMES = new Set([
     "<module-evasion>",
+    "<tsconfig>",
     "<unaccounted-reference>",
     "<namespace-evasion>",
     "<dynamic>",
@@ -2099,11 +2210,19 @@ export async function scanCorrelatedMachines(
     }
   };
 
-  async function inspectBarePackage(fromDir: string, rawSpec: string, depth = 0): Promise<boolean> {
+  async function inspectBarePackage(
+    fromDir: string,
+    rawSpec: string,
+    depth = 0,
+  ): Promise<BarePackageCheckResult> {
     const cleanSpec = stripModuleQueryAndHash(rawSpec);
-    if (cleanSpec.startsWith("#") || cleanSpec.length === 0) return false;
+    if (cleanSpec.startsWith("#") || cleanSpec.length === 0) {
+      return { canExportWrapper: false, foundInNodeModules: true };
+    }
     const pkgName = parsePackageName(cleanSpec);
-    if (pkgName === "brainfsm") return true;
+    if (pkgName === "brainfsm") {
+      return { canExportWrapper: true, foundInNodeModules: true };
+    }
 
     if (depth > MAX_BARE_PACKAGE_DEPTH) {
       allOffences.push({
@@ -2111,13 +2230,13 @@ export async function scanCorrelatedMachines(
         machineName: "<module-evasion>",
         reason: `bare package dependency chain exceeded ${MAX_BARE_PACKAGE_DEPTH} hops at "${cleanSpec}" (refusing unaudited wrapper chain)`,
       });
-      return true;
+      return { canExportWrapper: true, foundInNodeModules: true };
     }
 
     const subpath = cleanSpec.slice(pkgName.length);
 
     let searchDir = fromDir;
-    for (let hop = 0; hop < 8; hop++) {
+    for (let hop = 0; hop < 12; hop++) {
       const candidatePkgDir = join(searchDir, "node_modules", pkgName);
       const candidatePkgJsonPath = join(candidatePkgDir, "package.json");
       let pkgJsonExists = false;
@@ -2144,16 +2263,16 @@ export async function scanCorrelatedMachines(
           machineName: "<module-evasion>",
           reason: `unresolvable package directory for "${pkgName}" encountered during correlation scan`,
         });
-        return false;
+        return { canExportWrapper: false, foundInNodeModules: true };
       }
 
       const cacheKey = `${candidatePkgReal}\0${subpath}`;
       const cached = bareSpecResultCache.get(cacheKey);
       if (cached !== undefined) {
-        return cached;
+        return { canExportWrapper: cached, foundInNodeModules: true };
       }
       if (inProgressBareSpecs.has(cacheKey)) {
-        return false;
+        return { canExportWrapper: false, foundInNodeModules: true };
       }
       inProgressBareSpecs.add(cacheKey);
 
@@ -2177,7 +2296,7 @@ export async function scanCorrelatedMachines(
             reason: `malformed or unreadable package.json in node_modules/${pkgName} encountered during correlation scan`,
           });
           bareSpecResultCache.set(cacheKey, false);
-          return false;
+          return { canExportWrapper: false, foundInNodeModules: true };
         }
 
         // Genuine npm-alias installation of `brainfsm` itself (e.g. `"fsmlib": "npm:brainfsm"`):
@@ -2185,10 +2304,10 @@ export async function scanCorrelatedMachines(
         if (await isGenuineBrainfsmAliasDir(candidatePkgReal, pkgJson.name, subpath)) {
           if (subpath !== "/testing" && subpath !== "/mermaid") {
             bareSpecResultCache.set(cacheKey, true);
-            return true;
+            return { canExportWrapper: true, foundInNodeModules: true };
           }
           bareSpecResultCache.set(cacheKey, false);
-          return false;
+          return { canExportWrapper: false, foundInNodeModules: true };
         }
 
         const entryPaths = new Set<string>();
@@ -2363,7 +2482,7 @@ export async function scanCorrelatedMachines(
                 nestedBare,
                 depth + 1,
               );
-              if (nestedTouches) {
+              if (nestedTouches.canExportWrapper) {
                 touchesBrainfsm = true;
                 nestedMachineSpecs.add(nestedBare);
               }
@@ -2473,12 +2592,12 @@ export async function scanCorrelatedMachines(
         }
 
         bareSpecResultCache.set(cacheKey, canExportWrapper);
-        return canExportWrapper;
+        return { canExportWrapper, foundInNodeModules: true };
       } finally {
         inProgressBareSpecs.delete(cacheKey);
       }
     }
-    return false;
+    return { canExportWrapper: false, foundInNodeModules: false };
   }
 
   // Pass 1: Read all discovered files AND resolve local relative, tsconfig `paths`/`baseUrl`, and `#imports` graphs
@@ -2519,6 +2638,7 @@ export async function scanCorrelatedMachines(
     const unresolvedSpecs: string[] = [];
     const bareSpecs: string[] = [...(prelim.bareModuleSpecifiers ?? [])];
     const fromDir = dirname(item.absPath);
+    const fileTsPaths = await getTsPathsForDir(fromDir);
 
     for (const spec of prelim.localModuleSpecifiers ?? []) {
       const cleanSpec = stripModuleQueryAndHash(spec);
@@ -2550,7 +2670,7 @@ export async function scanCorrelatedMachines(
           cleanSpec,
           fromDir,
           rootReal,
-          tsPaths,
+          fileTsPaths,
           subpathImports,
           stat,
           realpath,
@@ -2587,7 +2707,7 @@ export async function scanCorrelatedMachines(
         cleanBare,
         fromDir,
         rootReal,
-        tsPaths,
+        fileTsPaths,
         subpathImports,
         stat,
         realpath,
@@ -2617,8 +2737,20 @@ export async function scanCorrelatedMachines(
 
     const modMachineBareSpecs = new Set<string>();
     for (const bare of remainingBareSpecs) {
-      if (await inspectBarePackage(fromDir, bare)) {
+      const pkgCheck = await inspectBarePackage(fromDir, bare);
+      if (pkgCheck.canExportWrapper) {
         modMachineBareSpecs.add(bare);
+        continue;
+      }
+      if (!pkgCheck.foundInNodeModules && item.discoveredInRoot && !item.excludedByRule) {
+        const cleanBare = stripModuleQueryAndHash(bare);
+        const pkgName = parsePackageName(cleanBare);
+        const isNodeBuiltin =
+          isBuiltin(cleanBare) ||
+          (!cleanBare.startsWith("node:") && isBuiltin(`node:${cleanBare}`));
+        if (!isNodeBuiltin && localWorkspaceDepNames.has(pkgName)) {
+          unresolvedSpecs.push(bare);
+        }
       }
     }
 
@@ -2643,6 +2775,7 @@ export async function scanCorrelatedMachines(
   const lexedTokensAnalysis = (
     lexRes: LexResult,
     discoveredInRoot: boolean,
+    isJsOnlyFile: boolean,
   ): { readonly touchesBrainfsm: boolean; readonly touchesDynamicLoader: boolean } => {
     if (!lexRes.ok) return { touchesBrainfsm: true, touchesDynamicLoader: true };
     for (const [, decodedStr] of lexRes.stringLiterals) {
@@ -2651,8 +2784,12 @@ export async function scanCorrelatedMachines(
       }
     }
     const modTokens = tokenizeCleanCode(lexRes.code, lexRes.stringLiterals);
-    const modParamSpans = collectParamListSpans(modTokens, lexRes.code);
-    const modTypeIndices = collectTypeTokenIndices(modTokens, lexRes.code, modParamSpans);
+    const modParamSpans = isJsOnlyFile
+      ? []
+      : collectParamListSpans(modTokens, lexRes.code, isJsOnlyFile);
+    const modTypeIndices = isJsOnlyFile
+      ? new Set<number>()
+      : collectTypeTokenIndices(modTokens, lexRes.code, modParamSpans);
     let touchesBrainfsm = false;
     let touchesDynamicLoader = false;
     for (let i = 0; i < modTokens.length; i++) {
@@ -2712,10 +2849,10 @@ export async function scanCorrelatedMachines(
         continue;
       }
       const a1 = l1.ok
-        ? lexedTokensAnalysis(l1, mod.discoveredInRoot)
+        ? lexedTokensAnalysis(l1, mod.discoveredInRoot, isJsOnly)
         : { touchesBrainfsm: false, touchesDynamicLoader: false };
       const a2 = l2.ok
-        ? lexedTokensAnalysis(l2, mod.discoveredInRoot)
+        ? lexedTokensAnalysis(l2, mod.discoveredInRoot, isJsOnly)
         : { touchesBrainfsm: false, touchesDynamicLoader: false };
       if (a1.touchesBrainfsm || a2.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
       if (a1.touchesDynamicLoader || a2.touchesDynamicLoader) {
@@ -2724,12 +2861,12 @@ export async function scanCorrelatedMachines(
       continue;
     }
     const lexRes = lexTypeScriptNonCode(mod.source, {
-      jsx: mod.relPath.endsWith(".tsx") || mod.relPath.endsWith(".jsx"),
+      jsx: /\.[jt]sx$/i.test(mod.relPath),
       htmlComments,
       ts: !isJsOnly,
       cjs,
     });
-    const analysis = lexedTokensAnalysis(lexRes, mod.discoveredInRoot);
+    const analysis = lexedTokensAnalysis(lexRes, mod.discoveredInRoot, isJsOnly);
     if (analysis.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
     if (analysis.touchesDynamicLoader) directDynamicLoaderRealPaths.add(realP);
   }

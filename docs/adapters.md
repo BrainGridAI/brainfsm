@@ -22,11 +22,11 @@ export type CasWriteResult<State extends string, Ctx, Token, Row> =
     };
 ```
 
-Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `AdapterFor<typeof myMachine, Key, Token, Row>`):
+Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `AdapterFor<typeof myMachine, Key, Token, Row>`, alongside `EffectsFor<typeof myMachine, Key, Row>` for `effects` handler maps):
 
-1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
+1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` (or `undefined`) when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
 2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`).
-   - If `1` row updated, return `{ applied: true, row: updatedRow }`.
+   - If `1` row updated, return `{ applied: true, row: updatedRow }` (with an explicit `row` property).
    - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` whenever `maxAttempts > 1` or `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
 
 Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound.
@@ -67,7 +67,7 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 `isOwned` and the CAS `WHERE` predicate work as a pair:
 
 - **SQL `WHERE` predicate (`AND turn_fence = $expectedFence` or version bump on fence rotation)** guarantees atomic database-level fencing between `load` and `compareAndSet`.
-- **`isOwned(snapshot)`** runs synchronously before `machine.transition` on every attempt and after a failed CAS write (even at `attempt === maxAttempts`), stopping futile writes early and classifying a rotated fence as `{ ok: false, reason: "OWNERSHIP_LOST" }` (`OwnershipLostError` on `dispatchOrThrow`) rather than `NO_TRANSITION` or `CONFLICT`. Non-boolean returns (including accidental `async` callbacks) fail closed as `OWNERSHIP_LOST`, whereas synchronous exceptions thrown by `isOwned` or `adapter` log a warning/error and propagate to the caller so bugs in host predicates surface directly.
+- **`isOwned(snapshot)`** runs synchronously before `machine.transition` on every attempt (returning `OWNERSHIP_LOST` before `compareAndSet` runs) and on reload after a failed `compareAndSet` write (even at `attempt === maxAttempts`, classifying a mid-flight fence rotation as `{ ok: false, reason: "OWNERSHIP_LOST" }` and `OwnershipLostError` on `dispatchOrThrow` rather than `NO_TRANSITION` or `CONFLICT`). Non-boolean returns (including accidental `async` callbacks) fail closed as `OWNERSHIP_LOST`, whereas synchronous exceptions thrown by `isOwned` or `adapter` log `[<name>] Ownership check threw` or `[<name>] Adapter failed` and propagate to the caller so bugs in host predicates surface directly.
 
 ## Pattern 3: Mirror Columns and Outbox Rows via `input.effects`
 
@@ -113,7 +113,7 @@ if (effectFailures.length > 0) {
 }
 ```
 
-If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` runs on every committed transition (even when `effects` is `[]`, because it also stages the `"Transition committed"` log) and must register synchronously (`(run: () => Promise<void>) => void`): throwing or returning a `Promise` from `deferEffects` disarms the staged thunk and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async return). On autocommit adapters (`pool.query`), the CAS write has already landed; rollback on a `deferEffects` throw occurs only when `compareAndSet` ran inside an open SQL transaction, so wrap background schedulers in a block (`deferEffects: (run) => { void queue.add(run); }`) so `deferEffects` returns `void`.
+If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` runs on every committed transition (even when `effects` is `[]`, because it also stages the `"Transition committed"` log) and must register synchronously (`(run: () => Promise<void>) => void`): throwing or returning a `Promise` or generator iterator from `deferEffects` disarms the staged thunk and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async or generator return). On autocommit adapters (`pool.query`), the CAS write has already landed; rollback on a `deferEffects` throw occurs only when `compareAndSet` ran inside an open SQL transaction, so wrap background schedulers in a block (`deferEffects: (run) => { void queue.add(run); }`) so `deferEffects` returns `void`.
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 
@@ -127,6 +127,6 @@ Handle transport timeouts explicitly:
 
 ## Pattern 6: Schema Evolution and Rolling Deploys
 
-1. **Retiring legacy status values safely.** `runner.dispatch` treats `null` (or `undefined`) from `adapter.load` as `NOT_FOUND`, validates every returned `LoadedSnapshot.state` (`load` and `compareAndSet` `current`) against `machine.states`, and rejects undeclared database strings with `TypeError` (logging `"Adapter failed"`). Once all transitions into a deprecated status are removed (`0` incoming edges), keep its key in `transitions` (`LEGACY_ACTIVE: {}`) and pass `allowUnreachable: ["LEGACY_ACTIVE"]` to `verifyMachine` while backfilling rows; remove the state key only after `SELECT COUNT(*) FROM runs WHERE status = 'LEGACY_ACTIVE'` returns `0`.
+1. **Retiring legacy status values safely.** `runner.dispatch` treats `null` (or `undefined`) from `adapter.load` as `NOT_FOUND`, validates every returned `LoadedSnapshot` (`state` in `machine.states`, non-`undefined` `ctx`, and an explicit `row` property), and rejects undeclared database strings with `TypeError` (logging `"Adapter failed"`). Once all transitions into a deprecated status are removed (`0` incoming edges), keep its key in `transitions` (`LEGACY_ACTIVE: {}`) and pass `allowUnreachable: ["LEGACY_ACTIVE"]` to `verifyMachine` while backfilling rows (or map/filter legacy strings in `adapter.load` if callers want `NOT_FOUND` instead of `TypeError`); remove the state key only after `SELECT COUNT(*) FROM runs WHERE status = 'LEGACY_ACTIVE'` returns `0`.
 2. **Adding a `version` CAS column across two deploys.** In deploy `1`, add `ALTER TABLE runs ADD COLUMN version integer NOT NULL DEFAULT 0` while existing workers still CAS on `WHERE status = $from`. Once all rows carry `version`, deploy `2` updates `load` to read `token: row.version` and `compareAndSet` to write `SET status = $to, version = version + 1 WHERE status = $from AND version = $token`. During the rolling overlap between deploy `1` and deploy `2`, deploy-`1` workers still match only `WHERE status = $from`, so finish draining deploy-`1` pods before relying on fleet-wide versioned CAS.
 

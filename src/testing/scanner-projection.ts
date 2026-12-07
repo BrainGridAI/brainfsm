@@ -371,6 +371,62 @@ function validateProjectionObjectTokens(
   return null;
 }
 
+function isPureTypeAssertionTail(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+  endIdxInclusive: number,
+): boolean {
+  const lead = tokens[startIdx]?.text;
+  if ((lead !== "as" && lead !== "satisfies") || startIdx >= endIdxInclusive) {
+    return false;
+  }
+  let angleDepth = 0;
+  for (let i = startIdx + 1; i <= endIdxInclusive; i++) {
+    const t = tokens[i]?.text ?? "";
+    if (t === "{" || t === "(" || t === "[") {
+      const closer = t === "{" ? "}" : t === "(" ? ")" : "]";
+      const close = findMatchingIndex(tokens, i, t, closer);
+      if (close === -1 || close > endIdxInclusive) return false;
+      i = close;
+      continue;
+    }
+    if (t === "}" || t === ")" || t === "]") return false;
+    if (t === "<") {
+      angleDepth++;
+      continue;
+    }
+    if (t === ">") {
+      if (angleDepth === 0) return false;
+      angleDepth--;
+      continue;
+    }
+    if (angleDepth === 0) {
+      if (
+        t === "," ||
+        t === ";" ||
+        t === "=" ||
+        t === "+" ||
+        t === "*" ||
+        t === "/" ||
+        t === "%" ||
+        t === "!" ||
+        t === "?" ||
+        t === ":" ||
+        t === "=>" ||
+        t === "return" ||
+        t === "throw" ||
+        t === "yield" ||
+        t === "await" ||
+        (t === "|" && tokens[i + 1]?.text === "|") ||
+        (t === "&" && tokens[i + 1]?.text === "&")
+      ) {
+        return false;
+      }
+    }
+  }
+  return angleDepth === 0;
+}
+
 function unwrapStrictObjectSpan(
   tokens: readonly CodeToken[],
   startIdx: number,
@@ -380,12 +436,40 @@ function unwrapStrictObjectSpan(
   let right = endIdxExclusive - 1;
   if (left > right) return null;
 
-  while (tokens[left]?.text === "(") {
-    const matchingClose = findMatchingIndex(tokens, left, "(", ")");
-    if (matchingClose !== right) return null;
-    left++;
-    right--;
-    if (left > right) return null;
+  let progressed = true;
+  while (progressed && left <= right) {
+    progressed = false;
+    while (tokens[left]?.text === "(") {
+      const matchingClose = findMatchingIndex(tokens, left, "(", ")");
+      if (matchingClose === right) {
+        left++;
+        right--;
+        progressed = true;
+        if (left > right) return null;
+        continue;
+      }
+      if (
+        matchingClose !== -1 &&
+        matchingClose < right &&
+        isPureTypeAssertionTail(tokens, matchingClose + 1, right)
+      ) {
+        right = matchingClose;
+        progressed = true;
+        continue;
+      }
+      break;
+    }
+    if (tokens[left]?.text === "{") {
+      const braceClose = findMatchingIndex(tokens, left, "{", "}");
+      if (
+        braceClose !== -1 &&
+        braceClose < right &&
+        isPureTypeAssertionTail(tokens, braceClose + 1, right)
+      ) {
+        right = braceClose;
+        progressed = true;
+      }
+    }
   }
 
   if (tokens[left]?.text !== "{" || tokens[right]?.text !== "}") {
@@ -443,10 +527,44 @@ function extractArrowReturnedObjectRange(
   if (first.text === "(") {
     const closeParen = findMatchingIndex(tokens, bodyStartIdx, "(", ")");
     if (closeParen === -1) return null;
-    if (!isArrowStatementEndToken(tokens[closeParen + 1])) {
+    let endIdx = closeParen + 1;
+    const afterParen = tokens[endIdx]?.text;
+    if (afterParen === "as" || afterParen === "satisfies") {
+      let scan = endIdx + 1;
+      let ad = 0;
+      while (scan < tokens.length) {
+        const st = tokens[scan]?.text ?? "";
+        if (st === "{" || st === "(" || st === "[") {
+          const closer = st === "{" ? "}" : st === "(" ? ")" : "]";
+          const close = findMatchingIndex(tokens, scan, st, closer);
+          if (close === -1) return null;
+          scan = close + 1;
+          continue;
+        }
+        if (st === "<") {
+          ad++;
+          scan++;
+          continue;
+        }
+        if (st === ">" && ad > 0) {
+          ad--;
+          scan++;
+          continue;
+        }
+        if (ad === 0 && isArrowStatementEndToken(tokens[scan])) {
+          break;
+        }
+        scan++;
+      }
+      if (!isPureTypeAssertionTail(tokens, endIdx, scan - 1)) {
+        return null;
+      }
+      endIdx = scan;
+    }
+    if (!isArrowStatementEndToken(tokens[endIdx])) {
       return null;
     }
-    return unwrapStrictObjectSpan(tokens, bodyStartIdx, closeParen + 1);
+    return unwrapStrictObjectSpan(tokens, bodyStartIdx, endIdx);
   }
 
   return null;
@@ -901,6 +1019,7 @@ function isClassOrObjectMethodHeader(
 export function collectParamListSpans(
   tokens: readonly CodeToken[],
   code: string,
+  isJsOnlyFile = false,
 ): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let braceDepth = 0;
@@ -943,7 +1062,7 @@ export function collectParamListSpans(
           if (isMethod) spans.push([i, closeParen]);
           continue;
         }
-        if (afterClose === ":") {
+        if (!isJsOnlyFile && afterClose === ":") {
           const precededByQuestion = tokens[i - 1]?.text === "?";
           let scan = closeParen + 2;
           let ad = 0;
@@ -1299,6 +1418,7 @@ export function isProjectionNameShadowed(
       prev === "let" ||
       prev === "var" ||
       prev === "function" ||
+      (prev === "*" && tokens[i - 2]?.text === "function") ||
       prev === "class" ||
       prev === "import" ||
       prev === "as" ||

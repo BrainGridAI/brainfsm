@@ -105,12 +105,67 @@ export function tokenizeCleanCode(
   return tokens;
 }
 
+interface BracketLookupTable {
+  readonly paren: Int32Array;
+  readonly brace: Int32Array;
+  readonly bracket: Int32Array;
+}
+
+const BRACKET_TABLE_CACHE = new WeakMap<readonly CodeToken[], BracketLookupTable>();
+const ANGLE_SKIP_CACHE = new WeakMap<readonly CodeToken[], Int32Array>();
+
+function getBracketLookupTable(tokens: readonly CodeToken[]): BracketLookupTable {
+  const cached = BRACKET_TABLE_CACHE.get(tokens);
+  if (cached !== undefined) return cached;
+
+  const n = tokens.length;
+  const paren = new Int32Array(n).fill(-1);
+  const brace = new Int32Array(n).fill(-1);
+  const bracket = new Int32Array(n).fill(-1);
+  const parenStack: number[] = [];
+  const braceStack: number[] = [];
+  const bracketStack: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const t = tokens[i]?.text;
+    if (t === "(") parenStack.push(i);
+    else if (t === ")") {
+      const open = parenStack.pop();
+      if (open !== undefined) paren[open] = i;
+    } else if (t === "{") braceStack.push(i);
+    else if (t === "}") {
+      const open = braceStack.pop();
+      if (open !== undefined) brace[open] = i;
+    } else if (t === "[") bracketStack.push(i);
+    else if (t === "]") {
+      const open = bracketStack.pop();
+      if (open !== undefined) bracket[open] = i;
+    }
+  }
+
+  const built: BracketLookupTable = { paren, brace, bracket };
+  BRACKET_TABLE_CACHE.set(tokens, built);
+  return built;
+}
+
 export function findMatchingIndex(
   tokens: readonly CodeToken[],
   openIdx: number,
   openText: string,
   closeText: string,
 ): number {
+  if (openIdx < 0 || openIdx >= tokens.length) return -1;
+  if (tokens[openIdx]?.text === openText) {
+    if (openText === "(" && closeText === ")") {
+      return getBracketLookupTable(tokens).paren[openIdx] ?? -1;
+    }
+    if (openText === "{" && closeText === "}") {
+      return getBracketLookupTable(tokens).brace[openIdx] ?? -1;
+    }
+    if (openText === "[" && closeText === "]") {
+      return getBracketLookupTable(tokens).bracket[openIdx] ?? -1;
+    }
+  }
   let depth = 0;
   for (let i = openIdx; i < tokens.length; i++) {
     const t = tokens[i]?.text;
@@ -124,35 +179,68 @@ export function findMatchingIndex(
 }
 
 export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx: number): number {
-  if (tokens[startIdx]?.text !== "<") return startIdx;
+  if (startIdx < 0 || startIdx >= tokens.length || tokens[startIdx]?.text !== "<") {
+    return startIdx;
+  }
+  let memo = ANGLE_SKIP_CACHE.get(tokens);
+  if (memo === undefined) {
+    memo = new Int32Array(tokens.length).fill(-2);
+    ANGLE_SKIP_CACHE.set(tokens, memo);
+  }
+  const cached = memo[startIdx];
+  if (cached !== undefined && cached !== -2) return cached;
+
+  const brackets = getBracketLookupTable(tokens);
   let depth = 0;
-  let bd = 0;
-  let pd = 0;
-  let kd = 0;
+  let steps = 0;
   for (let i = startIdx; i < tokens.length; i++) {
-    const t = tokens[i]?.text;
-    if (t === "{") bd++;
-    else if (t === "}") {
-      if (bd === 0) return startIdx;
-      bd--;
-    } else if (t === "(") pd++;
-    else if (t === ")") {
-      if (pd === 0) return startIdx;
-      pd--;
-    } else if (t === "[") kd++;
-    else if (t === "]") {
-      if (kd === 0) return startIdx;
-      kd--;
-    } else if (t === ";" && bd === 0 && pd === 0 && kd === 0) {
+    if (++steps > 4096) {
+      memo[startIdx] = startIdx;
       return startIdx;
-    } else if (bd === 0 && pd === 0 && kd === 0) {
-      if (t === "<") depth++;
-      else if (t === ">") {
-        depth--;
-        if (depth === 0) return i + 1;
+    }
+    const t = tokens[i]?.text;
+    if (t === "{") {
+      const close = brackets.brace[i] ?? -1;
+      if (close === -1) {
+        memo[startIdx] = startIdx;
+        return startIdx;
+      }
+      i = close;
+      continue;
+    }
+    if (t === "(") {
+      const close = brackets.paren[i] ?? -1;
+      if (close === -1) {
+        memo[startIdx] = startIdx;
+        return startIdx;
+      }
+      i = close;
+      continue;
+    }
+    if (t === "[") {
+      const close = brackets.bracket[i] ?? -1;
+      if (close === -1) {
+        memo[startIdx] = startIdx;
+        return startIdx;
+      }
+      i = close;
+      continue;
+    }
+    if (t === "}" || t === ")" || t === "]" || t === ";") {
+      memo[startIdx] = startIdx;
+      return startIdx;
+    }
+    if (t === "<") depth++;
+    else if (t === ">") {
+      depth--;
+      if (depth === 0) {
+        const res = i + 1;
+        memo[startIdx] = res;
+        return res;
       }
     }
   }
+  memo[startIdx] = startIdx;
   return startIdx;
 }
 

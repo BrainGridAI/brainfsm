@@ -22,7 +22,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 Most JavaScript state machine libraries model UI actors inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
 
-Five failure modes show up whenever in-memory FSMs or `switch` statements drive database rows (each pinned by the `20` reference machines in `tests/fixtures/production-machines.ts`):
+Five failure modes appear when in-memory FSMs or `switch` statements drive database rows (each pinned by the `20` reference machines in `tests/fixtures/production-machines.ts`):
 
 ### 1. Pre-CAS Phantom Logs and Duplicate Side Effects
 
@@ -37,7 +37,7 @@ await enqueueProviders(row.id); // Fires TWICE under race!
 await db.query("UPDATE runs SET status = $1 WHERE id = $2 AND status = 'QUEUED'", [next, row.id]);
 ```
 
-`brainfsm` keeps `machine.transition()` pure and silent. `brainfsm/runner` emits `"Transition committed"` logs and runs `effects` handlers **only after** `adapter.compareAndSet` returns `{ applied: true }`.
+`brainfsm` keeps `machine.transition()` pure and silent. `brainfsm/runner` logs `"Transition committed"` and runs `effects` handlers **only after** `adapter.compareAndSet` returns `{ applied: true }`.
 
 ### 2. Un-Fenced Self-Edge and ABA Overwrites
 
@@ -52,7 +52,7 @@ Long-running agent turns and background leases rotate a generation counter (`tur
 
 When one SQL transaction advances both a child `publishAttempt` (`DEPLOY_TRIGGERED -> READY`) and its parent `workspace` (`PUBLISHING -> BUILDING`), firing the child's commit logs and webhooks immediately leaks side effects whenever the parent update fails and rolls back the transaction.
 
-`brainfsm/runner` provides `deferEffects: (run) => { afterCommit.push(run); }`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits. `deferEffects` runs on every committed transition (even when `effects` is `[]`) and must register synchronously without returning a `Promise`: returning a `Promise` rejects `dispatch` with `InvalidRunnerConfigError` and disarms the thunk. Because each deferred `run` thunk rejects with `EffectsFailedError` if a post-commit effect handler throws (including on repeat `await run()` calls), wrap `await run()` in `try/catch` inside your post-commit flush loop so every staged callback runs.
+`brainfsm/runner` provides `deferEffects: (run) => { afterCommit.push(run); }`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits. `deferEffects` runs on every committed transition (even when `effects` is `[]`) and must register synchronously without returning a `Promise` or generator iterator: returning a `Promise` or generator rejects `dispatch` with `InvalidRunnerConfigError` and disarms the thunk. Because each deferred `run` thunk rejects with `EffectsFailedError` if a post-commit effect handler throws (including on repeat `await run()` calls), wrap `await run()` in `try/catch` inside your post-commit flush loop so every staged callback runs.
 
 ### 4. Silent Trap States and Shadowed Guards
 
@@ -186,7 +186,7 @@ await assertCorrelatedMachines({ rootDir: "src/machines" });
 const diagram = toMermaid(researchRunMachine);
 ```
 
-Named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`. Point `assertCorrelatedMachines({ rootDir })` at your dedicated machine module directory (such as `src/machines`) so its static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components.
+Named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`. Point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine module directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default) so its static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components. Author projections as ES exports (`export const correlateX = ...` in `.ts`/`.mts`/`.cts`/`.js`/`.mjs`, compiling TypeScript to CJS when needed rather than assigning `module.exports` in hand-written `.cjs` files).
 
 ## Architecture and Measured Benchmarks
 
@@ -853,13 +853,13 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | Subpath | Runtime Exports & Key Types |
 | --- | --- |
 | `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
-| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
+| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
 | `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
 
 Every `BrainFsmError` subclass exposes a stable `err.code` (`BrainFsmErrorCode`) string discriminant alongside `instanceof`. Across mixed ESM/CJS or bundled module graphs where separate copies of a package can exist, check `typeof err === "object" && err !== null && "code" in err` (for example `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`).
 
-`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the caller supplies the payload. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
+`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the caller supplies the payload. Use `AdapterFor<typeof machine, Key, Token, Row>` and `EffectsFor<typeof machine, Key, Row>` to type adapters and effect handler maps directly from a machine definition, and `CorrelationObject` when annotating `correlate` return types explicitly. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
 
 ## License
 

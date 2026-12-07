@@ -5,6 +5,7 @@ import {
   type BrainFsmAdapter,
   createRunner,
   EffectsFailedError,
+  type EffectsFor,
   EntityNotFoundError,
   type FsmLogger,
   InvalidRunnerConfigError,
@@ -2513,6 +2514,55 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(loggedMeta.effect).toBeUndefined();
       expect(loggedMeta["\u0435rror"]).toBeUndefined();
       expect(String(loggedMeta.timestamp)).not.toBe("1999-01-01T00:00:00.000Z");
+
+      // compareAndSet returning { applied: true } without a `row` property rejects with TypeError
+      const adapterErrLogs: string[] = [];
+      const missingRowRunner = createRunner(spoofMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: { ok: true } }),
+          compareAndSet: async () => ({ applied: true }) as never,
+        },
+        logger: {
+          info: () => {},
+          warn: () => {},
+          error: (msg) => adapterErrLogs.push(msg),
+        },
+      });
+      await expect(missingRowRunner.dispatch("k1", "GO")).rejects.toThrowError(TypeError);
+      expect(adapterErrLogs).toEqual(["[spoofLogKeys] Adapter failed"]);
+
+      // EffectsFor helper type and untyped `any`-returning deferEffects callbacks compile and execute cleanly
+      const effMachine = defineMachine({
+        name: "effHelperCheck",
+        events: { GO: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: { A: { GO: [{ to: "B", effects: ["PING"] }] }, B: {} },
+      });
+      let pinged = 0;
+      const typedEffects: EffectsFor<typeof effMachine, string, { version: number }> = {
+        PING: ({ row }) => {
+          pinged += row.version;
+        },
+      };
+      const deferredQueue: Array<() => Promise<void>> = [];
+      // biome-ignore lint/suspicious/noExplicitAny: intentionally testing untyped helper returning `any`
+      const untypedStage = (cb: () => Promise<void>): any => {
+        deferredQueue.push(cb);
+        return undefined;
+      };
+      const effRunner = createRunner(effMachine, {
+        adapter: {
+          load: async (_key: string) => ({ state: "A" as const, ctx: {}, row: { version: 3 } }),
+          compareAndSet: async () => ({ applied: true as const, row: { version: 4 } }),
+        },
+        effects: typedEffects,
+      });
+      const effRes = await effRunner.dispatch("k-eff", "GO", { deferEffects: untypedStage });
+      expect(effRes.ok).toBe(true);
+      expect(pinged).toBe(0);
+      await deferredQueue[0]?.();
+      expect(pinged).toBe(4);
     });
   });
 });

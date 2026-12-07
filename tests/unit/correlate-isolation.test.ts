@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PROTECTED_KEYS, safeCorrelate } from "../../src/index.js";
+import { PROTECTED_SET, RUNNER_RESERVED_KEY_SET } from "../../src/testing/scanner-rules.js";
 
 describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
   const inputCtx = { rowId: "r-1" } as const;
@@ -211,5 +212,18 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       effect: "step",
       rowId: "r-99",
     });
+
+    // Pin exact key-set synchronization across PROTECTED_KEYS (21), PROTECTED_SET, Object.prototype, and RUNNER_RESERVED_KEY_SET
+    expect(PROTECTED_KEYS).toHaveLength(21);
+    expect(PROTECTED_SET.size).toBe(21);
+    for (const k of PROTECTED_KEYS) {
+      expect(PROTECTED_SET.has(k)).toBe(true);
+    }
+    expect(RUNNER_RESERVED_KEY_SET.has("error")).toBe(true);
+    expect(RUNNER_RESERVED_KEY_SET.has("effect")).toBe(true);
+    expect(RUNNER_RESERVED_KEY_SET.has("__proto__")).toBe(true);
+    for (const protoKey of Object.getOwnPropertyNames(Object.prototype)) {
+      expect(RUNNER_RESERVED_KEY_SET.has(protoKey)).toBe(true);
+    }
   });
 });

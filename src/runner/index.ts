@@ -41,6 +41,15 @@ export const MAX_RUNNER_ATTEMPTS = 16;
 const freeze = Object.freeze;
 const EMPTY_FAILURES: readonly never[] = freeze([]);
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]+/gu;
+/**
+ * Superset of `PROTECTED_KEYS` (K3) plus runner-emitted log keys (`error`, `effect`).
+ * Kept in sync with `RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts` (pinned by unit test).
+ */
+const RESERVED_LOG_KEYS: ReadonlySet<string> = new Set<string>([
+  ...PROTECTED_KEYS,
+  "error",
+  "effect",
+]);
 
 export interface FsmLogger {
   info(message: string, meta?: Record<string, unknown>): void;
@@ -103,6 +112,21 @@ export type AdapterFor<
   MachineEventsMap<M>
 >;
 
+export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>> = [
+  MachineEffect<M>,
+] extends [never]
+  ? undefined
+  : {
+      readonly [K in MachineEffect<M>]: EffectHandler<
+        MachineState<M>,
+        MachineEvent<M>,
+        MachineCtx<M>,
+        Key,
+        Row,
+        MachineEventsMap<M>
+      >;
+    };
+
 export type EffectHandler<
   State extends string,
   Event extends string,
@@ -137,16 +161,7 @@ export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
 } & ([MachineEffect<M>] extends [never]
   ? { readonly effects?: undefined }
   : {
-      readonly effects: {
-        readonly [K in MachineEffect<M>]: EffectHandler<
-          MachineState<M>,
-          MachineEvent<M>,
-          MachineCtx<M>,
-          NoInfer<Key>,
-          NoInfer<Row>,
-          MachineEventsMap<M>
-        >;
-      };
+      readonly effects: EffectsFor<M, NoInfer<Key>, NoInfer<Row>>;
     });
 
 type DispatchPayloadField<EventsMap, E> = [
@@ -157,11 +172,13 @@ type DispatchPayloadField<EventsMap, E> = [
     ? { readonly payload: IntersectEventPayloads<EventsMap, E> }
     : { readonly payload: never };
 
-export type NonPromiseDeferReturn<R> = [R] extends [never]
+export type NonPromiseDeferReturn<R> = 0 extends 1 & R
   ? R
-  : [Extract<R, PromiseLike<unknown>>] extends [never]
+  : [R] extends [never]
     ? R
-    : never;
+    : [Extract<R, PromiseLike<unknown>>] extends [never]
+      ? R
+      : never;
 
 export type DispatchOptions<
   State extends string,
@@ -494,12 +511,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
   };
 
-  const reservedLogKeys: ReadonlySet<string> = new Set<string>([
-    ...PROTECTED_KEYS,
-    "error",
-    "effect",
-  ]);
-
+  // `safeCorrelate` strips K3 + `Object.prototype` keys; this pass also strips runner-emitted keys
+  // (`error`, `effect`), control-char-padded reserved keys, and non-ASCII homoglyphs while preserving
+  // original ASCII keys for `safeLog`'s `#2` collision-disambiguating sanitization.
   const logWithCorrelation = (
     level: "info" | "warn" | "error",
     message: string,
@@ -510,7 +524,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     const filteredCorr: Record<string, CorrelationPrimitive> = Object.create(null);
     for (const k of Object.keys(corr)) {
       const cleanTrimmed = sanitizeControlChars(k).trim();
-      let asciiOnly = cleanTrimmed.length > 0 && !reservedLogKeys.has(cleanTrimmed);
+      let asciiOnly = cleanTrimmed.length > 0 && !RESERVED_LOG_KEYS.has(cleanTrimmed);
       for (let idx = 0; asciiOnly && idx < k.length; idx++) {
         if (k.charCodeAt(idx) > 0x7f) asciiOnly = false;
       }
@@ -952,6 +966,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         const appliedVal = casRes !== null && typeof casRes === "object" ? casRes.applied : null;
         const validBaseCas = typeof appliedVal === "boolean";
         if (validBaseCas && appliedVal === true) {
+          if (!("row" in casRes)) {
+            throw new TypeError(
+              "adapter.compareAndSet must return { applied: true, row } when applied is true",
+            );
+          }
           casApplied = true;
           casRow = (casRes as { readonly row: Row }).row;
         } else if (validBaseCas && appliedVal === false) {
