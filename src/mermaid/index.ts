@@ -67,32 +67,35 @@ function escapeMermaidQuotedLabel(value: string): string {
     return value.length === 0 ? "#32;" : Array.from(value, (c) => `#${c.charCodeAt(0)};`).join("");
   }
   // AC10.3 preserves readable `:` inside quoted state labels (`state "state: legacy-v1" as s2`),
-  // escaping `:` to `#58;` when the substring `style` or `classDef` appears in the label.
-  const needsColonEntity = /style|classdef/i.test(value);
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
-  const escaped = value.replace(/%%|[#"`\\:;<>[\]{}]|[\x00-\x1f\x7f\u2028\u2029]+/g, (match) => {
-    if (match === "%%") return "#37;#37;";
-    if (match === "#") return "#35;";
-    if (match === '"') return "#quot;";
-    if (match === "`") return "#96;";
-    if (match === "\\") return "#92;";
-    if (match === ":") return needsColonEntity ? "#58;" : ":";
-    if (match === ";") return "#59;";
-    if (match === "<") return "#60;";
-    if (match === ">") return "#62;";
-    if (match === "[") return "#91;";
-    if (match === "]") return "#93;";
-    if (match === "{") return "#123;";
-    if (match === "}") return "#125;";
-    return " ";
-  });
+  // escaping `:` to `#58;` when the label starts with `:` or contains `style` or `classDef`.
+  const needsColonEntity = /^\s*:|style|classdef/i.test(value);
+  const escaped = value.replace(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL/C1 control-character stripping for Mermaid syntax safety
+    /%%|[#"`\\:;<>[\]{}]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
+    (match) => {
+      if (match === "%%") return "#37;#37;";
+      if (match === "#") return "#35;";
+      if (match === '"') return "#quot;";
+      if (match === "`") return "#96;";
+      if (match === "\\") return "#92;";
+      if (match === ":") return needsColonEntity ? "#58;" : ":";
+      if (match === ";") return "#59;";
+      if (match === "<") return "#60;";
+      if (match === ">") return "#62;";
+      if (match === "[") return "#91;";
+      if (match === "]") return "#93;";
+      if (match === "{") return "#123;";
+      if (match === "}") return "#125;";
+      return " ";
+    },
+  );
   return escapeDirectionKeyword(escaped);
 }
 
 function sanitizeInlineSegment(value: string): string {
   const escaped = value.replace(
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
-    /%%|-->|[#"`\\:;<>[\]{}/]|[\x00-\x1f\x7f\u2028\u2029]+/g,
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL/C1 control-character stripping for Mermaid syntax safety
+    /%%|-->|[#"`\\:;<>[\]{}/]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
     (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "-->") return "--#62;";

@@ -205,6 +205,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       store.seed("kernos", "r1", "QUEUED", 0);
       let injectedConflict = false;
 
+      let cancelCalls = 0;
       const runner = createRunner(runMachine, {
         maxAttempts: 3,
         adapter: {
@@ -227,7 +228,9 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         effects: {
           START_PROVIDERS: () => {},
           NOTIFY_OWNER: () => {},
-          CANCEL_PROVIDERS: () => {},
+          CANCEL_PROVIDERS: () => {
+            cancelCalls += 1;
+          },
         },
       });
 
@@ -236,8 +239,11 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         ok: true,
         from: "DISPATCHING",
         to: "STOPPING",
+        effects: ["CANCEL_PROVIDERS"],
+        effectErrors: [],
         attempts: 2,
       });
+      expect(cancelCalls).toBe(1);
       expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("STOPPING");
     });
 
@@ -661,6 +667,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }),
       ).rejects.toThrowError(OwnershipLostError);
       expect(casCalls).toBe(2);
+      expect(logger.warns).toHaveLength(2);
+      expect(logger.warns[1]?.message).toBe('[planningSession] Ownership lost on "TURN_COMPLETED"');
     });
   });
 
@@ -1576,6 +1584,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       const fired: string[] = [];
       let badAdapterErr: Error | undefined;
       let shouldThrowHostileAdapter = false;
+      let dbCalls = 0;
 
       const runner = createRunner(hostileMachine, {
         logger: {
@@ -1588,6 +1597,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         },
         adapter: {
           async load(key: TenantKey) {
+            dbCalls += 1;
             if (shouldThrowHostileAdapter) {
               badAdapterErr = new Error("orig");
               Object.defineProperty(badAdapterErr, "message", {
@@ -1600,6 +1610,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
             return { state: "A" as const, ctx: { id: key.id }, row: { id: key.id } };
           },
           async compareAndSet() {
+            dbCalls += 1;
             return { applied: true, row: { id: "1" } };
           },
         },
@@ -1625,6 +1636,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         logger,
         fired,
         runner,
+        getDbCalls: () => dbCalls,
         getBadAdapterErr: () => badAdapterErr,
         setThrowHostileAdapter: (v: boolean) => {
           shouldThrowHostileAdapter = v;
@@ -1633,7 +1645,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     }
 
     it("FSM-1 AC8.3: enforces synchronous deferEffects registration and disarms captured thunks on sync throw, async return, or hostile thenable", async () => {
-      const { logger, fired, runner } = createHostileRunnerHarness();
+      const { logger, fired, runner, getDbCalls } = createHostileRunnerHarness();
 
       // 1. deferEffects registration pushes fn then throws -> logs post-CAS warn immediately, and flushing queue afterwards runs 0 effects & 0 commit logs
       const leakedQueue: Array<() => Promise<void>> = [];
@@ -1694,6 +1706,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(fired).toEqual([]);
 
       // 4. Async deferEffects that invokes fn() synchronously before returning a Promise is rejected BEFORE CAS (0 DB calls, 0 effects)
+      const dbCallsBeforeAsyncPrecheck = getDbCalls();
       await expect(
         runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
           deferEffects: (async (fn: () => Promise<void>) => {
@@ -1704,6 +1717,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }),
       ).rejects.toThrow(/deferEffects must register synchronously/);
       await new Promise((resolve) => setImmediate(resolve));
+      expect(getDbCalls() - dbCallsBeforeAsyncPrecheck).toBe(0);
       expect(fired).toEqual([]);
 
       // 5. Synchronous fn()-then-throw deferEffects logs warn delta === 1 and fires 0 effects and 0 commit logs
@@ -1740,7 +1754,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     });
 
     it("FSM-1 AC13.2: isolates hostile Error.message getters in effects and adapters, fails closed on async isOwned, and preserves GuardBlockedError.cause", async () => {
-      const { guardRootErr, fired, runner, getBadAdapterErr, setThrowHostileAdapter } =
+      const { guardRootErr, logger, fired, runner, getBadAdapterErr, setThrowHostileAdapter } =
         createHostileRunnerHarness();
 
       // 1. Hostile Error.message getter in E1 does not abort E2 and resolves cleanly with effectErrors
@@ -1751,7 +1765,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       }
       expect(fired).toEqual(["E1", "E2"]);
 
-      // 2. Hostile Error.message getter on adapter error rethrows the exact original adapter error instance
+      // 2. Hostile Error.message getter on adapter error logs Adapter failed and rethrows the exact original adapter error instance
+      const errCountBeforeHostileAdapter = logger.errors.length;
       setThrowHostileAdapter(true);
       let rethrownAdapterErr: unknown;
       try {
@@ -1760,6 +1775,11 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         rethrownAdapterErr = err;
       }
       expect(rethrownAdapterErr).toBe(getBadAdapterErr());
+      expect(
+        logger.errors
+          .slice(errCountBeforeHostileAdapter)
+          .some((entry) => entry.message.includes("Adapter failed")),
+      ).toBe(true);
       setThrowHostileAdapter(false);
 
       // 3. Async/Promise-returning isOwned and non-Promise lazy thenables fail closed as OWNERSHIP_LOST without touching .then getters
@@ -2605,6 +2625,46 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         event: "GO",
         attempts: 1,
       });
+
+      // Retry reload failure on attempt 2 preserves prior snapshot correlation, and createRunner rejects misplaced isOwned/deferEffects
+      const retryReloadErrLogs: Array<Record<string, unknown>> = [];
+      let loadCalls = 0;
+      const retryReloadRunner = createRunner(corrCasMachine, {
+        maxAttempts: 2,
+        adapter: {
+          load: async () => {
+            loadCalls += 1;
+            if (loadCalls === 2) throw new Error("db-reload-down");
+            return { state: "A" as const, ctx: { id: "run-100" }, row: {} };
+          },
+          compareAndSet: async () => ({ applied: false }),
+        },
+        logger: {
+          info: () => {},
+          warn: () => {},
+          error: (_m, meta) => {
+            if (meta) retryReloadErrLogs.push(meta);
+          },
+        },
+      });
+      await expect(retryReloadRunner.dispatch("k100", "GO")).rejects.toThrow("db-reload-down");
+      expect(retryReloadErrLogs[0]).toMatchObject({
+        machineName: "corrCasErr",
+        runId: "run-100",
+        from: "A",
+        event: "GO",
+        attempts: 2,
+      });
+
+      expect(() =>
+        (createRunner as (m: unknown, c: unknown) => unknown)(corrCasMachine, {
+          adapter: {
+            load: async () => null,
+            compareAndSet: async () => ({ applied: false }),
+          },
+          isOwned: () => true,
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
     });
   });
 });

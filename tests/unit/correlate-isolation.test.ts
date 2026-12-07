@@ -265,5 +265,13 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     expect(loggedMeta[0]?.error).toBeUndefined();
     expect(loggedMeta[0]?.effect).toBeUndefined();
     expect(loggedMeta[0]?.organizationId).toBeUndefined();
+
+    // Prototype-mutated Array and Proxy-wrapped Array returned from correlate() are rejected as non-record returns
+    const protoArray = Object.setPrototypeOf(["r-1", "tok"], Object.prototype);
+    expect(safeCorrelate(() => protoArray as unknown as Record<string, string>, {})).toEqual({});
+    const proxyArray = new Proxy(["r-1", "tok"], {
+      getPrototypeOf: () => Object.prototype,
+    });
+    expect(safeCorrelate(() => proxyArray as unknown as Record<string, string>, {})).toEqual({});
   });
 });

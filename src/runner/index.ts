@@ -426,6 +426,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   if (!config || typeof config !== "object") {
     throw new InvalidRunnerConfigError("adapter must provide load and compareAndSet functions");
   }
+  if (Object.hasOwn(config, "isOwned") || Object.hasOwn(config, "deferEffects")) {
+    throw new InvalidRunnerConfigError(
+      "isOwned and deferEffects are per-dispatch options; pass them to runner.dispatch(key, event, options)",
+    );
+  }
   const adapter = config.adapter;
   const adapterLoad = adapter?.load;
   const adapterCas = adapter?.compareAndSet;
@@ -608,6 +613,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     key: Key,
     event: Ev,
     attempt: number,
+    priorSnap?: LoadedSnapshot<State, Ctx, Token, Row>,
   ): Promise<LoadedSnapshot<State, Ctx, Token, Row> | null> => {
     try {
       const loaded = await adapterLoad.call(adapter, key);
@@ -622,12 +628,21 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       return normalized;
     } catch (err) {
-      safeLog("error", `[${machineName}] Adapter failed`, {
-        machineName,
-        event,
-        attempts: attempt,
-        error: formatErr(err),
-      });
+      if (priorSnap !== undefined) {
+        logCorrelated("error", `[${machineName}] Adapter failed`, priorSnap.ctx, {
+          from: priorSnap.state,
+          event,
+          attempts: attempt,
+          error: formatErr(err),
+        });
+      } else {
+        safeLog("error", `[${machineName}] Adapter failed`, {
+          machineName,
+          event,
+          attempts: attempt,
+          error: formatErr(err),
+        });
+      }
       throw err;
     }
   };
@@ -1082,7 +1097,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           { from: snapshot.state, event, attempts: attempt },
         );
         attempt += 1;
-        const reloaded = await loadSafe(key, event, attempt);
+        const reloaded = await loadSafe(key, event, attempt, snapshot);
         if (reloaded === null) {
           return {
             outcome: failSimple("NOT_FOUND", event, attempt),
@@ -1093,7 +1108,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         continue;
       }
 
-      const terminalSnap = isOwned ? await loadSafe(key, event, attempt) : snapshot;
+      const terminalSnap = isOwned ? await loadSafe(key, event, attempt, snapshot) : snapshot;
       if (terminalSnap === null) {
         return {
           outcome: failSimple("NOT_FOUND", event, attempt),

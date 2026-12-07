@@ -1,6 +1,6 @@
 # In-Depth Ecosystem Comparison
 
-This document implements the same `8`-state `researchRun` lifecycle and concurrent webhook persistence flow across `brainfsm` and seven TypeScript state-management and workflow families.
+This document compares the same `8`-state `researchRun` lifecycle and concurrent webhook persistence flow across `brainfsm` and seven TypeScript state-management and workflow families.
 
 See [README.md](../README.md) for the quickstart and [docs/adapters.md](./adapters.md) for database adapter contracts.
 

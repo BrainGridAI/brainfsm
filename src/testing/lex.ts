@@ -288,7 +288,24 @@ function decodeStringEscape(
     case "v":
       return { text: "\v", nextIdx: backslashIdx + 2 };
     case "0":
-      return { text: "\0", nextIdx: backslashIdx + 2 };
+    case "1":
+    case "2":
+    case "3":
+    case "4":
+    case "5":
+    case "6":
+    case "7": {
+      const maxOctLen = esc <= "3" ? 3 : 2;
+      let oct = esc;
+      let nextPos = backslashIdx + 2;
+      while (oct.length < maxOctLen && nextPos < source.length) {
+        const d = source[nextPos] ?? "";
+        if (d < "0" || d > "7") break;
+        oct += d;
+        nextPos++;
+      }
+      return { text: String.fromCharCode(Number.parseInt(oct, 8)), nextIdx: nextPos };
+    }
     case "x": {
       const hex = source.slice(backslashIdx + 2, backslashIdx + 4);
       if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
@@ -445,7 +462,7 @@ function skipBalancedJsBracesInScan(
           i += 2;
           continue;
         }
-        if (sc === "\n" || sc === "\r") return -1;
+        if (isEcmaLineTerminator(sc)) return -1;
         if (sc === q) {
           closed = true;
           i++;

@@ -47,7 +47,7 @@ export const safeCorrelate = <Ctx>(
 
   try {
     const c = correlate(ctx);
-    if (!c || typeof c !== "object") return {};
+    if (!c || typeof c !== "object" || Array.isArray(c)) return {};
     const p = getProto(c);
     if (p !== Object.prototype && p !== null) {
       try {

@@ -590,14 +590,41 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text;
-    // Refuse trusting `exports.<id>` if dynamic bracket writes (`exports[k] = ...` / `module.exports[k] = ...`) exist
+    // Refuse trusting `exports.<id>` if `this.<id> = ...` or `this[...] = ...` mutates the CJS top-level `this` (`module.exports`)
+    if (t === "this") {
+      if (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id") {
+        if (isDirectAssignmentOrUpdateAt(tokens, i + 3)) {
+          hasDynamicExportsWrite = true;
+        }
+      } else if (tokens[i + 1]?.text === "[") {
+        const closeThisB = findMatchingIndex(tokens, i + 1, "[", "]");
+        if (closeThisB !== -1 && isDirectAssignmentOrUpdateAt(tokens, closeThisB + 1)) {
+          hasDynamicExportsWrite = true;
+        }
+      } else if (
+        tokens[i - 1]?.text === "(" &&
+        (tokens[i - 2]?.text === "assign" ||
+          tokens[i - 2]?.text === "defineProperty" ||
+          tokens[i - 2]?.text === "defineProperties" ||
+          tokens[i - 2]?.text === "set")
+      ) {
+        hasDynamicExportsWrite = true;
+      }
+    }
+    // Inspect every occurrence of `exports` (not preceded by non-`module` `.`) so aliasing (`const ex = module.exports`)
+    // or bulk mutation (`Object.assign(exports, ...)`) invalidates `exports.<id>` single-assignment trust
     if (
       t === "exports" &&
-      tokens[i + 1]?.text === "[" &&
+      tokens[i - 1]?.text !== "?." &&
       (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module")
     ) {
-      const closeB = findMatchingIndex(tokens, i + 1, "[", "]");
-      if (closeB !== -1 && isDirectAssignmentOrUpdateAt(tokens, closeB + 1)) {
+      const isDotIdAccess = tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id";
+      const isEsModuleDefineProp =
+        tokens[i - 1]?.text === "(" &&
+        tokens[i - 2]?.text === "defineProperty" &&
+        tokens[i + 1]?.text === "," &&
+        tokens[i + 2]?.kind === "str";
+      if (!isDotIdAccess && !isEsModuleDefineProp) {
         hasDynamicExportsWrite = true;
       }
     }

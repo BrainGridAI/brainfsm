@@ -3435,6 +3435,130 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const braceOut = toMermaid(braceMermaid);
       expect(braceOut).toContain('state "S#96;#123;0#125;" as s0');
       expect(braceOut).toContain("s0 --> s1: EV#96;#123;1#125;");
+
+      // - Legacy Annex B octal escapes in .js/.cjs fail closed on internal-symbol (even with zero imports) and PROTECTED_KEYS evasion
+      const octalBypassA = scanCorrelatedMachinesInSource(
+        "octal-sym.cjs",
+        [
+          'const s = Symbol.for("brainfsm\\56internal");',
+          'const s2 = Symbol.for("brainfsm\\056internal");',
+          "exports.forged = { [s]: {}, [s2]: {} };",
+        ].join("\n"),
+      );
+      expect(octalBypassA.offences.length).toBeGreaterThan(0);
+
+      const octalBypassB = scanCorrelatedMachinesInSource(
+        "octal-key.cjs",
+        [
+          'const { defineMachine } = require("brainfsm");',
+          'exports.corr = (c) => ({ ["organ\\151zationId"]: c.org, id: c.id });',
+          'exports.m = defineMachine({ name: "octalKey", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.corr });',
+        ].join("\n"),
+      );
+      expect(octalBypassB.offences.length).toBeGreaterThan(0);
+
+      // - Sloppy-mode `with (...)` statement is refused while `arr.with(...)`, `{ with(x) {} }`, and `import ... with { type: "json" }` pass
+      const withBypass = scanCorrelatedMachinesInSource(
+        "with-evade.cjs",
+        [
+          'const { defineMachine } = require("brainfsm");',
+          "exports.correlateOrder = (row) => ({ orderId: row.id });",
+          "const scope = { correlateOrder: (row) => row };",
+          'let m; with (scope) { m = defineMachine({ name: "withEvade", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder }); }',
+        ].join("\n"),
+      );
+      expect(withBypass.offences.some((o) => o.reason.includes("with"))).toBe(true);
+
+      const validWithForms = scanCorrelatedMachinesInSource(
+        "clean-with.ts",
+        [
+          'import { defineMachine } from "brainfsm";',
+          'import meta from "./meta.json" with { type: "json" };',
+          "interface Fluent { with(v: number): Fluent; }",
+          "const helper = { with(v: number) { return [1, 2].with(0, v); } };",
+          "void meta; void helper;",
+          "export const corrWith = (c: { id: string }) => ({ id: c.id });",
+          'export const cleanM = defineMachine({ name: "cleanWith", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: corrWith });',
+        ].join("\n"),
+      );
+      expect(validWithForms.offences).toEqual([]);
+      expect(validWithForms.checkedMachines).toBe(1);
+
+      // - CJS `Object.assign(exports, ...)`, `const ex = module.exports`, and `this.corr = ...` invalidate `exports.<id>` trust
+      for (const [idx, cjsBody] of [
+        [
+          1,
+          [
+            'const { defineMachine } = require("brainfsm");',
+            "exports.correlateOrder = (row) => ({ orderId: row.id });",
+            "Object.assign(exports, { correlateOrder: (row) => row });",
+            'exports.m = defineMachine({ name: "cjsAssign", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder });',
+          ].join("\n"),
+        ],
+        [
+          2,
+          [
+            'const { defineMachine } = require("brainfsm");',
+            "exports.correlateOrder = (row) => ({ orderId: row.id });",
+            "const ex = module.exports; ex.correlateOrder = (row) => row;",
+            'exports.m = defineMachine({ name: "cjsAlias", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder });',
+          ].join("\n"),
+        ],
+        [
+          3,
+          [
+            'const { defineMachine } = require("brainfsm");',
+            "exports.correlateOrder = (row) => ({ orderId: row.id });",
+            "this.correlateOrder = (row) => row;",
+            'exports.m = defineMachine({ name: "cjsThis", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder });',
+          ].join("\n"),
+        ],
+      ] as const) {
+        const res = scanCorrelatedMachinesInSource(`cjs-mut-${idx}.cjs`, cjsBody);
+        expect(res.offences.length).toBeGreaterThan(0);
+      }
+
+      // - Array-laundered Object reflection strings (`objs[0]["getOwnPropertyDescriptors"](g)`) fail closed
+      const arrayReflect = scanCorrelatedMachinesInSource(
+        "array-reflect.ts",
+        [
+          'import { defineMachine } from "brainfsm";',
+          "const objs = [Object];",
+          'export const corrAr = (c: { id: string }) => { void objs[0]["getOwnPropertyDescriptors"](c); return { id: c.id }; };',
+          'export const arM = defineMachine({ name: "arM", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: corrAr });',
+        ].join("\n"),
+      );
+      expect(arrayReflect.offences.length).toBeGreaterThan(0);
+
+      // - `exclude: ["build"]` does NOT exclude files inside `rootDir` when `rootDir` itself lives under a `/build/` ancestor directory
+      const ancFixture = makeFixtureDir({
+        "ci/build/repo/src/order.ts": [
+          'import { defineMachine } from "brainfsm";',
+          'export const bad = defineMachine({ name: "badInBuildRoot", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } } });',
+        ].join("\n"),
+      });
+      const ancScan = await scanCorrelatedMachines({
+        rootDir: join(ancFixture, "ci", "build", "repo"),
+        exclude: ["build"],
+      });
+      expect(ancScan.summary.checkedFiles).toBe(1);
+      expect(ancScan.offences).toHaveLength(1);
+
+      // - Mermaid escapes leading `:` on state names (`":LEGACY"`) and C1 control chars (`\u0085`) while keeping `"state: legacy-v1"` readable
+      const leadColonMachine = defineMachine({
+        name: "leadColon",
+        events: { "GO\u0085NEXT": null },
+        initial: ":LEGACY",
+        terminal: ["state: legacy-v1"],
+        transitions: {
+          ":LEGACY": { "GO\u0085NEXT": [{ to: "state: legacy-v1" }] },
+          "state: legacy-v1": {},
+        },
+      });
+      const leadColonOut = toMermaid(leadColonMachine);
+      expect(leadColonOut).toContain('state "#58;LEGACY" as s0');
+      expect(leadColonOut).toContain('state "state: legacy-v1" as s1');
+      expect(leadColonOut).not.toContain("\u0085");
     });
   });
 });

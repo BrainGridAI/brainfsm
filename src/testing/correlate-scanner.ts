@@ -535,6 +535,13 @@ function scanCorrelatedMachinesInSourceInternal(
         ...(resWithJsx.bareModuleSpecifiers ?? []),
       ]),
     );
+    if (resNoJsx.checkedMachines !== resWithJsx.checkedMachines && mergedOffences.length === 0) {
+      mergedOffences.push({
+        file,
+        machineName: "<lexer-parity>",
+        reason: "ambiguous JS/JSX syntax produced divergent machine counts across parse modes",
+      });
+    }
     return {
       checkedMachines: Math.max(resNoJsx.checkedMachines, resWithJsx.checkedMachines),
       offences: mergedOffences,
@@ -673,7 +680,19 @@ function scanLexedCorrelatedMachines(
   } = getCompiledParityPatterns(directAlt, nsAlt);
 
   for (const span of lexed.spans) {
-    if (!hasMachineImport) break;
+    if (span.kind === "string" || span.kind === "template") {
+      const rawSlice = source.slice(span.start, span.end);
+      const decodedSlice = decodeCodePointEscapes(rawSlice);
+      if (rawSlice.includes("brainfsm.internal") || decodedSlice.includes("brainfsm.internal")) {
+        offences.push({
+          file,
+          machineName: "<symbol-forgery>",
+          reason: 'forging internal machine symbol "brainfsm.internal" is refused',
+        });
+        break;
+      }
+    }
+    if (!hasMachineImport) continue;
     if (span.kind === "regex") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
@@ -842,6 +861,23 @@ function scanLexedCorrelatedMachines(
     if (!tok) continue;
 
     if (tok.kind === "id") {
+      const prevForWith = tokens[i - 1]?.text;
+      if (
+        tok.text === "with" &&
+        !typeIndices.has(i) &&
+        prevForWith !== "." &&
+        prevForWith !== "?." &&
+        tokens[i + 1]?.text === "(" &&
+        !paramSpans.some(([openP]) => openP === i + 1)
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason:
+            'sloppy-mode "with (...)" dynamic scope statement refused in correlation-audited source',
+        });
+        continue;
+      }
       const afterExecAngle = skipBalancedAngleBrackets(
         tokens,
         tokens[i + 1]?.text === "?." ? i + 2 : i + 1,
@@ -2093,25 +2129,41 @@ export async function scanCorrelatedMachines(
   const isInsideRootReal = (candidateReal: string): boolean =>
     candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
 
+  const rootBase = rootReal.split(sep).filter(Boolean).pop() ?? "";
+
   const isPathExcluded = (relNormalized: string, absPath?: string): boolean => {
+    const cleanRel = relNormalized.replace(/^(?:\.\.\/)+/, "");
     const absNormalized = absPath ? absPath.split(sep).join("/") : "";
     for (const ex of extraExclude) {
       if (ex.length === 0) continue;
+      const isExplicitAbs = ex.startsWith("/") || /^[A-Za-z]:[\\/]/.test(ex);
       if (ex.includes("*") || ex.includes("?")) {
         if (
-          matchPathGlob(relNormalized, ex) ||
-          (absNormalized.length > 0 && matchPathGlob(absNormalized, ex))
+          (cleanRel.length > 0 && matchPathGlob(cleanRel, ex)) ||
+          (isExplicitAbs && absNormalized.length > 0 && matchPathGlob(absNormalized, ex))
         ) {
           return true;
         }
         continue;
       }
+      if (isExplicitAbs) {
+        const normAbs = ex.split(sep).join("/").replace(/\/+$/, "");
+        if (
+          normAbs.length > 0 &&
+          absNormalized.length > 0 &&
+          (absNormalized === normAbs || absNormalized.startsWith(`${normAbs}/`))
+        ) {
+          return true;
+        }
+        continue;
+      }
+      if (cleanRel.length === 0) continue;
       if (ex.startsWith(".")) {
         if (
-          relNormalized === ex ||
-          relNormalized.startsWith(`${ex}/`) ||
-          relNormalized.includes(`/${ex}/`) ||
-          relNormalized.endsWith(ex)
+          cleanRel === ex ||
+          cleanRel.startsWith(`${ex}/`) ||
+          cleanRel.includes(`/${ex}/`) ||
+          cleanRel.endsWith(ex)
         ) {
           return true;
         }
@@ -2119,13 +2171,16 @@ export async function scanCorrelatedMachines(
       }
       const norm = ex.replace(/^\/+|\/+$/g, "");
       if (norm.length === 0) continue;
+      const withRootBase =
+        norm.includes("/") && rootBase.length > 0 && !relNormalized.startsWith("../")
+          ? `${rootBase}/${cleanRel}`
+          : "";
       if (
-        relNormalized === norm ||
-        relNormalized.startsWith(`${norm}/`) ||
-        relNormalized.endsWith(`/${norm}`) ||
-        relNormalized.includes(`/${norm}/`) ||
-        (absNormalized.length > 0 &&
-          (absNormalized.endsWith(`/${norm}`) || absNormalized.includes(`/${norm}/`)))
+        cleanRel === norm ||
+        cleanRel.startsWith(`${norm}/`) ||
+        cleanRel.endsWith(`/${norm}`) ||
+        cleanRel.includes(`/${norm}/`) ||
+        (withRootBase.length > 0 && (withRootBase === norm || withRootBase.startsWith(`${norm}/`)))
       ) {
         return true;
       }

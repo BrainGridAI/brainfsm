@@ -26,6 +26,9 @@ export function decodeCodePointEscapes(raw: string): string {
     )
     .replace(/\\x([0-9A-Fa-f]{2})/g, (_full, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+    .replace(/\\([0-3][0-7]{0,2}|[4-7][0-7]?)/g, (_full, oct: string) =>
+      String.fromCharCode(Number.parseInt(oct, 8)),
     );
 }
 
@@ -133,6 +136,13 @@ export const FORBIDDEN_REFLECTION_STRINGS: ReadonlySet<string> = new Set([
   "constructor",
   "__proto__",
   "require",
+  "ownKeys",
+  "getOwnPropertyDescriptors",
+  "getOwnPropertyDescriptor",
+  "getPrototypeOf",
+  "setPrototypeOf",
+  "defineProperty",
+  "defineProperties",
 ]);
 
 export const FORBIDDEN_PROCESS_PROPS: ReadonlySet<string> = new Set([
