@@ -187,8 +187,8 @@ const diagram = toMermaid(researchRunMachine);
 ```
 
 - **Mermaid guard labels**: named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
-- **Machine module root**: point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default) so static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components.
-- **Projection exports**: author projections as top-level exports (`export const correlateX = ...` in ESM/TypeScript or `const correlateX = ...; export = { correlateX, ... }` in `.cts` under `verbatimModuleSyntax`).
+- **Machine module root**: point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default; non-glob file paths in `exclude` include the file extension, such as `"lib/i18n.ts"` or `"**/i18n.ts"`) so static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components.
+- **Projection exports**: author projections as top-level exports (`export const correlateX = (ctx: Ctx) => ({ ... })`, `export function correlateX(ctx: Ctx) { return { ... }; }`, or `export const correlateX = function (ctx: Ctx) { return { ... }; }` in ESM/TypeScript, and `const correlateX = ...; export = { correlateX, ... }` in `.cts` under `verbatimModuleSyntax`).
 
 ## Architecture and Measured Benchmarks
 
@@ -207,7 +207,7 @@ State index s in [0..S-1]      Event index e in [0..E-1]
           [1] { guard?: undefined, result: Frozen<{ ok: true, ... }> }
 ```
 
-Unguarded `machine.transition(state, event, ctx)` executes two frozen `Object.create(null)` index reads, one `unconditionalCells[s * E + e]` array read, and returns the pre-frozen singleton with zero per-call object allocations. See [docs/architecture.md](./docs/architecture.md) for full details.
+Unguarded `machine.transition(state, event, ctx)` executes two private `Object.create(null)` index reads, one `unconditionalCells[s * E + e]` array read, and returns the pre-frozen singleton with zero per-call object allocations. See [docs/architecture.md](./docs/architecture.md) for full details.
 
 ### Head-to-Head Benchmark (`8`-State `researchRun` Lifecycle)
 

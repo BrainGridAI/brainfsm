@@ -3998,6 +3998,185 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       );
       expect(validCastProj.checkedMachines).toBe(1);
       expect(validCastProj.offences).toEqual([]);
+
+      // - Script-goal `.ts`/`.tsx`/`.js`/`.jsx` files where `await` is an identifier before `/` division fail closed
+      const scriptAwaitDivLeak =
+        'let x = +typeof await / 2; module.exports.leaked = require("brainfsm").defineMachine({ name: "leaky", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); x = 1 / 2;';
+      for (const ext of ["ts", "tsx", "js", "jsx", "cts"]) {
+        const res = scanCorrelatedMachinesInSource(`src/machines/leak.${ext}`, scriptAwaitDivLeak);
+        expect(res.offences.length).toBeGreaterThan(0);
+      }
+      const scriptAwaitDir = makeFixtureDir({
+        "src/machines/script-leak.ts": scriptAwaitDivLeak,
+      });
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(scriptAwaitDir, "src", "machines") }),
+      ).rejects.toThrow();
+
+      // - `as const`, `export const fn = function (...)`, function-type `satisfies`, and `defineMachine({ ... } as const)` pass cleanly
+      for (const projDecl of [
+        "export const correlateRun = (ctx: Ctx) => ({ runId: ctx.id }) as const;",
+        "export const correlateRun = (ctx: Ctx) => ({ runId: ctx.id }) as const",
+        "export const correlateRun = (ctx: Ctx) => ({ runId: ctx.id }) as const satisfies Record<string, string>;",
+        "export const correlateRun = function (ctx: Ctx) { return { runId: ctx.id }; };",
+        "export const correlateRun = function correlate(ctx: Ctx) { return { runId: ctx.id }; } satisfies (ctx: Ctx) => { runId: string };",
+      ]) {
+        const res = scanCorrelatedMachinesInSource(
+          "src/machines/proj-forms.ts",
+          [
+            'import { context, defineMachine } from "brainfsm";',
+            "type Ctx = { id: string };",
+            projDecl,
+            'export const m = defineMachine({ name: "r", context: context<Ctx>(), correlate: correlateRun, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } } as const);',
+          ].join("\n"),
+        );
+        expect(res.checkedMachines).toBe(1);
+        expect(res.offences).toEqual([]);
+      }
+
+      // - Third-party npm packages (`lodash`, `zod/v4`, `ajv`, `pino`, `chalk` runtime idioms) pass cleanly alongside `node_modules/brainfsm`, while genuine dynamic loaders fail closed unless excluded
+      const npmIdiomsDir = makeFixtureDir({
+        "node_modules/brainfsm/package.json": JSON.stringify({
+          name: "brainfsm",
+          version: "0.1.0",
+        }),
+        "node_modules/lodash/package.json": JSON.stringify({
+          name: "lodash",
+          version: "4.17.21",
+          main: "lodash.js",
+        }),
+        "node_modules/lodash/lodash.js": [
+          "var root = Function('return this')();",
+          "var nodeUtil = (function() { return freeModule && freeModule.require && freeModule.require('util').types; }());",
+          "var lodash = function runInContext(context) { return context || root || nodeUtil; };",
+          "module.exports = lodash;",
+        ].join("\n"),
+        "node_modules/zod/package.json": JSON.stringify({
+          name: "zod",
+          version: "4.0.0",
+          exports: { "./v4": "./v4/index.cjs" },
+        }),
+        "node_modules/zod/v4/index.cjs": [
+          "const F = Function;",
+          "exports.allowsEval = () => { try { new F(''); return true; } catch (_) { return false; } };",
+        ].join("\n"),
+        "node_modules/pino/package.json": JSON.stringify({
+          name: "pino",
+          version: "9.0.0",
+          main: "transport.js",
+        }),
+        "node_modules/pino/transport.js": [
+          "const { createRequire } = require('node:module');",
+          "module.exports = (ctx, target) => createRequire(ctx).resolve(target);",
+        ].join("\n"),
+        "node_modules/chalk/package.json": JSON.stringify({
+          name: "chalk",
+          version: "5.0.0",
+          type: "module",
+          main: "index.mjs",
+        }),
+        "node_modules/chalk/index.mjs": [
+          "const proto = Object.create(Function.prototype);",
+          "export default proto;",
+        ].join("\n"),
+        "src/machines/with-deps.ts": [
+          'import { context, defineMachine } from "brainfsm";',
+          'import _ from "lodash";',
+          'import * as z from "zod/v4";',
+          'import transport from "pino";',
+          'import chalk from "chalk";',
+          "void _; void z; void transport; void chalk;",
+          "export const correlateOrder = (ctx: { id: string }) => ({ id: ctx.id });",
+          'export const orderMachine = defineMachine({ name: "order", context: context<{ id: string }>(), correlate: correlateOrder, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      });
+      const npmIdiomsRes = await scanCorrelatedMachines({
+        rootDir: join(npmIdiomsDir, "src", "machines"),
+      });
+      expect(npmIdiomsRes.summary.checkedMachines).toBe(1);
+      expect(npmIdiomsRes.offences).toEqual([]);
+
+      const dynPluginDir = makeFixtureDir({
+        "node_modules/brainfsm/package.json": JSON.stringify({
+          name: "brainfsm",
+          version: "0.1.0",
+        }),
+        "node_modules/dyn-plugin/package.json": JSON.stringify({
+          name: "dyn-plugin",
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "node_modules/dyn-plugin/index.js": "module.exports = (id) => require(id);\n",
+        "src/machines/m.ts": [
+          'import { context, defineMachine } from "brainfsm";',
+          'import dyn from "dyn-plugin";',
+          "void dyn;",
+          "export const corr = (ctx: { id: string }) => ({ id: ctx.id });",
+          'export const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      });
+      expect(
+        (await scanCorrelatedMachines({ rootDir: join(dynPluginDir, "src", "machines") })).offences
+          .length,
+      ).toBeGreaterThan(0);
+      for (const excludePattern of [
+        ["node_modules"],
+        ["node_modules/dyn-plugin"],
+        ["**/node_modules/**"],
+        ["dyn-plugin"],
+        [join(dynPluginDir, "node_modules", "dyn-plugin")],
+      ]) {
+        const exclRes = await scanCorrelatedMachines({
+          rootDir: join(dynPluginDir, "src", "machines"),
+          exclude: excludePattern,
+        });
+        expect(exclRes.summary.checkedMachines).toBe(1);
+        expect(exclRes.offences).toEqual([]);
+      }
+
+      // - Excessively deep JSX nesting (> 96 levels) and ZWNJ/ZWJ identifier characters fail closed
+      const deepJsxSrc = [
+        'import { defineMachine } from "brainfsm";',
+        `export const view = () => (${"<div>".repeat(100)}don't${"</div>".repeat(100)});`,
+        'export const m = defineMachine({ name: "uncorr", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        'const tail = "\'";',
+      ].join("\n");
+      expect(
+        scanCorrelatedMachinesInSource("src/view.tsx", deepJsxSrc).offences.length,
+      ).toBeGreaterThan(0);
+
+      const zwnjAliasSrc = [
+        'import { defineMachine as dm\u200c\u200dAlias } from "brainfsm";',
+        'export const m = dm\u200c\u200dAlias({ name: "zwj", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+      ].join("\n");
+      const zwnjRes = scanCorrelatedMachinesInSource("src/zwj.ts", zwnjAliasSrc);
+      expect(zwnjRes.checkedMachines).toBe(1);
+      expect(zwnjRes.offences.length).toBeGreaterThan(0);
+
+      // - Forged `Symbol.for("brainfsm.internal")` WeakSet objects violating `defineMachine` invariants are rejected
+      const brandSet = (globalThis as Record<symbol, unknown>)[
+        Symbol.for("brainfsm.internal")
+      ] as WeakSet<object>;
+      const forgedTerminalWithExit = Object.freeze({
+        name: "forged",
+        initial: "A",
+        states: Object.freeze(["A", "B"]),
+        events: Object.freeze(["GO"]),
+        terminal: Object.freeze(["A"]),
+        transitions: Object.freeze([
+          Object.freeze({ from: "A", event: "GO", to: "B", branchIndex: 0 }),
+        ]),
+        correlate: undefined,
+        can: () => false,
+        transition: () => ({ ok: false, reason: "NO_TRANSITION", from: "A", event: "GO" }),
+        assert: () => {
+          throw new Error("no");
+        },
+        validEvents: () => [],
+        isTerminal: () => false,
+      });
+      brandSet.add(forgedTerminalWithExit);
+      expect(() => analyzeMachine(forgedTerminalWithExit as never)).toThrow(/defineMachine/);
     });
   });
 });

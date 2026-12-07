@@ -340,6 +340,55 @@ function validateObjectTypeLiteralMembers(
   return true;
 }
 
+function validateFunctionTypeParams(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+  endIdxInclusive: number,
+  depth: number,
+): boolean {
+  if (startIdx > endIdxInclusive) return true;
+  let i = startIdx;
+  while (i <= endIdxInclusive) {
+    if (tokens[i]?.text === "." && tokens[i + 1]?.text === "." && tokens[i + 2]?.text === ".") {
+      i += 3;
+    }
+    const paramTok = tokens[i];
+    if (paramTok?.kind !== "id" || FORBIDDEN_TYPE_EXPR_KEYWORDS.has(paramTok.text)) {
+      return false;
+    }
+    i++;
+    if (tokens[i]?.text === "?") i++;
+    if (tokens[i]?.text !== ":") return false;
+    i++;
+    const typeStart = i;
+    let angleDepth = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    while (i <= endIdxInclusive) {
+      const t = tokens[i]?.text;
+      if (t === "(") parenDepth++;
+      else if (t === ")") parenDepth--;
+      else if (t === "[") bracketDepth++;
+      else if (t === "]") bracketDepth--;
+      else if (t === "{") braceDepth++;
+      else if (t === "}") braceDepth--;
+      else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
+        if (t === "<") angleDepth++;
+        else if (t === ">") angleDepth--;
+        else if (t === "," && angleDepth === 0) break;
+      }
+      i++;
+    }
+    if (i === typeStart) return false;
+    if (!isStrictTypeAnnotationSpan(tokens, typeStart, i - 1, depth + 1)) return false;
+    if (i <= endIdxInclusive && tokens[i]?.text === ",") {
+      i++;
+    }
+  }
+  return true;
+}
+
 function isStrictTypeAnnotationSpan(
   tokens: readonly CodeToken[],
   startIdx: number,
@@ -386,6 +435,15 @@ function isStrictTypeAnnotationSpan(
       if (t === "(") {
         const closeParen = findMatchingIndex(tokens, i, "(", ")");
         if (closeParen === -1 || closeParen > endIdxInclusive) return false;
+        if (closeParen + 1 < endIdxInclusive && tokens[closeParen + 1]?.text === "=>") {
+          if (!validateFunctionTypeParams(tokens, i + 1, closeParen - 1, depth)) {
+            return false;
+          }
+          if (!isStrictTypeAnnotationSpan(tokens, closeParen + 2, endIdxInclusive, depth + 1)) {
+            return false;
+          }
+          return true;
+        }
         if (!isStrictTypeAnnotationSpan(tokens, i + 1, closeParen - 1, depth + 1)) return false;
         expectOperand = false;
         i = closeParen + 1;
@@ -415,6 +473,12 @@ function isStrictTypeAnnotationSpan(
         }
         expectOperand = false;
         i = closeBrace + 1;
+        continue;
+      }
+      if (tok.kind === "id" && t === "const") {
+        if (tokens[i - 1]?.text !== "as") return false;
+        expectOperand = false;
+        i++;
         continue;
       }
       if (tok.kind === "id" && !FORBIDDEN_TYPE_EXPR_KEYWORDS.has(t)) {
@@ -649,7 +713,7 @@ function validateProjectionObjectTokens(
   return null;
 }
 
-function isPureTypeAssertionTail(
+export function isPureTypeAssertionTail(
   tokens: readonly CodeToken[],
   startIdx: number,
   endIdxInclusive: number,
@@ -785,7 +849,11 @@ function extractArrowReturnedObjectRange(
           scan++;
           continue;
         }
-        if (ad === 0 && isArrowStatementEndToken(tokens[scan])) {
+        if (
+          ad === 0 &&
+          !(st === "const" && tokens[scan - 1]?.text === "as") &&
+          isArrowStatementEndToken(tokens[scan])
+        ) {
           break;
         }
         scan++;
@@ -1015,6 +1083,167 @@ function collectShorthandExportObjectNames(
     }
     k++;
   }
+}
+
+function parseFunctionExprProjectionFromRhs(
+  tokens: readonly CodeToken[],
+  varName: string,
+  declIdx: number,
+  rhsStartIdx: number,
+): ExportedProjectionInfo | null {
+  if (tokens[rhsStartIdx]?.text !== "function") return null;
+  if (tokens[rhsStartIdx + 1]?.text === "*") return null;
+
+  let cursor = rhsStartIdx + 1;
+  if (tokens[cursor]?.kind === "id") {
+    cursor++;
+  }
+  cursor = skipBalancedAngleBrackets(tokens, cursor);
+  if (tokens[cursor]?.text !== "(") return null;
+  const closeParen = findMatchingIndex(tokens, cursor, "(", ")");
+  if (closeParen === -1) return null;
+
+  const paramSpec = parseProjectionParams(tokens, cursor, closeParen);
+  if (!paramSpec.ok) {
+    return {
+      declIdx,
+      bodySpan: null,
+      valid: false,
+      reason: paramSpec.reason,
+    };
+  }
+
+  cursor = closeParen + 1;
+  if (tokens[cursor]?.text === ":") {
+    cursor++;
+    let angleDepth = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    while (cursor < tokens.length) {
+      const t = tokens[cursor]?.text ?? "";
+      if (t === "{" && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        const typeBraceClose = findMatchingIndex(tokens, cursor, "{", "}");
+        const prevText = tokens[cursor - 1]?.text ?? "";
+        const afterCloseText =
+          typeBraceClose !== -1 ? (tokens[typeBraceClose + 1]?.text ?? "") : "";
+        const isTypeBrace =
+          prevText === ":" ||
+          prevText === "|" ||
+          prevText === "&" ||
+          prevText === "?" ||
+          afterCloseText === "{" ||
+          afterCloseText === "|" ||
+          afterCloseText === "&" ||
+          afterCloseText === "[" ||
+          afterCloseText === "?" ||
+          afterCloseText === ":";
+        if (isTypeBrace && typeBraceClose !== -1) {
+          cursor = typeBraceClose + 1;
+          continue;
+        }
+        break;
+      }
+      if (t === "<") angleDepth++;
+      else if (t === ">" && angleDepth > 0) angleDepth--;
+      else if (t === "(") parenDepth++;
+      else if (t === ")" && parenDepth > 0) parenDepth--;
+      else if (t === "[") bracketDepth++;
+      else if (t === "]" && bracketDepth > 0) bracketDepth--;
+      cursor++;
+    }
+  }
+
+  if (tokens[cursor]?.text !== "{") {
+    return {
+      declIdx,
+      bodySpan: null,
+      valid: false,
+      reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+    };
+  }
+
+  const blockClose = findMatchingIndex(tokens, cursor, "{", "}");
+  const bodySpan: readonly [number, number] | null =
+    blockClose !== -1 ? [cursor, blockClose] : null;
+  const objRange = extractBlockReturnedObjectRange(tokens, cursor);
+  if (!objRange) {
+    return {
+      declIdx,
+      bodySpan,
+      valid: false,
+      reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+    };
+  }
+
+  let endIdx = objRange.afterBodyIdx;
+  const afterBlock = tokens[endIdx]?.text;
+  if (afterBlock === "as" || afterBlock === "satisfies") {
+    let scan = endIdx + 1;
+    let ad = 0;
+    while (scan < tokens.length) {
+      const st = tokens[scan]?.text ?? "";
+      if (st === "{" || st === "(" || st === "[") {
+        const closer = st === "{" ? "}" : st === "(" ? ")" : "]";
+        const close = findMatchingIndex(tokens, scan, st, closer);
+        if (close === -1) {
+          return {
+            declIdx,
+            bodySpan,
+            valid: false,
+            reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+          };
+        }
+        scan = close + 1;
+        continue;
+      }
+      if (st === "<") {
+        ad++;
+        scan++;
+        continue;
+      }
+      if (st === ">" && ad > 0) {
+        ad--;
+        scan++;
+        continue;
+      }
+      if (
+        ad === 0 &&
+        !(st === "const" && tokens[scan - 1]?.text === "as") &&
+        isArrowStatementEndToken(tokens[scan])
+      ) {
+        break;
+      }
+      scan++;
+    }
+    if (!isPureTypeAssertionTail(tokens, endIdx, scan - 1)) {
+      return {
+        declIdx,
+        bodySpan,
+        valid: false,
+        reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+      };
+    }
+    endIdx = scan;
+  }
+
+  if (!isArrowStatementEndToken(tokens[endIdx])) {
+    return {
+      declIdx,
+      bodySpan,
+      valid: false,
+      reason: `exported projection "${varName}" must return a plain object literal with no trailing expressions`,
+    };
+  }
+
+  const objErr = validateProjectionObjectTokens(
+    tokens,
+    objRange.openBrace,
+    objRange.closeBrace,
+    paramSpec,
+  );
+  return objErr
+    ? { declIdx, bodySpan, valid: false, reason: objErr }
+    : { declIdx, bodySpan: [objRange.openBrace, objRange.closeBrace], valid: true };
 }
 
 function parseArrowProjectionFromRhs(
@@ -1311,7 +1540,9 @@ export function parseExportedProjections(
         !importedBindingNames.has(propName) &&
         !projections.has(propName)
       ) {
-        const parsedInline = parseArrowProjectionFromRhs(tokens, propName, i + 2, i + 4);
+        const parsedInline =
+          parseArrowProjectionFromRhs(tokens, propName, i + 2, i + 4) ??
+          parseFunctionExprProjectionFromRhs(tokens, propName, i + 2, i + 4);
         if (parsedInline !== null) {
           projections.set(propName, parsedInline);
           continue;
@@ -1450,9 +1681,11 @@ export function parseExportedProjections(
         }
       }
       if (eqIdx === -1) continue;
-      const parsedArrow = parseArrowProjectionFromRhs(tokens, varName, declIdx, eqIdx + 1);
-      if (parsedArrow !== null) {
-        projections.set(varName, parsedArrow);
+      const parsedRhs =
+        parseArrowProjectionFromRhs(tokens, varName, declIdx, eqIdx + 1) ??
+        parseFunctionExprProjectionFromRhs(tokens, varName, declIdx, eqIdx + 1);
+      if (parsedRhs !== null) {
+        projections.set(varName, parsedRhs);
       }
     }
   }

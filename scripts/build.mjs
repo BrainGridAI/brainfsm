@@ -357,8 +357,19 @@ function main() {
       renameSync(candidateLockDir, buildLockDir);
       lockAcquired = true;
       break;
-    } catch {
+    } catch (lockErr) {
       rmSync(candidateLockDir, { recursive: true, force: true });
+      const errCode =
+        lockErr && typeof lockErr === "object" && "code" in lockErr ? String(lockErr.code) : "";
+      if (
+        errCode !== "EEXIST" &&
+        errCode !== "ENOTEMPTY" &&
+        errCode !== "EBUSY" &&
+        errCode !== "EPERM" &&
+        errCode !== "ENOENT"
+      ) {
+        throw lockErr;
+      }
       try {
         for (const name of readdirSync(buildLockDir)) {
           const m = /^owner-(\d+)$/.exec(name);

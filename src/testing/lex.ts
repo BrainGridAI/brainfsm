@@ -83,7 +83,7 @@ const RESERVED_NON_LABEL_WORDS = new Set([
 const PAREN_REGEX_KEYWORDS = new Set(["if", "while", "for", "for-await", "with"]);
 
 const UNICODE_ID_START_RE = /^[\p{ID_Start}$_]$/u;
-const UNICODE_ID_PART_RE = /^[\p{ID_Continue}$]$/u;
+const UNICODE_ID_PART_RE = /^[\p{ID_Continue}$\u200c\u200d]$/u;
 const UNICODE_WS_RE = /^\s$/u;
 
 export function readCodePoint(source: string, index: number): string {
@@ -382,14 +382,22 @@ function skipRegexLiteralInScan(source: string, slashIdx: number): number {
   return -1;
 }
 
+interface JsxLookaheadDepthState {
+  exceeded: boolean;
+}
+
 function skipTemplateInScan(
   source: string,
   backtickIdx: number,
   jsxEnabled: boolean,
   jsxCache: Map<number, JsxOpenTagMatch | null>,
   depth: number,
+  depthState?: JsxLookaheadDepthState,
 ): number {
-  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return -1;
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) {
+    if (depthState) depthState.exceeded = true;
+    return -1;
+  }
   const n = source.length;
   let i = backtickIdx + 1;
   while (i < n) {
@@ -400,7 +408,14 @@ function skipTemplateInScan(
     }
     if (c === "`") return i + 1;
     if (c === "$" && source[i + 1] === "{") {
-      const afterExpr = skipBalancedJsBracesInScan(source, i + 2, jsxEnabled, jsxCache, depth + 1);
+      const afterExpr = skipBalancedJsBracesInScan(
+        source,
+        i + 2,
+        jsxEnabled,
+        jsxCache,
+        depth + 1,
+        depthState,
+      );
       if (afterExpr === -1) return -1;
       i = afterExpr;
       continue;
@@ -416,8 +431,12 @@ function skipBalancedJsBracesInScan(
   jsxEnabled: boolean,
   jsxCache: Map<number, JsxOpenTagMatch | null>,
   depth: number,
+  depthState?: JsxLookaheadDepthState,
 ): number {
-  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return -1;
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) {
+    if (depthState) depthState.exceeded = true;
+    return -1;
+  }
   const n = source.length;
   let i = startIdx;
   let bd = 1;
@@ -476,7 +495,7 @@ function skipBalancedJsBracesInScan(
       continue;
     }
     if (tc === "`") {
-      const afterTmpl = skipTemplateInScan(source, i, jsxEnabled, jsxCache, depth + 1);
+      const afterTmpl = skipTemplateInScan(source, i, jsxEnabled, jsxCache, depth + 1, depthState);
       if (afterTmpl === -1) return -1;
       i = afterTmpl;
       prevTok = '""';
@@ -493,13 +512,14 @@ function skipBalancedJsBracesInScan(
       }
     }
     if (jsxEnabled && tc === "<" && canStartRegex(prevTok)) {
-      const nestedJsx = findJsxOpeningTagEnd(source, i, jsxCache, depth + 1);
+      const nestedJsx = findJsxOpeningTagEnd(source, i, jsxCache, depth + 1, depthState);
       if (nestedJsx !== null) {
         i = nestedJsx.elementEnd;
         prevTok = "0";
         sawNl = false;
         continue;
       }
+      if (depthState?.exceeded) return -1;
     }
     if (tc === "(") {
       pForStack.push(prevTok === "for" || prevTok === "for-await");
@@ -654,14 +674,25 @@ function scanJsxChildrenUntilCloseTag(
   tagName: string,
   jsxCache: Map<number, JsxOpenTagMatch | null>,
   depth: number,
+  depthState?: JsxLookaheadDepthState,
 ): number {
-  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return -1;
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) {
+    if (depthState) depthState.exceeded = true;
+    return -1;
+  }
   const n = source.length;
   let i = fromIdx;
   while (i < n) {
     const c = source[i] ?? "";
     if (c === "{") {
-      const afterBrace = skipBalancedJsBracesInScan(source, i + 1, true, jsxCache, depth + 1);
+      const afterBrace = skipBalancedJsBracesInScan(
+        source,
+        i + 1,
+        true,
+        jsxCache,
+        depth + 1,
+        depthState,
+      );
       if (afterBrace === -1) return -1;
       i = afterBrace;
       continue;
@@ -672,7 +703,7 @@ function scanJsxChildrenUntilCloseTag(
         if (!closeTag || closeTag.tagName !== tagName) return -1;
         return closeTag.closeGtIdx + 1;
       }
-      const childJsx = findJsxOpeningTagEnd(source, i, jsxCache, depth + 1);
+      const childJsx = findJsxOpeningTagEnd(source, i, jsxCache, depth + 1, depthState);
       if (!childJsx) return -1;
       i = childJsx.elementEnd;
       continue;
@@ -687,8 +718,12 @@ function findJsxOpeningTagEnd(
   ltIndex: number,
   jsxCache: Map<number, JsxOpenTagMatch | null>,
   depth = 0,
+  depthState?: JsxLookaheadDepthState,
 ): JsxOpenTagMatch | null {
-  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) return null;
+  if (depth > MAX_JSX_LOOKAHEAD_DEPTH) {
+    if (depthState) depthState.exceeded = true;
+    return null;
+  }
   const cached = jsxCache.get(ltIndex);
   if (cached !== undefined) return cached;
 
@@ -698,7 +733,14 @@ function findJsxOpeningTagEnd(
     if (i >= n) return null;
 
     if (source[i] === ">") {
-      const elementEnd = scanJsxChildrenUntilCloseTag(source, i + 1, "", jsxCache, depth + 1);
+      const elementEnd = scanJsxChildrenUntilCloseTag(
+        source,
+        i + 1,
+        "",
+        jsxCache,
+        depth + 1,
+        depthState,
+      );
       if (elementEnd !== -1) {
         return { nameEnd: i, tagName: "", elementEnd };
       }
@@ -776,7 +818,14 @@ function findJsxOpeningTagEnd(
         continue;
       }
       if (ch === "{") {
-        const afterAttrExpr = skipBalancedJsBracesInScan(source, i + 1, true, jsxCache, depth + 1);
+        const afterAttrExpr = skipBalancedJsBracesInScan(
+          source,
+          i + 1,
+          true,
+          jsxCache,
+          depth + 1,
+          depthState,
+        );
         if (afterAttrExpr === -1) return null;
         i = afterAttrExpr;
         continue;
@@ -792,6 +841,7 @@ function findJsxOpeningTagEnd(
           tagName,
           jsxCache,
           depth + 1,
+          depthState,
         );
         if (elementEnd !== -1) {
           return { nameEnd, tagName, elementEnd };
@@ -808,7 +858,9 @@ function findJsxOpeningTagEnd(
   };
 
   const result = compute();
-  jsxCache.set(ltIndex, result);
+  if (!depthState?.exceeded) {
+    jsxCache.set(ltIndex, result);
+  }
   return result;
 }
 
@@ -1410,7 +1462,8 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         i = closeEnd + 1;
         continue;
       }
-      const nestedJsx = findJsxOpeningTagEnd(source, i, jsxTagCache);
+      const childDepthState: JsxLookaheadDepthState = { exceeded: false };
+      const nestedJsx = findJsxOpeningTagEnd(source, i, jsxTagCache, 0, childDepthState);
       if (nestedJsx) {
         spans.push({ kind: "jsx-text", start: i, end: nestedJsx.nameEnd });
         blankRange(i, nestedJsx.nameEnd);
@@ -1430,7 +1483,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         code: out.join(""),
         spans,
         stringLiterals,
-        error: "malformed JSX child tag",
+        error: childDepthState.exceeded
+          ? "JSX or template nesting exceeded maximum lookahead depth"
+          : "malformed JSX child tag",
       };
     }
 
@@ -2219,7 +2274,17 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // JSX opening tag <p ...>...</p> or <p ... /> in expression context (.tsx/.jsx only)
     if (jsxEnabled && ch === "<" && canStartRegex(prevSigToken)) {
-      const jsxOpen = findJsxOpeningTagEnd(source, i, jsxTagCache);
+      const rootDepthState: JsxLookaheadDepthState = { exceeded: false };
+      const jsxOpen = findJsxOpeningTagEnd(source, i, jsxTagCache, 0, rootDepthState);
+      if (rootDepthState.exceeded) {
+        return {
+          ok: false,
+          code: out.join(""),
+          spans,
+          stringLiterals,
+          error: "JSX or template nesting exceeded maximum lookahead depth",
+        };
+      }
       if (jsxOpen) {
         spans.push({ kind: "jsx-text", start: i, end: jsxOpen.nameEnd });
         blankRange(i, jsxOpen.nameEnd);

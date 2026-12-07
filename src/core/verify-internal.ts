@@ -82,16 +82,31 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   const fallbackName = safeFallbackName(machine);
 
   const attached = internalDesc.value as MachineInternal<State, Event, Ctx, Effect> | undefined;
+  const protoKeys = new Set(Object.getOwnPropertyNames(Object.prototype));
+  protoKeys.add("__proto__");
   if (
     !attached ||
+    !Object.isFrozen(machine) ||
     typeof machine.name !== "string" ||
+    machine.name.trim().length === 0 ||
+    machine.name.trim() !== machine.name ||
     typeof machine.initial !== "string" ||
     !Array.isArray(machine.states) ||
     !Array.isArray(machine.terminal) ||
     !Array.isArray(machine.events) ||
+    !Object.isFrozen(machine.states) ||
+    !Object.isFrozen(machine.terminal) ||
+    !Object.isFrozen(machine.events) ||
+    typeof machine.transition !== "function" ||
+    typeof machine.assert !== "function" ||
+    typeof machine.can !== "function" ||
+    typeof machine.validEvents !== "function" ||
+    typeof machine.isTerminal !== "function" ||
+    (attached.correlate !== undefined && typeof attached.correlate !== "function") ||
     typeof attached.evaluate !== "function" ||
     typeof attached.hasPayload !== "function" ||
-    !Array.isArray(attached.edges)
+    !Array.isArray(attached.edges) ||
+    !Object.isFrozen(attached.edges)
   ) {
     throw createError(fallbackName);
   }
@@ -100,39 +115,66 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   const terminal = freeze([...machine.terminal]) as readonly State[];
   const events = freeze([...machine.events]) as readonly Event[];
   if (
-    !(states as readonly unknown[]).every((st) => typeof st === "string") ||
-    !(events as readonly unknown[]).every((ev) => typeof ev === "string")
+    states.length === 0 ||
+    events.length === 0 ||
+    !(states as readonly unknown[]).every((st) => typeof st === "string" && !protoKeys.has(st)) ||
+    !(events as readonly unknown[]).every((ev) => typeof ev === "string" && !protoKeys.has(ev))
   ) {
     throw createError(machine.name);
   }
 
   const declaredStates = new Set<string>(states);
   const declaredEvents = new Set<string>(events);
+  const terminalSet = new Set<string>();
+  for (const t of terminal as readonly unknown[]) {
+    if (typeof t !== "string" || !declaredStates.has(t) || terminalSet.has(t)) {
+      throw createError(machine.name);
+    }
+    terminalSet.add(t);
+  }
   if (
-    !declaredStates.has(machine.initial) ||
-    !(terminal as readonly unknown[]).every((t) => typeof t === "string" && declaredStates.has(t))
+    declaredStates.size !== states.length ||
+    declaredEvents.size !== events.length ||
+    !declaredStates.has(machine.initial)
   ) {
     throw createError(machine.name);
   }
 
+  const cellBranchState = new Map<string, { nextBranchIdx: number; shared: boolean }>();
   for (const edge of attached.edges) {
     if (
       !edge ||
+      !Object.isFrozen(edge) ||
       typeof edge.from !== "string" ||
       typeof edge.to !== "string" ||
       typeof edge.event !== "string" ||
       !declaredStates.has(edge.from) ||
       !declaredStates.has(edge.to) ||
       !declaredEvents.has(edge.event) ||
+      terminalSet.has(edge.from) ||
       typeof edge.branchIndex !== "number" ||
       !Number.isInteger(edge.branchIndex) ||
       edge.branchIndex < 0 ||
       (edge.guard !== null && typeof edge.guard !== "function") ||
       typeof edge.shared !== "boolean" ||
       !Array.isArray(edge.effects) ||
+      !Object.isFrozen(edge.effects) ||
       !edge.effects.every((ef: unknown) => typeof ef === "string")
     ) {
       throw createError(machine.name);
+    }
+    const cellKey = `${edge.from.length}:${edge.from}:${edge.event}`;
+    const existingCell = cellBranchState.get(cellKey);
+    if (!existingCell) {
+      if (edge.branchIndex !== 0) {
+        throw createError(machine.name);
+      }
+      cellBranchState.set(cellKey, { nextBranchIdx: 1, shared: edge.shared });
+    } else {
+      if (edge.branchIndex !== existingCell.nextBranchIdx || edge.shared !== existingCell.shared) {
+        throw createError(machine.name);
+      }
+      existingCell.nextBranchIdx++;
     }
   }
 

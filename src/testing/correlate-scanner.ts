@@ -10,6 +10,7 @@ import {
   collectSingleAssignedCjsExports,
   isAssignmentOrUpdateAfter,
   isProjectionNameShadowed,
+  isPureTypeAssertionTail,
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
@@ -474,16 +475,52 @@ function inspectComputedBracketBase(
   return null;
 }
 
-function scanCorrelatedMachinesInSourceInternal(
+function mergeDualScanReports(
+  file: string,
+  resA: InternalCorrelatedMachinesScanReport,
+  resB: InternalCorrelatedMachinesScanReport,
+  parityReason: string,
+): InternalCorrelatedMachinesScanReport {
+  const seenOffenceKeys = new Set<string>();
+  const mergedOffences: CorrelationOffenceRecord[] = [];
+  for (const off of [...resA.offences, ...resB.offences]) {
+    const k = `${off.file}\0${off.machineName}\0${off.reason}`;
+    if (!seenOffenceKeys.has(k)) {
+      seenOffenceKeys.add(k);
+      mergedOffences.push(off);
+    }
+  }
+  const mergedLocal = Array.from(
+    new Set([...(resA.localModuleSpecifiers ?? []), ...(resB.localModuleSpecifiers ?? [])]),
+  );
+  const mergedBare = Array.from(
+    new Set([...(resA.bareModuleSpecifiers ?? []), ...(resB.bareModuleSpecifiers ?? [])]),
+  );
+  if (resA.checkedMachines !== resB.checkedMachines && mergedOffences.length === 0) {
+    mergedOffences.push({
+      file,
+      machineName: "<lexer-parity>",
+      reason: parityReason,
+    });
+  }
+  return {
+    checkedMachines: Math.max(resA.checkedMachines, resB.checkedMachines),
+    offences: mergedOffences,
+    localModuleSpecifiers: mergedLocal,
+    bareModuleSpecifiers: mergedBare,
+  };
+}
+
+function scanCorrelatedMachinesInSourceWithCjsMode(
   file: string,
   source: string,
+  cjs: boolean,
   knownMachineSpecifiers?: ReadonlySet<string>,
 ): InternalCorrelatedMachinesScanReport {
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
   const isAmbiguousJsxExt = /\.(?:cjs|mjs|js)$/i.test(file) || isNonStandardExt;
   const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(file) || isNonStandardExt;
-  const cjs = /\.(?:cjs|cts)$/i.test(file) || isNonStandardExt;
 
   if (isAmbiguousJsxExt && source.includes("<")) {
     const lexNoJsx = lexTypeScriptNonCode(source, {
@@ -521,40 +558,12 @@ function scanCorrelatedMachinesInSourceInternal(
       lexWithJsx,
       knownMachineSpecifiers,
     );
-    const seenOffenceKeys = new Set<string>();
-    const mergedOffences: CorrelationOffenceRecord[] = [];
-    for (const off of [...resNoJsx.offences, ...resWithJsx.offences]) {
-      const k = `${off.file}\0${off.machineName}\0${off.reason}`;
-      if (!seenOffenceKeys.has(k)) {
-        seenOffenceKeys.add(k);
-        mergedOffences.push(off);
-      }
-    }
-    const mergedLocal = Array.from(
-      new Set([
-        ...(resNoJsx.localModuleSpecifiers ?? []),
-        ...(resWithJsx.localModuleSpecifiers ?? []),
-      ]),
+    return mergeDualScanReports(
+      file,
+      resNoJsx,
+      resWithJsx,
+      "ambiguous JS/JSX syntax produced divergent machine counts across parse modes",
     );
-    const mergedBare = Array.from(
-      new Set([
-        ...(resNoJsx.bareModuleSpecifiers ?? []),
-        ...(resWithJsx.bareModuleSpecifiers ?? []),
-      ]),
-    );
-    if (resNoJsx.checkedMachines !== resWithJsx.checkedMachines && mergedOffences.length === 0) {
-      mergedOffences.push({
-        file,
-        machineName: "<lexer-parity>",
-        reason: "ambiguous JS/JSX syntax produced divergent machine counts across parse modes",
-      });
-    }
-    return {
-      checkedMachines: Math.max(resNoJsx.checkedMachines, resWithJsx.checkedMachines),
-      offences: mergedOffences,
-      localModuleSpecifiers: mergedLocal,
-      bareModuleSpecifiers: mergedBare,
-    };
   }
 
   const lexed = lexTypeScriptNonCode(source, {
@@ -564,6 +573,58 @@ function scanCorrelatedMachinesInSourceInternal(
     cjs,
   });
   return scanLexedCorrelatedMachines(file, source, lexed, knownMachineSpecifiers);
+}
+
+function scanCorrelatedMachinesInSourceInternal(
+  file: string,
+  source: string,
+  knownMachineSpecifiers?: ReadonlySet<string>,
+): InternalCorrelatedMachinesScanReport {
+  const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
+  const cjs = /\.(?:cjs|cts)$/i.test(file) || isNonStandardExt;
+  const primary = scanCorrelatedMachinesInSourceWithCjsMode(
+    file,
+    source,
+    cjs,
+    knownMachineSpecifiers,
+  );
+
+  // `.ts`, `.tsx`, `.js`, and `.jsx` files without explicit `.mjs`/`.mts` extension can execute under
+  // Script/CommonJS goal (`module: "commonjs"` or package without `"type": "module"`), where top-level
+  // `await` followed by `/` is parsed as division on identifier `await` rather than an AwaitExpression + RegExp.
+  if (!cjs && !/\.(?:mjs|mts)$/i.test(file) && /\bawait\b/.test(source) && source.includes("/")) {
+    const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
+    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(file) || isNonStandardExt;
+    const jsx = /\.[jt]sx$/i.test(file);
+    const lexEsm = lexTypeScriptNonCode(source, {
+      jsx,
+      htmlComments,
+      ts: !isJsOnlyFile,
+      cjs: false,
+    });
+    const lexScript = lexTypeScriptNonCode(source, {
+      jsx,
+      htmlComments,
+      ts: !isJsOnlyFile,
+      cjs: true,
+    });
+    if (!lexEsm.ok || !lexScript.ok || lexEsm.code !== lexScript.code) {
+      const scriptRes = scanCorrelatedMachinesInSourceWithCjsMode(
+        file,
+        source,
+        true,
+        knownMachineSpecifiers,
+      );
+      return mergeDualScanReports(
+        file,
+        primary,
+        scriptRes,
+        'ambiguous top-level "await / ..." produced divergent module vs script parse modes',
+      );
+    }
+  }
+
+  return primary;
 }
 
 interface CompiledParityPatterns {
@@ -700,13 +761,15 @@ function scanLexedCorrelatedMachines(
         break;
       }
     }
-    if (!hasMachineImport) continue;
     if (span.kind === "regex") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
       if (
-        suspiciousRegexTokenPattern.test(rawSlice) ||
-        suspiciousRegexTokenPattern.test(decodedSlice)
+        stringMachineConfigPattern.test(rawSlice) ||
+        stringMachineConfigPattern.test(decodedSlice) ||
+        (hasMachineImport &&
+          (suspiciousRegexTokenPattern.test(rawSlice) ||
+            suspiciousRegexTokenPattern.test(decodedSlice)))
       ) {
         offences.push({
           file,
@@ -716,7 +779,9 @@ function scanLexedCorrelatedMachines(
         });
         break;
       }
-    } else if (span.kind === "jsx-text") {
+    }
+    if (!hasMachineImport) continue;
+    if (span.kind === "jsx-text") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
       if (
@@ -1865,14 +1930,20 @@ function scanLexedCorrelatedMachines(
     }
 
     const afterBrace = tokens[closeConfigBrace + 1];
-    const validTrailing =
+    let validTrailing =
       closeConfigBrace + 1 === closeParen ||
       (afterBrace?.text === "," && closeConfigBrace + 2 === closeParen);
+    if (!validTrailing && (afterBrace?.text === "as" || afterBrace?.text === "satisfies")) {
+      const tailEnd = tokens[closeParen - 1]?.text === "," ? closeParen - 2 : closeParen - 1;
+      validTrailing =
+        tailEnd >= closeConfigBrace + 1 &&
+        isPureTypeAssertionTail(tokens, closeConfigBrace + 1, tailEnd);
+    }
     if (!validTrailing) {
       offences.push({
         file,
         machineName: "<dynamic>",
-        reason: "extra arguments or trailing expression in defineMachine(...) call",
+        reason: "extra arguments or trailing runtime expression in defineMachine(...) call",
       });
       continue;
     }
@@ -2048,7 +2119,28 @@ const QUICK_NM_LOADER_WORD_RE =
 function hasNonLiteralModuleOrCodeLoaderInTokens(
   modTokens: readonly CodeToken[],
   modTypeIndices: ReadonlySet<number>,
+  forNodeModules = false,
 ): boolean {
+  let hasNmObfuscatedBrainfsmHint = false;
+  if (forNodeModules) {
+    for (const t of modTokens) {
+      if (t.kind === "str" && /(?:brain|fsm|\bimport\s*\()/i.test(t.text)) {
+        hasNmObfuscatedBrainfsmHint = true;
+        break;
+      }
+      if (
+        t.kind === "id" &&
+        (t.text === "fromCharCode" ||
+          t.text === "fromCodePoint" ||
+          t.text === "atob" ||
+          t.text === "TextDecoder")
+      ) {
+        hasNmObfuscatedBrainfsmHint = true;
+        break;
+      }
+    }
+  }
+
   for (let i = 0; i < modTokens.length; i++) {
     const tk = modTokens[i];
     if (!tk || modTypeIndices.has(i) || tk.kind !== "id") continue;
@@ -2059,8 +2151,48 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
       if (tk.text === "Function" && prevText === "instanceof") {
         continue;
       }
+      if (
+        tk.text === "Function" &&
+        nextText === "." &&
+        modTokens[i + 2]?.text === "prototype" &&
+        !isAssignmentOrUpdateAfter(modTokens, i + 2)
+      ) {
+        continue;
+      }
       if (isObjPropKey) {
         continue;
+      }
+      if (forNodeModules) {
+        if (
+          tk.text === "Function" ||
+          tk.text === "AsyncFunction" ||
+          tk.text === "GeneratorFunction" ||
+          tk.text === "AsyncGeneratorFunction" ||
+          tk.text === "runInContext"
+        ) {
+          if (!hasNmObfuscatedBrainfsmHint) {
+            continue;
+          }
+        }
+        if (tk.text === "createRequire") {
+          const isNamedImportOrDestructure =
+            (prevText === "{" || prevText === ",") &&
+            (nextText === "}" || nextText === "," || nextText === "as");
+          if (isNamedImportOrDestructure) {
+            continue;
+          }
+          if (nextText === "(") {
+            const closeCr = findMatchingIndex(modTokens, i + 1, "(", ")");
+            if (
+              closeCr !== -1 &&
+              modTokens[closeCr + 1]?.text === "." &&
+              modTokens[closeCr + 2]?.text === "resolve" &&
+              modTokens[closeCr + 3]?.text === "("
+            ) {
+              continue;
+            }
+          }
+        }
       }
       return true;
     }
@@ -2094,6 +2226,20 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
           (modTokens[i - 2]?.text === "async" && modTokens[i - 3]?.text === "declare"))
       ) {
         continue;
+      }
+      if (forNodeModules && (prevText === "." || prevText === "?.")) {
+        if (
+          nextText === "(" &&
+          modTokens[i + 2]?.kind === "str" &&
+          modTokens[i + 3]?.text === ")" &&
+          modTokens[i + 2]?.text !== "brainfsm" &&
+          !modTokens[i + 2]?.text.startsWith("brainfsm/")
+        ) {
+          continue;
+        }
+        if (nextText === "&" && modTokens[i + 2]?.text === "&") {
+          continue;
+        }
       }
       if (prevText !== "." && prevText !== "?.") {
         if (nextText === "." || nextText === "?.") {
@@ -2185,7 +2331,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
       }
     }
     const nmTokens = tokenizeCleanCode(code, lexed.stringLiterals);
-    const hasDynamicModuleCall = hasNonLiteralModuleOrCodeLoaderInTokens(nmTokens, new Set());
+    const hasDynamicModuleCall = hasNonLiteralModuleOrCodeLoaderInTokens(nmTokens, new Set(), true);
     return {
       relative: Array.from(relativeSpecs),
       subpath: Array.from(subpathSpecs),
@@ -2912,6 +3058,18 @@ export async function scanCorrelatedMachines(
           machineName: "<module-evasion>",
           reason: `unresolvable package directory for "${pkgName}" encountered during correlation scan`,
         });
+        return { canExportWrapper: false, foundInNodeModules: true };
+      }
+
+      if (
+        !localWorkspaceDepNames.has(pkgName) &&
+        !isInsideRootReal(candidatePkgReal) &&
+        (isPathExcluded(`node_modules/${pkgName}`, candidatePkgDir) ||
+          isPathExcluded(`node_modules/${pkgName}/index.js`, join(candidatePkgDir, "index.js")) ||
+          isPathExcluded(`node_modules/${cleanSpec}`, candidatePkgDir) ||
+          isPathExcluded(pkgName, candidatePkgReal) ||
+          isPathExcluded(cleanSpec, candidatePkgReal))
+      ) {
         return { canExportWrapper: false, foundInNodeModules: true };
       }
 
