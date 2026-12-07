@@ -1,6 +1,6 @@
 import { type CorrelationPrimitive, safeCorrelate } from "../core/correlate.js";
 import {
-  type EffectFailureRecord,
+  type EffectFailure,
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
@@ -25,7 +25,7 @@ import { unwrapDefinedMachine } from "../core/verify-internal.js";
 export {
   BrainFsmError,
   type BrainFsmErrorCode,
-  type EffectFailureRecord,
+  type EffectFailure,
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
@@ -102,8 +102,6 @@ export type AdapterFor<
   Row,
   MachineEventsMap<M>
 >;
-
-export type EffectFailure<Effect extends string = string> = EffectFailureRecord<Effect>;
 
 export type EffectHandler<
   State extends string,
@@ -446,7 +444,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     const cleanMessage = sanitizeControlChars(message);
     const cleanMeta: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(meta)) {
-      Object.defineProperty(cleanMeta, sanitizeControlChars(k), {
+      const baseKey = sanitizeControlChars(k);
+      let targetKey = baseKey;
+      let suffix = 2;
+      while (Object.hasOwn(cleanMeta, targetKey)) {
+        targetKey = `${baseKey}#${suffix}`;
+        suffix += 1;
+      }
+      // Use defineProperty so a key named "__proto__" defines an own data property without mutating prototype.
+      Object.defineProperty(cleanMeta, targetKey, {
         value: typeof v === "string" ? sanitizeControlChars(v) : v,
         enumerable: true,
         configurable: true,
@@ -678,13 +684,16 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       });
 
       // Explicit 4-phase lifecycle for synchronous deferEffects(runPostCommit) registration:
-      // - "registering": deferEffects() is executing on the stack; runPostCommit() yields 1 microtask.
-      // - "staged":      deferEffects() returned synchronously; first runPostCommit() transitions -> "executed".
-      // - "executed":    committed log and effect handlers ran once; subsequent runPostCommit() calls return the cached promise.
-      // - "aborted":     deferEffects() threw or returned a foreign thenable; runPostCommit() stays silent.
-      let phase: "registering" | "staged" | "executed" | "aborted" = "registering";
+      // stateDiagram-v2:
+      //   [*] --> registering
+      //   registering --> staged : deferEffects() returns non-thenable synchronously
+      //   registering --> aborted : deferEffects() throws or returns any Promise/thenable
+      //   staged --> executed : first runPostCommit() call starts commit log + effect handlers
+      //   executed --> executed : subsequent runPostCommit() calls return cached executionPromise
+      type DeferPhase = "registering" | "staged" | "executed" | "aborted";
+      let phase: DeferPhase = "registering";
+      const readPhase = (): DeferPhase => phase;
       let executionPromise: Promise<void> | null = null;
-      const issuedDeferredPromises = new Set<Promise<void>>();
 
       const startExecution = (): Promise<void> => {
         if (executionPromise !== null) return executionPromise;
@@ -725,25 +734,21 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       try {
         const regResult: unknown = deferEffects(() => {
           if (executionPromise !== null) return executionPromise;
-          if (phase === "staged") {
-            const p = startExecution();
-            issuedDeferredPromises.add(p);
-            return p;
+          if (readPhase() === "staged") {
+            return startExecution();
           }
           const deferredPromise = (async () => {
-            if (phase === "registering") {
+            if (readPhase() === "registering") {
               await Promise.resolve();
             }
             if (executionPromise !== null) return executionPromise;
-            if ((phase as string) !== "staged") return;
+            if (readPhase() !== "staged") return;
             return startExecution();
           })();
           deferredPromise.catch(() => {});
-          issuedDeferredPromises.add(deferredPromise);
           return deferredPromise;
         });
         if (
-          !issuedDeferredPromises.has(regResult as Promise<void>) &&
           regResult !== null &&
           (typeof regResult === "object" || typeof regResult === "function")
         ) {

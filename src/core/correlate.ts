@@ -36,17 +36,17 @@ const SKIP_KEYS: ReadonlySet<string> = new Set<string>([
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
-const toStr = {}.toString;
+const toStr = Object.prototype.toString;
 
-export function safeCorrelate<Ctx>(
+export const safeCorrelate = <Ctx>(
   correlate: ((ctx: Ctx) => object) | undefined,
   ctx: Ctx,
-): Record<string, CorrelationPrimitive> {
+): Record<string, CorrelationPrimitive> => {
   if (typeof correlate !== "function") return {};
 
   try {
     const c = correlate(ctx);
-    if (!c || typeof c !== "object" || Array.isArray(c)) return {};
+    if (!c || typeof c !== "object") return {};
     const p = Object.getPrototypeOf(c);
     if (p !== Object.prototype && p !== null) {
       try {
@@ -61,24 +61,20 @@ export function safeCorrelate<Ctx>(
     for (const k of Object.keys(raw)) {
       if (kept >= MAX_CORRELATION_KEYS) break;
       if (SKIP_KEYS.has(k)) continue;
-
-      let d: PropertyDescriptor | undefined;
       try {
-        d = Object.getOwnPropertyDescriptor(raw, k);
-      } catch {
-        continue;
-      }
-      if (!d || !("value" in d)) continue;
-
-      const v = d.value;
-      if (v === null || typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) {
-        buf[k] = v as CorrelationPrimitive;
-        kept++;
-      }
+        const d = Object.getOwnPropertyDescriptor(raw, k);
+        if (d && "value" in d) {
+          const v = d.value;
+          if (v === null || typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) {
+            buf[k] = v as CorrelationPrimitive;
+            kept++;
+          }
+        }
+      } catch {}
     }
 
     return { ...buf };
   } catch {
     return {};
   }
-}
+};

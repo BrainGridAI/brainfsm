@@ -1,6 +1,6 @@
 # In-Depth Ecosystem Comparison
 
-This document compares `brainfsm` against all seven state-management and workflow families used in TypeScript applications by implementing the **exact same `8`-state `researchRun` domain lifecycle and concurrent webhook persistence flow** in each tool.
+This document implements the same `8`-state `researchRun` lifecycle and concurrent webhook persistence flow across `brainfsm` and seven TypeScript state-management and workflow families.
 
 See [README.md](../README.md) for the quickstart and [docs/adapters.md](./adapters.md) for database adapter contracts.
 
@@ -226,7 +226,7 @@ export function evaluateZagStep(status: string, event: string): string | undefin
 
 ### 5. `typescript-fsm` (`1.6.0`)
 
-`typescript-fsm` (`1,232` B gzipped, `71.59` ns/op) is a lightweight class wrapper around a flat `ITransition[]` array scanned via `Array.prototype.find`. However:
+`typescript-fsm` (`1,232` B gzipped, `71.59` ns/op) wraps a flat `ITransition[]` array that it scans with `Array.prototype.find`. Two limitations apply:
 
 1. Calling `t("DRAFT", "ENQUEUE", "QUEUED")` infers `ITransition<string, string, unknown>`, which fails TypeScript assignment to `SyncStateMachine` unless every edge manually passes `<State, Event, SyncCallback>`.
 2. Inline transition callbacks run *during* `syncDispatch` (before your database CAS write), cannot express ordered guarded fallbacks cleanly without throwing inside callbacks, and require allocating a mutable `new SyncStateMachine(row.status, ...)` per request.

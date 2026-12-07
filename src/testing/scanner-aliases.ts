@@ -7,6 +7,7 @@ import {
   isForbiddenUrlModuleSpecifier,
   isLikelyPathAliasSpecifier,
   isStaticAssetSpecifier,
+  stripModuleQueryAndHash,
 } from "./scanner-rules.js";
 import { type CodeToken, findMatchingIndex, skipBalancedAngleBrackets } from "./scanner-tokens.js";
 
@@ -88,7 +89,7 @@ export function collectDefineMachineAliases(
       );
       return false;
     }
-    if (FORBIDDEN_LOADER_MODULES.has(spec)) {
+    if (FORBIDDEN_LOADER_MODULES.has(stripModuleQueryAndHash(spec))) {
       evasionReasons.push(
         `dynamic loader module "${spec}" in ${contextLabel} refused in correlation-audited source`,
       );

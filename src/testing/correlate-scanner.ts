@@ -3,7 +3,7 @@ import {
   InvalidMachineDefinitionError,
   MachineCorrelationError,
 } from "../core/errors.js";
-import { lexTypeScriptNonCode } from "./lex.js";
+import { type LexResult, lexTypeScriptNonCode } from "./lex.js";
 import { collectDefineMachineAliases } from "./scanner-aliases.js";
 import {
   collectParamListSpans,
@@ -11,7 +11,6 @@ import {
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
-  BUILTIN_PROTOTYPE_OWNERS,
   decodeCodePointEscapes,
   EXPRESSION_PREFIX_KEYWORDS,
   escapeRegExp,
@@ -21,6 +20,7 @@ import {
   GLOBAL_CONTAINER_ROOTS,
   isLikelyPathAliasSpecifier,
   SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS,
+  stripModuleQueryAndHash,
 } from "./scanner-rules.js";
 import {
   type CodeToken,
@@ -392,16 +392,90 @@ export function scanCorrelatedMachinesInSourceInternal(
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
 ): CorrelatedMachinesScanReport {
-  const offences: CorrelationOffenceRecord[] = [];
-  let checkedMachines = 0;
-
   const isJsOnlyFile = /\.(?:cjs|mjs|js|jsx)$/i.test(file);
+  const isAmbiguousJsxExt = /\.(?:cjs|mjs|js)$/i.test(file);
+  const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(file);
+  const cjs = /\.(?:cjs|cts)$/i.test(file);
+
+  if (isAmbiguousJsxExt && source.includes("<")) {
+    const lexNoJsx = lexTypeScriptNonCode(source, {
+      jsx: false,
+      htmlComments,
+      ts: false,
+      cjs,
+    });
+    const lexWithJsx = lexTypeScriptNonCode(source, {
+      jsx: true,
+      htmlComments,
+      ts: false,
+      cjs,
+    });
+    if (!lexNoJsx.ok && !lexWithJsx.ok) {
+      return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers);
+    }
+    if (!lexNoJsx.ok && lexWithJsx.ok) {
+      return scanLexedCorrelatedMachines(file, source, lexWithJsx, knownMachineSpecifiers);
+    }
+    if (lexNoJsx.ok && !lexWithJsx.ok) {
+      return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers, true);
+    }
+    if (lexNoJsx.code === lexWithJsx.code) {
+      return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers);
+    }
+    const resNoJsx = scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers);
+    const resWithJsx = scanLexedCorrelatedMachines(
+      file,
+      source,
+      lexWithJsx,
+      knownMachineSpecifiers,
+    );
+    const seenOffenceKeys = new Set<string>();
+    const mergedOffences: CorrelationOffenceRecord[] = [];
+    for (const off of [...resNoJsx.offences, ...resWithJsx.offences]) {
+      const k = `${off.file}\0${off.machineName}\0${off.reason}`;
+      if (!seenOffenceKeys.has(k)) {
+        seenOffenceKeys.add(k);
+        mergedOffences.push(off);
+      }
+    }
+    const mergedLocal = Array.from(
+      new Set([
+        ...(resNoJsx.localModuleSpecifiers ?? []),
+        ...(resWithJsx.localModuleSpecifiers ?? []),
+      ]),
+    );
+    const mergedBare = Array.from(
+      new Set([
+        ...(resNoJsx.bareModuleSpecifiers ?? []),
+        ...(resWithJsx.bareModuleSpecifiers ?? []),
+      ]),
+    );
+    return {
+      checkedMachines: Math.max(resNoJsx.checkedMachines, resWithJsx.checkedMachines),
+      offences: mergedOffences,
+      localModuleSpecifiers: mergedLocal,
+      bareModuleSpecifiers: mergedBare,
+    };
+  }
+
   const lexed = lexTypeScriptNonCode(source, {
     jsx: file.endsWith(".tsx") || file.endsWith(".jsx"),
-    htmlComments: /\.(?:cjs|cts|js|jsx)$/i.test(file),
+    htmlComments,
     ts: !isJsOnlyFile,
-    cjs: /\.(?:cjs|cts)$/i.test(file),
+    cjs,
   });
+  return scanLexedCorrelatedMachines(file, source, lexed, knownMachineSpecifiers);
+}
+
+function scanLexedCorrelatedMachines(
+  file: string,
+  source: string,
+  lexed: LexResult,
+  knownMachineSpecifiers?: ReadonlySet<string>,
+  checkCommentsForHiddenMachine = false,
+): CorrelatedMachinesScanReport {
+  const offences: CorrelationOffenceRecord[] = [];
+  let checkedMachines = 0;
 
   if (!lexed.ok) {
     return {
@@ -497,6 +571,23 @@ export function scanCorrelatedMachinesInSourceInternal(
           file,
           machineName: "<lexer-parity>",
           reason: `defineMachine({...}) call pattern found inside ${span.kind} span (refusing ambiguous syntax)`,
+        });
+        break;
+      }
+    } else if (
+      checkCommentsForHiddenMachine &&
+      (span.kind === "line-comment" || span.kind === "block-comment")
+    ) {
+      const rawSlice = source.slice(span.start, span.end);
+      const decodedSlice = decodeCodePointEscapes(rawSlice);
+      if (
+        stringMachineConfigPattern.test(rawSlice) ||
+        stringMachineConfigPattern.test(decodedSlice)
+      ) {
+        offences.push({
+          file,
+          machineName: "<lexer-parity>",
+          reason: "defineMachine({...}) call pattern found inside ambiguous JS/JSX comment span",
         });
         break;
       }
@@ -843,9 +934,9 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
-      // Built-in `.prototype` tampering (`WeakSet.prototype.has = ...`, `Object.defineProperty(WeakSet.prototype, ...)`)
+      // `.prototype` tampering (`WeakSet.prototype.has = ...`, `const W = WeakSet; W.prototype.has = ...`, `Object.defineProperty(W.prototype, ...)`)
       if (
-        BUILTIN_PROTOTYPE_OWNERS.has(tok.text) &&
+        tok.kind === "id" &&
         !typeIndices.has(i) &&
         tokens[i + 1]?.text === "." &&
         tokens[i + 2]?.text === "prototype"
@@ -855,6 +946,7 @@ export function scanCorrelatedMachinesInSourceInternal(
           tokens[i + 4]?.kind === "id" &&
           tokens[i + 5]?.text === "=" &&
           tokens[i + 6]?.text !== "=";
+        const deleteOnProto = tokens[i - 1]?.text === "delete";
         const bracketOnProto = tokens[i + 3]?.text === "[";
         const defineOnProto =
           tokens[i - 1]?.text === "(" &&
@@ -862,11 +954,11 @@ export function scanCorrelatedMachinesInSourceInternal(
             tokens[i - 2]?.text === "defineProperties" ||
             tokens[i - 2]?.text === "assign" ||
             tokens[i - 2]?.text === "setPrototypeOf");
-        if (directMemberAssign || bracketOnProto || defineOnProto) {
+        if (directMemberAssign || deleteOnProto || bracketOnProto || defineOnProto) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
-            reason: `built-in "${tok.text}.prototype" mutation or dynamic access refused in correlation-audited source`,
+            reason: `"${tok.text}.prototype" mutation or dynamic access refused in correlation-audited source`,
           });
           continue;
         }
@@ -921,7 +1013,13 @@ export function scanCorrelatedMachinesInSourceInternal(
       ) {
         const closeRefl = findMatchingIndex(tokens, i + 1, "(", ")");
         if (closeRefl !== -1) {
-          let suspiciousRefl = false;
+          const afterClose1 = tokens[closeRefl + 1]?.text ?? "";
+          const afterClose2 = tokens[closeRefl + 2]?.text ?? "";
+          const isPlainProtoEqualityCheck =
+            tok.text === "getPrototypeOf" &&
+            ((afterClose1 === "=" && afterClose2 === "=") ||
+              (afterClose1 === "!" && afterClose2 === "="));
+          let suspiciousRefl = tok.text === "getPrototypeOf" && !isPlainProtoEqualityCheck;
           for (let k = i + 2; k < closeRefl; k++) {
             const kt = tokens[k];
             if (!kt) continue;
@@ -1276,14 +1374,37 @@ const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git
 
 const MAX_PACKAGE_WRAPPER_PROBE_FILES = 64;
 
+function extractModuleSpecifiersFast(sourceText: string): {
+  readonly relative: string[];
+  readonly bare: string[];
+  readonly nonCommentCode?: string | undefined;
+} {
+  const relativeSpecs = new Set<string>();
+  const bareSpecs = new Set<string>();
+  const re =
+    /\b(?:from|import)\s*["']([^"'\r\n]{1,256})["']|\b(?:import|require)\s*\(\s*["']([^"'\r\n]{1,256})["']\s*\)/g;
+  for (let m = re.exec(sourceText); m !== null; m = re.exec(sourceText)) {
+    const raw = m[1] ?? m[2] ?? "";
+    const spec = stripModuleQueryAndHash(raw);
+    if (spec.length === 0 || spec.length > 256) continue;
+    if (spec.startsWith("./") || spec.startsWith("../")) {
+      relativeSpecs.add(spec);
+    } else if (!spec.startsWith("node:") && !spec.startsWith("#") && !/\s/.test(spec)) {
+      bareSpecs.add(spec);
+    }
+  }
+  return { relative: Array.from(relativeSpecs), bare: Array.from(bareSpecs) };
+}
+
 function extractModuleSpecifiersLexed(sourceText: string): {
   readonly relative: string[];
   readonly bare: string[];
+  readonly nonCommentCode: string;
 } {
   const relativeSpecs = new Set<string>();
   const bareSpecs = new Set<string>();
   const recordCandidate = (rawSpec: string): void => {
-    const spec = decodeCodePointEscapes(rawSpec);
+    const spec = stripModuleQueryAndHash(decodeCodePointEscapes(rawSpec));
     if (spec.length === 0 || spec.length > 256 || spec.includes("\n") || spec.includes("\r")) {
       return;
     }
@@ -1319,7 +1440,11 @@ function extractModuleSpecifiersLexed(sourceText: string): {
         }
       }
     }
-    return { relative: Array.from(relativeSpecs), bare: Array.from(bareSpecs) };
+    return {
+      relative: Array.from(relativeSpecs),
+      bare: Array.from(bareSpecs),
+      nonCommentCode: code,
+    };
   }
 
   for (const quote of ['"', "'"] as const) {
@@ -1346,7 +1471,11 @@ function extractModuleSpecifiersLexed(sourceText: string): {
   for (const m of sourceText.matchAll(re)) {
     if (m[1]) recordCandidate(m[1]);
   }
-  return { relative: Array.from(relativeSpecs), bare: Array.from(bareSpecs) };
+  return {
+    relative: Array.from(relativeSpecs),
+    bare: Array.from(bareSpecs),
+    nonCommentCode: sourceText,
+  };
 }
 
 /**
@@ -1577,14 +1706,57 @@ export async function scanCorrelatedMachines(
     return spec.split("/")[0] ?? spec;
   };
 
-  const scannedBarePackages = new Set<string>();
-  const machineBarePackagesByReal = new Set<string>();
-  const machineBarePackages = new Set<string>();
+  const MAX_BARE_PACKAGE_DEPTH = 32;
+  const bareSpecResultCache = new Map<string, boolean>();
+  const inProgressBareSpecs = new Set<string>();
+  let ownBuiltIndexCache: string | null | undefined;
+  const WRAPPER_CAPABLE_OFFENCE_NAMES = new Set([
+    "<module-evasion>",
+    "<unaccounted-reference>",
+    "<namespace-evasion>",
+    "<dynamic>",
+    "<dynamic-evasion>",
+    "<lexer>",
+    "<lexer-parity>",
+  ]);
 
-  async function inspectBarePackage(fromDir: string, spec: string, depth = 0): Promise<void> {
-    if (spec.startsWith("#") || depth > 4) return;
-    const pkgName = parsePackageName(spec);
-    if (pkgName === "brainfsm") return;
+  const isGenuineBrainfsmAliasDir = async (
+    candidatePkgReal: string,
+    pkgJsonName: unknown,
+    subpath: string,
+  ): Promise<boolean> => {
+    if (ownPkgRootReal === null) return false;
+    if (candidatePkgReal === ownPkgRootReal) return true;
+    if (pkgJsonName !== "brainfsm") return false;
+    if (subpath !== "" && subpath !== "/testing" && subpath !== "/mermaid") return false;
+    try {
+      if (ownBuiltIndexCache === undefined) {
+        ownBuiltIndexCache = await readFile(join(ownPkgRootReal, "dist", "index.mjs"), "utf8");
+      }
+      if (!ownBuiltIndexCache) return false;
+      const candIndex = await readFile(join(candidatePkgReal, "dist", "index.mjs"), "utf8");
+      return candIndex === ownBuiltIndexCache;
+    } catch {
+      return false;
+    }
+  };
+
+  async function inspectBarePackage(fromDir: string, rawSpec: string, depth = 0): Promise<boolean> {
+    const cleanSpec = stripModuleQueryAndHash(rawSpec);
+    if (cleanSpec.startsWith("#") || cleanSpec.length === 0) return false;
+    const pkgName = parsePackageName(cleanSpec);
+    if (pkgName === "brainfsm") return true;
+
+    if (depth > MAX_BARE_PACKAGE_DEPTH) {
+      allOffences.push({
+        file: `node_modules/${pkgName}`,
+        machineName: "<module-evasion>",
+        reason: `bare package dependency chain exceeded ${MAX_BARE_PACKAGE_DEPTH} hops at "${cleanSpec}" (refusing unaudited wrapper chain)`,
+      });
+      return true;
+    }
+
+    const subpath = cleanSpec.slice(pkgName.length);
 
     let searchDir = fromDir;
     for (let hop = 0; hop < 8; hop++) {
@@ -1614,178 +1786,341 @@ export async function scanCorrelatedMachines(
           machineName: "<module-evasion>",
           reason: `unresolvable package directory for "${pkgName}" encountered during correlation scan`,
         });
-        return;
+        return false;
       }
 
-      if (scannedBarePackages.has(candidatePkgReal)) {
-        if (machineBarePackagesByReal.has(candidatePkgReal)) {
-          machineBarePackages.add(pkgName);
-        }
-        return;
+      const cacheKey = `${candidatePkgReal}\0${subpath}`;
+      const cached = bareSpecResultCache.get(cacheKey);
+      if (cached !== undefined) {
+        return cached;
       }
-      scannedBarePackages.add(candidatePkgReal);
+      if (inProgressBareSpecs.has(cacheKey)) {
+        return false;
+      }
+      inProgressBareSpecs.add(cacheKey);
 
-      let pkgJson: {
-        main?: unknown;
-        module?: unknown;
-        exports?: unknown;
-        dependencies?: Record<string, unknown>;
-        peerDependencies?: Record<string, unknown>;
-        optionalDependencies?: Record<string, unknown>;
-      };
       try {
-        const pkgJsonRaw = await readFile(candidatePkgJsonPath, "utf8");
-        pkgJson = JSON.parse(pkgJsonRaw) as typeof pkgJson;
-      } catch {
-        allOffences.push({
-          file: `node_modules/${pkgName}/package.json`,
-          machineName: "<module-evasion>",
-          reason: `malformed or unreadable package.json in node_modules/${pkgName} encountered during correlation scan`,
-        });
-        return;
-      }
-
-      const entryPaths = new Set<string>();
-      const collectExportStrings = (val: unknown): void => {
-        if (typeof val === "string") {
-          if (!val.endsWith(".d.ts") && !val.endsWith(".d.mts") && !val.endsWith(".d.cts")) {
-            entryPaths.add(val);
-          }
-        } else if (val !== null && typeof val === "object") {
-          const rec = val as Record<string, unknown>;
-          for (const preferred of ["import", "require", "node", "default"]) {
-            if (preferred in rec) collectExportStrings(rec[preferred]);
-          }
-          for (const [condKey, sub] of Object.entries(rec)) {
-            if (condKey === "types") continue;
-            collectExportStrings(sub);
-          }
-        }
-      };
-      collectExportStrings(pkgJson.exports);
-      if (typeof pkgJson.main === "string") entryPaths.add(pkgJson.main);
-      if (typeof pkgJson.module === "string") entryPaths.add(pkgJson.module);
-      if (entryPaths.size === 0) entryPaths.add("./index.js");
-
-      const declaresBrainfsmDep =
-        Boolean(pkgJson.dependencies && "brainfsm" in pkgJson.dependencies) ||
-        Boolean(pkgJson.peerDependencies && "brainfsm" in pkgJson.peerDependencies) ||
-        Boolean(pkgJson.optionalDependencies && "brainfsm" in pkgJson.optionalDependencies);
-
-      if (declaresBrainfsmDep) {
-        machineBarePackages.add(pkgName);
-        machineBarePackagesByReal.add(candidatePkgReal);
-      }
-
-      const pkgProbeQueue = Array.from(entryPaths, (relEntry) =>
-        resolve(candidatePkgDir, relEntry),
-      );
-      if (declaresBrainfsmDep) {
-        for (const fallbackBase of ["./src/index", "./index"]) {
-          const probedFallback = await probeModuleFileCandidates(
-            resolve(candidatePkgDir, fallbackBase),
-            stat,
-            realpath,
-          );
-          if (probedFallback !== null) {
-            pkgProbeQueue.push(probedFallback);
-          }
-        }
-      }
-
-      const visitedNmFiles = new Set<string>();
-      let mentionsBrainfsm = false;
-      let readableEntryCount = 0;
-      let hadReadError = false;
-
-      while (pkgProbeQueue.length > 0 && visitedNmFiles.size < MAX_PACKAGE_WRAPPER_PROBE_FILES) {
-        const nextEntry = pkgProbeQueue.shift();
-        if (nextEntry === undefined) break;
-        let entryReal: string;
+        let pkgJson: {
+          name?: unknown;
+          main?: unknown;
+          module?: unknown;
+          exports?: unknown;
+          dependencies?: Record<string, unknown>;
+          peerDependencies?: Record<string, unknown>;
+          optionalDependencies?: Record<string, unknown>;
+        };
         try {
-          entryReal = await realpath(nextEntry);
+          const pkgJsonRaw = await readFile(candidatePkgJsonPath, "utf8");
+          pkgJson = JSON.parse(pkgJsonRaw) as typeof pkgJson;
         } catch {
-          const probed = await probeModuleFileCandidates(nextEntry, stat, realpath);
-          if (probed === null) continue;
-          entryReal = probed;
+          allOffences.push({
+            file: `node_modules/${pkgName}/package.json`,
+            machineName: "<module-evasion>",
+            reason: `malformed or unreadable package.json in node_modules/${pkgName} encountered during correlation scan`,
+          });
+          bareSpecResultCache.set(cacheKey, false);
+          return false;
         }
-        if (visitedNmFiles.has(entryReal)) continue;
-        visitedNmFiles.add(entryReal);
-        try {
-          const entrySrc = await readFile(entryReal, "utf8");
-          readableEntryCount++;
-          const extractedSpecs = extractModuleSpecifiersLexed(entrySrc);
-          const lexProbe = lexTypeScriptNonCode(entrySrc, { ts: true, jsx: false });
-          const nonCommentCode = lexProbe.ok
-            ? decodeCodePointEscapes(lexProbe.code)
-            : decodeCodePointEscapes(entrySrc);
-          const specMentionsBrainfsm = extractedSpecs.bare.some(
-            (s) => s === "brainfsm" || s.startsWith("brainfsm/"),
-          );
-          const codeMentionsBrainfsm =
-            specMentionsBrainfsm ||
-            nonCommentCode.includes("brainfsm") ||
-            nonCommentCode.includes("defineMachine");
-          if (declaresBrainfsmDep || codeMentionsBrainfsm) {
-            if (codeMentionsBrainfsm) {
-              mentionsBrainfsm = true;
-              machineBarePackages.add(pkgName);
-              machineBarePackagesByReal.add(candidatePkgReal);
+
+        // Genuine npm-alias installation of `brainfsm` itself (e.g. `"fsmlib": "npm:brainfsm"`):
+        // recognize the alias as a direct `brainfsm` specifier without scanning our own compiled `dist/`.
+        if (await isGenuineBrainfsmAliasDir(candidatePkgReal, pkgJson.name, subpath)) {
+          if (subpath !== "/testing" && subpath !== "/mermaid") {
+            bareSpecResultCache.set(cacheKey, true);
+            return true;
+          }
+          bareSpecResultCache.set(cacheKey, false);
+          return false;
+        }
+
+        const entryPaths = new Set<string>();
+        const collectExportStrings = (val: unknown, starReplacement?: string): void => {
+          if (typeof val === "string") {
+            const resolvedStr =
+              starReplacement !== undefined ? val.split("*").join(starReplacement) : val;
+            if (
+              !resolvedStr.endsWith(".d.ts") &&
+              !resolvedStr.endsWith(".d.mts") &&
+              !resolvedStr.endsWith(".d.cts")
+            ) {
+              entryPaths.add(resolvedStr);
             }
-            const report = scanCorrelatedMachinesInSourceInternal(
-              `node_modules/${pkgName}`,
-              entrySrc,
-            );
-            for (const off of report.offences) {
-              allOffences.push(off);
+          } else if (Array.isArray(val)) {
+            for (const item of val) collectExportStrings(item, starReplacement);
+          } else if (val !== null && typeof val === "object") {
+            const rec = val as Record<string, unknown>;
+            for (const preferred of ["import", "require", "node", "default"]) {
+              if (preferred in rec) collectExportStrings(rec[preferred], starReplacement);
             }
-            for (const nestedBare of extractedSpecs.bare) {
-              await inspectBarePackage(dirname(entryReal), nestedBare, depth + 1);
-              if (machineBarePackages.has(parsePackageName(nestedBare))) {
-                mentionsBrainfsm = true;
-                machineBarePackages.add(pkgName);
-                machineBarePackagesByReal.add(candidatePkgReal);
+            for (const [condKey, sub] of Object.entries(rec)) {
+              if (condKey === "types") continue;
+              collectExportStrings(sub, starReplacement);
+            }
+          }
+        };
+
+        if (subpath === "") {
+          if (
+            pkgJson.exports !== null &&
+            typeof pkgJson.exports === "object" &&
+            !Array.isArray(pkgJson.exports)
+          ) {
+            const expObj = pkgJson.exports as Record<string, unknown>;
+            const hasSubpathKeys = Object.keys(expObj).some((k) => k.startsWith("."));
+            if (hasSubpathKeys) {
+              if ("." in expObj) collectExportStrings(expObj["."]);
+            } else {
+              collectExportStrings(expObj);
+            }
+          } else {
+            collectExportStrings(pkgJson.exports);
+          }
+          if (typeof pkgJson.main === "string") entryPaths.add(pkgJson.main);
+          if (typeof pkgJson.module === "string") entryPaths.add(pkgJson.module);
+          if (entryPaths.size === 0) entryPaths.add("./index.js");
+        } else {
+          const dotSubpath = `.${subpath}`;
+          if (
+            pkgJson.exports !== null &&
+            typeof pkgJson.exports === "object" &&
+            !Array.isArray(pkgJson.exports)
+          ) {
+            const expObj = pkgJson.exports as Record<string, unknown>;
+            if (dotSubpath in expObj) {
+              collectExportStrings(expObj[dotSubpath]);
+            }
+            for (const [expKey, expVal] of Object.entries(expObj)) {
+              if (!expKey.startsWith(".") || !expKey.includes("*")) continue;
+              const starIdx = expKey.indexOf("*");
+              const prefix = expKey.slice(0, starIdx);
+              const suffix = expKey.slice(starIdx + 1);
+              if (
+                dotSubpath.startsWith(prefix) &&
+                dotSubpath.endsWith(suffix) &&
+                dotSubpath.length >= prefix.length + suffix.length
+              ) {
+                const captured = dotSubpath.slice(prefix.length, dotSubpath.length - suffix.length);
+                collectExportStrings(expVal, captured);
               }
             }
           }
-          for (const relSpec of extractedSpecs.relative) {
-            const resolvedRel = await probeModuleFileCandidates(
-              resolve(dirname(entryReal), relSpec),
+          if (pkgJson.exports === undefined || entryPaths.size === 0) {
+            entryPaths.add(dotSubpath);
+          }
+        }
+
+        const declaresBrainfsmDep =
+          Boolean(pkgJson.dependencies && "brainfsm" in pkgJson.dependencies) ||
+          Boolean(pkgJson.peerDependencies && "brainfsm" in pkgJson.peerDependencies) ||
+          Boolean(pkgJson.optionalDependencies && "brainfsm" in pkgJson.optionalDependencies);
+
+        const pkgProbeQueue = Array.from(entryPaths, (relEntry) =>
+          resolve(candidatePkgDir, relEntry),
+        );
+        if (declaresBrainfsmDep && subpath === "") {
+          for (const fallbackBase of ["./src/index", "./index"]) {
+            const probedFallback = await probeModuleFileCandidates(
+              resolve(candidatePkgDir, fallbackBase),
               stat,
               realpath,
             );
-            if (resolvedRel !== null && !visitedNmFiles.has(resolvedRel)) {
-              pkgProbeQueue.push(resolvedRel);
+            if (probedFallback !== null) {
+              pkgProbeQueue.push(probedFallback);
             }
           }
-        } catch {
-          hadReadError = true;
         }
-      }
 
-      if (declaresBrainfsmDep && (readableEntryCount === 0 || hadReadError)) {
-        allOffences.push({
-          file: `node_modules/${pkgName}`,
-          machineName: "<module-evasion>",
-          reason: `package "${pkgName}" declares a brainfsm dependency with missing or unreadable entrypoint files (refusing unaudited wrapper package)`,
-        });
-      }
+        const visitedNmFiles = new Set<string>();
+        const scannedNmEntries: Array<{
+          readonly entryReal: string;
+          readonly relFile: string;
+          readonly entrySrc: string;
+          readonly nestedMachineSpecs: ReadonlySet<string>;
+          readonly resolvedRelSpecs: ReadonlyMap<string, string>;
+        }> = [];
+        let touchesBrainfsm = declaresBrainfsmDep;
+        let readableEntryCount = 0;
+        let hadReadError = false;
 
-      if (
-        pkgProbeQueue.length > 0 &&
-        visitedNmFiles.size >= MAX_PACKAGE_WRAPPER_PROBE_FILES &&
-        (declaresBrainfsmDep || mentionsBrainfsm)
-      ) {
-        machineBarePackages.add(pkgName);
-        machineBarePackagesByReal.add(candidatePkgReal);
-        allOffences.push({
-          file: `node_modules/${pkgName}`,
-          machineName: "<module-evasion>",
-          reason: `package "${pkgName}" exceeded ${MAX_PACKAGE_WRAPPER_PROBE_FILES} internal module hops while referencing brainfsm (refusing unaudited wrapper graph)`,
-        });
+        while (pkgProbeQueue.length > 0 && visitedNmFiles.size < MAX_PACKAGE_WRAPPER_PROBE_FILES) {
+          const nextEntry = pkgProbeQueue.shift();
+          if (nextEntry === undefined) break;
+          let entryReal: string;
+          try {
+            const stEntry = await stat(nextEntry);
+            if (!stEntry.isFile()) {
+              const probed = await probeModuleFileCandidates(nextEntry, stat, realpath);
+              if (probed === null) continue;
+              entryReal = probed;
+            } else {
+              entryReal = await realpath(nextEntry);
+            }
+          } catch {
+            const probed = await probeModuleFileCandidates(nextEntry, stat, realpath);
+            if (probed === null) continue;
+            entryReal = probed;
+          }
+          if (visitedNmFiles.has(entryReal)) continue;
+          visitedNmFiles.add(entryReal);
+          try {
+            const entrySrc = await readFile(entryReal, "utf8");
+            readableEntryCount++;
+            if (
+              !declaresBrainfsmDep &&
+              !entrySrc.includes("brainfsm") &&
+              !entrySrc.includes("defineMachine") &&
+              !entrySrc.includes("import") &&
+              !entrySrc.includes("require") &&
+              !entrySrc.includes("export") &&
+              !entrySrc.includes("\\u") &&
+              !entrySrc.includes("\\x")
+            ) {
+              continue;
+            }
+            const mayContainDirectOrEscapedRef =
+              declaresBrainfsmDep ||
+              entrySrc.includes("brainfsm") ||
+              entrySrc.includes("defineMachine") ||
+              entrySrc.includes("\\u") ||
+              entrySrc.includes("\\x");
+            const extractedSpecs = mayContainDirectOrEscapedRef
+              ? extractModuleSpecifiersLexed(entrySrc)
+              : extractModuleSpecifiersFast(entrySrc);
+            let codeMentionsBrainfsm = false;
+            if (mayContainDirectOrEscapedRef && extractedSpecs.nonCommentCode !== undefined) {
+              const decodedCode = decodeCodePointEscapes(extractedSpecs.nonCommentCode);
+              const specMentionsBrainfsm = extractedSpecs.bare.some(
+                (s) => s === "brainfsm" || s.startsWith("brainfsm/"),
+              );
+              codeMentionsBrainfsm =
+                specMentionsBrainfsm ||
+                decodedCode.includes("brainfsm") ||
+                decodedCode.includes("defineMachine");
+            }
+
+            const nestedMachineSpecs = new Set<string>();
+            for (const nestedBare of extractedSpecs.bare) {
+              const nestedTouches = await inspectBarePackage(
+                dirname(entryReal),
+                nestedBare,
+                depth + 1,
+              );
+              if (nestedTouches) {
+                touchesBrainfsm = true;
+                nestedMachineSpecs.add(nestedBare);
+              }
+            }
+
+            if (declaresBrainfsmDep || codeMentionsBrainfsm || nestedMachineSpecs.size > 0) {
+              touchesBrainfsm = true;
+            }
+
+            const resolvedRelSpecs = new Map<string, string>();
+            for (const relSpec of extractedSpecs.relative) {
+              const resolvedRel = await probeModuleFileCandidates(
+                resolve(dirname(entryReal), stripModuleQueryAndHash(relSpec)),
+                stat,
+                realpath,
+              );
+              if (resolvedRel !== null) {
+                resolvedRelSpecs.set(relSpec, resolvedRel);
+                if (!visitedNmFiles.has(resolvedRel)) {
+                  pkgProbeQueue.push(resolvedRel);
+                }
+              }
+            }
+            const nmRel = relative(candidatePkgReal, entryReal).split(sep).join("/");
+            const relFile =
+              nmRel && !nmRel.startsWith("..")
+                ? `node_modules/${pkgName}/${nmRel}`
+                : `node_modules/${pkgName}`;
+            scannedNmEntries.push({
+              entryReal,
+              relFile,
+              entrySrc,
+              nestedMachineSpecs,
+              resolvedRelSpecs,
+            });
+          } catch {
+            hadReadError = true;
+          }
+        }
+
+        let canExportWrapper = false;
+        if (touchesBrainfsm) {
+          const nmWrapperReals = new Set<string>();
+          let nmChanged = true;
+          while (nmChanged) {
+            nmChanged = false;
+            for (const nmEntry of scannedNmEntries) {
+              if (nmWrapperReals.has(nmEntry.entryReal)) continue;
+              const entryKnown = new Set<string>(nmEntry.nestedMachineSpecs);
+              for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
+                if (nmWrapperReals.has(targetReal)) entryKnown.add(spec);
+              }
+              const prelimNm = scanCorrelatedMachinesInSourceInternal(
+                nmEntry.relFile,
+                nmEntry.entrySrc,
+                entryKnown.size > 0 ? entryKnown : undefined,
+              );
+              if (prelimNm.offences.some((o) => WRAPPER_CAPABLE_OFFENCE_NAMES.has(o.machineName))) {
+                nmWrapperReals.add(nmEntry.entryReal);
+                nmChanged = true;
+              }
+            }
+          }
+          for (const nmEntry of scannedNmEntries) {
+            const entryKnown = new Set<string>(nmEntry.nestedMachineSpecs);
+            for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
+              if (nmWrapperReals.has(targetReal)) entryKnown.add(spec);
+            }
+            const report = scanCorrelatedMachinesInSourceInternal(
+              nmEntry.relFile,
+              nmEntry.entrySrc,
+              entryKnown.size > 0 ? entryKnown : undefined,
+            );
+            for (const off of report.offences) {
+              if (WRAPPER_CAPABLE_OFFENCE_NAMES.has(off.machineName)) {
+                canExportWrapper = true;
+              }
+              allOffences.push({
+                file: `node_modules/${pkgName}`,
+                machineName: off.machineName,
+                reason: off.reason,
+              });
+            }
+          }
+        }
+
+        if (declaresBrainfsmDep && (readableEntryCount === 0 || hadReadError)) {
+          canExportWrapper = true;
+          allOffences.push({
+            file: `node_modules/${pkgName}`,
+            machineName: "<module-evasion>",
+            reason: `package "${pkgName}" declares a brainfsm dependency with missing or unreadable entrypoint files (refusing unaudited wrapper package)`,
+          });
+        }
+
+        if (
+          pkgProbeQueue.length > 0 &&
+          visitedNmFiles.size >= MAX_PACKAGE_WRAPPER_PROBE_FILES &&
+          touchesBrainfsm
+        ) {
+          canExportWrapper = true;
+          allOffences.push({
+            file: `node_modules/${pkgName}`,
+            machineName: "<module-evasion>",
+            reason: `package "${pkgName}" exceeded ${MAX_PACKAGE_WRAPPER_PROBE_FILES} internal module hops while referencing brainfsm (refusing unaudited wrapper graph)`,
+          });
+        }
+
+        bareSpecResultCache.set(cacheKey, canExportWrapper);
+        return canExportWrapper;
+      } finally {
+        inProgressBareSpecs.delete(cacheKey);
       }
-      return;
     }
+    return false;
   }
 
   const isInsideRootReal = (candidateReal: string): boolean =>
@@ -1802,6 +2137,7 @@ export async function scanCorrelatedMachines(
     readonly resolvedSpecToReal: Map<string, string>;
     readonly unresolvedSpecs: string[];
     readonly bareSpecs: string[];
+    readonly machineBareSpecs: ReadonlySet<string>;
   }
 
   const loadedModules = new Map<string, LoadedModuleRecord>();
@@ -1830,8 +2166,13 @@ export async function scanCorrelatedMachines(
     const fromDir = dirname(item.absPath);
 
     for (const spec of prelim.localModuleSpecifiers ?? []) {
-      if (spec.startsWith("./") || spec.startsWith("../")) {
-        const foundReal = await probeModuleFileCandidates(resolve(fromDir, spec), stat, realpath);
+      const cleanSpec = stripModuleQueryAndHash(spec);
+      if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../")) {
+        const foundReal = await probeModuleFileCandidates(
+          resolve(fromDir, cleanSpec),
+          stat,
+          realpath,
+        );
         if (foundReal === null) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
           continue;
@@ -1851,7 +2192,7 @@ export async function scanCorrelatedMachines(
         }
       } else {
         const aliasRes = await resolvePathAliasOrSubpathSpecifier(
-          spec,
+          cleanSpec,
           fromDir,
           rootReal,
           tsPaths,
@@ -1875,7 +2216,7 @@ export async function scanCorrelatedMachines(
               });
             }
           }
-        } else if (aliasRes.matchedRule || isLikelyPathAliasSpecifier(spec)) {
+        } else if (aliasRes.matchedRule || isLikelyPathAliasSpecifier(cleanSpec)) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
         } else {
           bareSpecs.push(spec);
@@ -1886,8 +2227,9 @@ export async function scanCorrelatedMachines(
     // Also check if any `bareSpecs` match a custom `tsconfig.json` `paths` pattern (e.g. `"fsm-alias": ["./src/lib/fsm.ts"]`)
     const remainingBareSpecs: string[] = [];
     for (const bare of bareSpecs) {
+      const cleanBare = stripModuleQueryAndHash(bare);
       const aliasRes = await resolvePathAliasOrSubpathSpecifier(
-        bare,
+        cleanBare,
         fromDir,
         rootReal,
         tsPaths,
@@ -1918,8 +2260,11 @@ export async function scanCorrelatedMachines(
       }
     }
 
+    const modMachineBareSpecs = new Set<string>();
     for (const bare of remainingBareSpecs) {
-      await inspectBarePackage(fromDir, bare);
+      if (await inspectBarePackage(fromDir, bare)) {
+        modMachineBareSpecs.add(bare);
+      }
     }
 
     loadedModules.set(item.realPath, {
@@ -1932,45 +2277,18 @@ export async function scanCorrelatedMachines(
       resolvedSpecToReal,
       unresolvedSpecs,
       bareSpecs: remainingBareSpecs,
+      machineBareSpecs: modMachineBareSpecs,
     });
   }
 
   // Pass 2: Distinguish (a) external/excluded modules that actually touch runtime brainfsm or dynamic loaders
   // (using code tokens, ignoring comments and `import type`), and (b) wrapper/barrel modules whose exports
   // could alias `defineMachine` (any module with wrapper/alias/evasion offences, NOT compliant Machine-instance modules).
-  const WRAPPER_CAPABLE_OFFENCE_NAMES = new Set([
-    "<module-evasion>",
-    "<unaccounted-reference>",
-    "<namespace-evasion>",
-    "<dynamic>",
-    "<dynamic-evasion>",
-    "<lexer>",
-    "<lexer-parity>",
-  ]);
 
-  const moduleTouchesRuntimeMachineOrEvasion = (
-    mod: {
-      readonly relPath: string;
-      readonly source: string;
-      readonly bareSpecs: readonly string[];
-      readonly discoveredInRoot: boolean;
-    },
-    wrapperPaths: ReadonlySet<string>,
-    resolvedMap: ReadonlyMap<string, string>,
+  const lexedTokensTouchRuntimeOrEvasion = (
+    lexRes: LexResult,
+    discoveredInRoot: boolean,
   ): boolean => {
-    if (mod.bareSpecs.some((b) => machineBarePackages.has(parsePackageName(b)))) {
-      return true;
-    }
-    for (const targetReal of resolvedMap.values()) {
-      if (wrapperPaths.has(targetReal)) return true;
-    }
-    const isJsOnly = /\.(?:cjs|mjs|js|jsx)$/i.test(mod.relPath);
-    const lexRes = lexTypeScriptNonCode(mod.source, {
-      jsx: mod.relPath.endsWith(".tsx") || mod.relPath.endsWith(".jsx"),
-      htmlComments: /\.(?:cjs|cts|js|jsx)$/i.test(mod.relPath),
-      ts: !isJsOnly,
-      cjs: /\.(?:cjs|cts)$/i.test(mod.relPath),
-    });
     if (!lexRes.ok) return true;
     const modTokens = tokenizeCleanCode(lexRes.code, lexRes.stringLiterals);
     const modParamSpans = collectParamListSpans(modTokens, lexRes.code);
@@ -1978,28 +2296,31 @@ export async function scanCorrelatedMachines(
     for (let i = 0; i < modTokens.length; i++) {
       const tk = modTokens[i];
       if (!tk || modTypeIndices.has(i)) continue;
-      if (tk.kind === "str" && (tk.text === "brainfsm" || tk.text.startsWith("brainfsm/"))) {
-        // Ignore `import type ... from "brainfsm"` and `export type ... from "brainfsm"`
-        let back = i - 1;
-        if (modTokens[back]?.text === "from") back--;
-        while (
-          back >= 0 &&
-          modTokens[back]?.text !== "import" &&
-          modTokens[back]?.text !== "export" &&
-          modTokens[back]?.text !== ";"
-        ) {
-          back--;
+      if (tk.kind === "str") {
+        const cleanTk = stripModuleQueryAndHash(tk.text);
+        if (cleanTk === "brainfsm" || cleanTk.startsWith("brainfsm/")) {
+          // Ignore `import type ... from "brainfsm"` and `export type ... from "brainfsm"`
+          let back = i - 1;
+          if (modTokens[back]?.text === "from") back--;
+          while (
+            back >= 0 &&
+            modTokens[back]?.text !== "import" &&
+            modTokens[back]?.text !== "export" &&
+            modTokens[back]?.text !== ";"
+          ) {
+            back--;
+          }
+          const stmtKw = modTokens[back]?.text;
+          const isPureTypeImportOrExport =
+            (stmtKw === "import" || stmtKw === "export") &&
+            modTokens[back + 1]?.text === "type" &&
+            modTokens[back + 2]?.text !== "from";
+          if (!isPureTypeImportOrExport) return true;
         }
-        const stmtKw = modTokens[back]?.text;
-        const isPureTypeImportOrExport =
-          (stmtKw === "import" || stmtKw === "export") &&
-          modTokens[back + 1]?.text === "type" &&
-          modTokens[back + 2]?.text !== "from";
-        if (!isPureTypeImportOrExport) return true;
       }
       if (tk.kind === "id") {
         if (tk.text === "defineMachine") return true;
-        if (!mod.discoveredInRoot) {
+        if (!discoveredInRoot) {
           if (FORBIDDEN_DYNAMIC_EXEC_IDS.has(tk.text) || tk.text === "Function") return true;
           if (tk.text === "_load" || tk.text === "_compile") return true;
         }
@@ -2008,20 +2329,52 @@ export async function scanCorrelatedMachines(
     return false;
   };
 
+  const moduleTouchesRuntimeMachineOrEvasion = (
+    mod: {
+      readonly relPath: string;
+      readonly source: string;
+      readonly machineBareSpecs: ReadonlySet<string>;
+      readonly discoveredInRoot: boolean;
+    },
+    wrapperPaths: ReadonlySet<string>,
+    resolvedMap: ReadonlyMap<string, string>,
+  ): boolean => {
+    if (mod.machineBareSpecs.size > 0) {
+      return true;
+    }
+    for (const targetReal of resolvedMap.values()) {
+      if (wrapperPaths.has(targetReal)) return true;
+    }
+    const isJsOnly = /\.(?:cjs|mjs|js|jsx)$/i.test(mod.relPath);
+    const isAmbiguousJsx = /\.(?:cjs|mjs|js)$/i.test(mod.relPath) && mod.source.includes("<");
+    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(mod.relPath);
+    const cjs = /\.(?:cjs|cts)$/i.test(mod.relPath);
+    if (isAmbiguousJsx) {
+      const l1 = lexTypeScriptNonCode(mod.source, { jsx: false, htmlComments, ts: false, cjs });
+      const l2 = lexTypeScriptNonCode(mod.source, { jsx: true, htmlComments, ts: false, cjs });
+      if (!l1.ok && !l2.ok) return true;
+      if (l1.ok && lexedTokensTouchRuntimeOrEvasion(l1, mod.discoveredInRoot)) return true;
+      if (l2.ok && lexedTokensTouchRuntimeOrEvasion(l2, mod.discoveredInRoot)) return true;
+      return false;
+    }
+    const lexRes = lexTypeScriptNonCode(mod.source, {
+      jsx: mod.relPath.endsWith(".tsx") || mod.relPath.endsWith(".jsx"),
+      htmlComments,
+      ts: !isJsOnly,
+      cjs,
+    });
+    return lexedTokensTouchRuntimeOrEvasion(lexRes, mod.discoveredInRoot);
+  };
+
   const wrapperModuleRealPaths = new Set<string>();
   const buildKnownSpecsForModule = (mod: {
     readonly resolvedSpecToReal: ReadonlyMap<string, string>;
-    readonly bareSpecs: readonly string[];
+    readonly machineBareSpecs: ReadonlySet<string>;
   }): Set<string> => {
-    const specs = new Set<string>();
+    const specs = new Set<string>(mod.machineBareSpecs);
     for (const [spec, targetReal] of mod.resolvedSpecToReal) {
       if (wrapperModuleRealPaths.has(targetReal)) {
         specs.add(spec);
-      }
-    }
-    for (const bare of mod.bareSpecs) {
-      if (machineBarePackages.has(parsePackageName(bare))) {
-        specs.add(bare);
       }
     }
     return specs;

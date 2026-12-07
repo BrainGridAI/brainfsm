@@ -15,32 +15,31 @@ import type {
 
 const freeze = Object.freeze;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
+const defSym = <T extends object>(o: T, value: unknown): T =>
+  Object.defineProperty(o, INTERNAL_SYMBOL, { value });
 const EMPTY_FROZEN: readonly never[] = freeze([]);
 const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
-const toStr = {}.toString;
+const toStr = CONTEXT_MARKER.toString;
 const wsAdd = WeakSet.prototype.add;
-let REGISTRY = (globalThis as unknown as Record<symbol, unknown>)[INTERNAL_SYMBOL];
+const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
+let REGISTRY = gDesc && !(gDesc.writable || gDesc.configurable) ? gDesc.value : 0;
 if (!(REGISTRY instanceof WeakSet) || Object.getPrototypeOf(REGISTRY) !== WeakSet.prototype) {
   REGISTRY = new WeakSet();
   try {
-    Object.defineProperty(globalThis, INTERNAL_SYMBOL, { value: REGISTRY });
+    defSym(globalThis, REGISTRY);
   } catch {}
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? Array.from(v) : null);
+  !!v && typeof v === "object" && !Array.isArray(v);
+const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? [...v] : null);
 const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
-export function context<Ctx>(): ContextMarker<Ctx> {
-  return CONTEXT_MARKER as ContextMarker<Ctx>;
-}
+export const context = <Ctx>(): ContextMarker<Ctx> => CONTEXT_MARKER as ContextMarker<Ctx>;
 
-export function payload<P>(): PayloadMarker<P> {
-  return PAYLOAD_MARKER as PayloadMarker<P>;
-}
+export const payload = <P>(): PayloadMarker<P> => PAYLOAD_MARKER as PayloadMarker<P>;
 
 interface CompiledBranch<State extends string, Event extends string, Ctx, Effect extends string> {
   readonly guard:
@@ -60,294 +59,295 @@ export function defineMachine<
 ): Machine<State, Extract<keyof EventsMap, string>, Ctx, Effect, Terminal, EventsMap> {
   type Event = Extract<keyof EventsMap, string>;
 
-  const rawNameVal = own(config, "name");
-  const name = typeof rawNameVal === "string" ? rawNameVal.trim() : "";
+  let name = "";
   const fail = (d: string) => new InvalidMachineDefinitionError(name || "<unnamed>", d);
   const inv = (w: string) => fail(`invalid ${w}`);
-  const str = (v: unknown): string => {
-    try {
-      return `${v}`;
-    } catch {
-      return "[object]";
-    }
-  };
-  const reqState = (label: string, st: unknown): State => {
-    if (typeof st !== "string" || stateLookup[st] === undefined) {
-      throw fail(`${label} "${str(st)}" unknown`);
-    }
-    return st as State;
-  };
+  try {
+    const rawNameVal = own(config, "name");
+    name = typeof rawNameVal === "string" ? rawNameVal.trim() : "";
+    if (!name) throw fail("blank name");
 
-  if (!name) throw fail("blank name");
-  const rawEvents = own(config, "events");
-  if (!isObj(rawEvents)) throw inv("events");
-  const eventList = Object.keys(rawEvents) as Event[];
-  if (!eventList.length) throw fail("empty events");
+    const rawEvents = own(config, "events");
+    if (!isObj(rawEvents)) throw inv("events");
+    const eventList = Object.keys(rawEvents) as Event[];
+    if (!eventList.length) throw fail("empty events");
 
-  const rawTransitions = own(config, "transitions");
-  if (!isObj(rawTransitions)) throw inv("transitions");
-  const stateList = Object.keys(rawTransitions) as State[];
-  if (!stateList.length) throw fail("empty transitions");
+    const rawTransitions = own(config, "transitions");
+    if (!isObj(rawTransitions)) throw inv("transitions");
+    const stateList = Object.keys(rawTransitions) as State[];
+    if (!stateList.length) throw fail("empty transitions");
 
-  const rawCorrelate = own<MachineConfig<Ctx, EventsMap, State, Effect, Terminal>["correlate"]>(
-    config,
-    "correlate",
-  );
-  if (rawCorrelate !== undefined && typeof rawCorrelate !== "function") {
-    throw inv("correlate");
-  }
-
-  const stateLookup: Record<string, number | undefined> = Object.create(null);
-  stateList.forEach((st, i) => {
-    stateLookup[st] = i;
-  });
-
-  const eventLookup: Record<string, number | undefined> = Object.create(null);
-  const eventRequiresPayload = eventList.map((ev, i) => {
-    eventLookup[ev] = i;
-    const m = rawEvents[ev];
-    if (m !== null && own(m, "__payload") !== true) {
-      throw inv(`event "${ev}"`);
-    }
-    return m !== null;
-  });
-
-  const initialState = reqState("initial", own(config, "initial"));
-
-  const terminalSet = new Set<string>();
-  const rawTerminal = own(config, "terminal");
-  if (rawTerminal !== undefined) {
-    const termSnap = snapArr(rawTerminal);
-    if (!termSnap) throw inv("terminal");
-    for (const term of termSnap) terminalSet.add(reqState("terminal", term));
-  }
-
-  const E = eventList.length;
-  const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
-  const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
-  const failCells: Array<TransitionFailure<State, Event> | undefined> = [];
-  const failSingle = <Ev extends Event>(
-    from: State,
-    event: Ev,
-    reason: "NO_TRANSITION" | "GUARD_BLOCKED",
-  ): TransitionFailure<State, Ev> => freeze({ ok: false as const, from, event, reason });
-
-  const rawEdges: InternalEdgeDescriptor[] = [];
-
-  const install = (
-    fromState: string,
-    sIdx: number,
-    eventName: string,
-    rawBranches: unknown,
-    shared: boolean,
-  ) => {
-    const eIdx = eventLookup[eventName];
-    if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
-    if (rawBranches === undefined) return;
-    if (terminalSet.has(fromState)) {
-      throw fail(`terminal "${fromState}" has "${eventName}"`);
-    }
-    const branchSnap = snapArr(rawBranches);
-    if (!branchSnap?.length) {
-      throw fail(`empty "${fromState}"."${eventName}"`);
-    }
-    const cellIdx = sIdx * E + eIdx;
-    if (cells[cellIdx] !== undefined) {
-      throw fail(`duplicate "${fromState}"."${eventName}"`);
+    const rawCorrelate = own<MachineConfig<Ctx, EventsMap, State, Effect, Terminal>["correlate"]>(
+      config,
+      "correlate",
+    );
+    if (rawCorrelate !== undefined && typeof rawCorrelate !== "function") {
+      throw inv("correlate");
     }
 
-    const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
-      const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
-      const toState = reqState(`target on ${loc}`, own(rawBranch, "to"));
-      const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(rawBranch, "guard");
-      if (rawGuard !== undefined && typeof rawGuard !== "function") {
-        throw inv(`guard on ${loc}`);
-      }
-      const rawEffects = own(rawBranch, "effects");
-      const snap = rawEffects === undefined ? [] : snapArr<Effect>(rawEffects);
-      if (!snap?.every((ef) => typeof ef === "string")) {
-        throw inv(`effects on ${loc}`);
-      }
-
-      const effects = freeze(snap);
-      const result: TransitionSuccess<State, Event, Effect> = freeze({
-        ok: true as const,
-        from: fromState as State,
-        event: eventName as Event,
-        to: toState,
-        effects,
-      });
-      const guard = rawGuard ?? null;
-      rawEdges.push(
-        freeze({
-          from: fromState,
-          to: toState,
-          event: eventName,
-          branchIndex,
-          guard,
-          effects,
-          shared,
-        }),
-      );
-      return freeze({ guard, result });
+    const stateLookup: Record<string, number | undefined> = Object.create(null);
+    stateList.forEach((st, i) => {
+      stateLookup[st] = i;
     });
 
-    const firstBranch = compiledBranches[0];
-    const unconditional =
-      compiledBranches.length === 1 && firstBranch?.guard === null ? firstBranch.result : undefined;
-    unconditionalCells[cellIdx] = unconditional;
-    if (unconditional === undefined) {
-      failCells[cellIdx] = failSingle(fromState as State, eventName as Event, "GUARD_BLOCKED");
+    const reqState = (st: unknown): State => {
+      if (typeof st !== "string" || stateLookup[st] === undefined) {
+        throw fail(`unknown state "${typeof st === "string" ? st : "?"}"`);
+      }
+      return st as State;
+    };
+
+    const eventLookup: Record<string, number | undefined> = Object.create(null);
+    const eventRequiresPayload = eventList.map((ev, i) => {
+      eventLookup[ev] = i;
+      const m = rawEvents[ev];
+      if (m !== null && own(m, "__payload") !== true) {
+        throw inv(`event "${ev}"`);
+      }
+      return m !== null;
+    });
+
+    const initialState = reqState(own(config, "initial"));
+
+    const terminalSet = new Set<string>();
+    const rawTerminal = own(config, "terminal");
+    if (rawTerminal !== undefined) {
+      const termSnap = snapArr(rawTerminal);
+      if (!termSnap) throw inv("terminal");
+      for (const term of termSnap) terminalSet.add(reqState(term));
     }
-    cells[cellIdx] = freeze(compiledBranches);
-  };
 
-  const installMap = (sName: string, rawMap: unknown, shared: boolean) => {
-    if (!isObj(rawMap)) throw inv(shared ? "shared" : `state "${sName}"`);
-    const sIdx = stateLookup[sName] as number;
-    for (const evName of Object.keys(rawMap)) install(sName, sIdx, evName, rawMap[evName], shared);
-  };
+    const E = eventList.length;
+    const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
+    const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
+    const failCells: Array<TransitionFailure<State, Event> | undefined> = [];
+    const failSingle = <Ev extends Event>(
+      from: State,
+      event: Ev,
+      reason: "NO_TRANSITION" | "GUARD_BLOCKED",
+    ): TransitionFailure<State, Ev> => freeze({ ok: false as const, from, event, reason });
+    const rawEdges: InternalEdgeDescriptor[] = [];
 
-  for (const sName of stateList) installMap(sName, rawTransitions[sName], false);
+    const install = (
+      fromState: string,
+      sIdx: number,
+      eventName: string,
+      rawBranches: unknown,
+      shared: boolean,
+    ) => {
+      const eIdx = eventLookup[eventName];
+      if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
+      if (rawBranches === undefined) return;
+      if (terminalSet.has(fromState)) {
+        throw fail(`terminal "${fromState}" has "${eventName}"`);
+      }
+      const branchSnap = snapArr(rawBranches);
+      if (!branchSnap?.length) {
+        throw fail(`empty "${fromState}"."${eventName}"`);
+      }
+      const cellIdx = sIdx * E + eIdx;
+      if (cells[cellIdx] !== undefined) {
+        throw fail(`duplicate "${fromState}"."${eventName}"`);
+      }
 
-  const rawShared = own(config, "shared");
-  if (rawShared !== undefined) {
-    const sharedSnap = snapArr(rawShared);
-    if (!sharedSnap) throw inv("shared");
-    for (const block of sharedSnap) {
-      const fromSnap = snapArr(own(block, "from"));
-      const rawOn = own(block, "on");
-      if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      for (const f of fromSnap) installMap(reqState("shared", f), rawOn, true);
-    }
-  }
-
-  const staticValidEvents = stateList.map((sName, s) =>
-    freeze(
-      eventList.filter((evName, e) => {
-        const idx = s * E + e;
-        if (cells[idx] !== undefined) return true;
-        failCells[idx] = failSingle(sName, evName, "NO_TRANSITION");
-        return false;
-      }),
-    ),
-  );
-
-  const transitionFast = <Ev extends Event>(
-    state: State,
-    event: Ev,
-    ctx: Ctx,
-    payloadVal: unknown,
-    onGuardErr?: (err: unknown) => void,
-  ): TransitionResult<State, Ev, Effect> => {
-    const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
-    const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
-    if (sIdx === undefined || eIdx === undefined) {
-      return failSingle(state, event, "NO_TRANSITION");
-    }
-    const cellIdx = sIdx * E + eIdx;
-    const direct = unconditionalCells[cellIdx];
-    if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
-    const branches = cells[cellIdx];
-    if (branches === undefined) {
-      return failCells[cellIdx] as TransitionFailure<State, Ev>;
-    }
-    let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
-    for (const b of branches) {
-      const guardFn = b.guard;
-      if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
-      try {
-        input ??= freeze({ ctx, event, payload: payloadVal });
-        const ok: unknown = guardFn(input);
-        if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
-        if (ok !== false) {
-          try {
-            if (toStr.call(ok) === "[object Promise]") {
-              (ok as Promise<unknown>).catch(() => {});
-            }
-          } catch {}
-          throw new TypeError("non-boolean guard");
+      const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
+        const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
+        const toState = reqState(own(rawBranch, "to"));
+        const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
+          rawBranch,
+          "guard",
+        );
+        if (rawGuard !== undefined && typeof rawGuard !== "function") {
+          throw inv(`guard on ${loc}`);
         }
-      } catch (err) {
-        if (onGuardErr) onGuardErr(err);
-        return failCells[cellIdx] as TransitionFailure<State, Ev>;
+        const rawEffects = own(rawBranch, "effects");
+        const snap = rawEffects === undefined ? [] : snapArr<Effect>(rawEffects);
+        if (!snap?.every((ef) => typeof ef === "string")) {
+          throw inv(`effects on ${loc}`);
+        }
+
+        const effects = freeze(snap);
+        const result: TransitionSuccess<State, Event, Effect> = freeze({
+          ok: true as const,
+          from: fromState as State,
+          event: eventName as Event,
+          to: toState,
+          effects,
+        });
+        const guard = rawGuard ?? null;
+        rawEdges.push(
+          freeze({
+            from: fromState,
+            to: toState,
+            event: eventName,
+            branchIndex,
+            guard,
+            effects,
+            shared,
+          }),
+        );
+        return freeze({ guard, result });
+      });
+
+      const firstBranch = compiledBranches[0];
+      unconditionalCells[cellIdx] =
+        compiledBranches.length === 1 && firstBranch?.guard === null
+          ? firstBranch.result
+          : undefined;
+      failCells[cellIdx] = failSingle(fromState as State, eventName as Event, "GUARD_BLOCKED");
+      cells[cellIdx] = freeze(compiledBranches);
+    };
+
+    const installMap = (sName: string, rawMap: unknown, shared: boolean) => {
+      if (!isObj(rawMap)) throw inv(shared ? "shared" : `state "${sName}"`);
+      const sIdx = stateLookup[sName] as number;
+      for (const evName of Object.keys(rawMap))
+        install(sName, sIdx, evName, rawMap[evName], shared);
+    };
+
+    for (const sName of stateList) installMap(sName, rawTransitions[sName], false);
+
+    const rawShared = own(config, "shared");
+    if (rawShared !== undefined) {
+      const sharedSnap = snapArr(rawShared);
+      if (!sharedSnap) throw inv("shared");
+      for (const block of sharedSnap) {
+        const fromSnap = snapArr(own(block, "from"));
+        const rawOn = own(block, "on");
+        if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
+        for (const f of fromSnap) installMap(reqState(f), rawOn, true);
       }
     }
-    return failCells[cellIdx] as TransitionFailure<State, Ev>;
-  };
 
-  const evaluateDetailed = <Ev extends Event>(
-    state: State,
-    event: Ev,
-    ctx: Ctx,
-    payloadVal: unknown,
-  ): InternalEvaluation<State, Ev, Effect> => {
-    let errBox: { guardError: unknown } | undefined;
-    const result = transitionFast(state, event, ctx, payloadVal, (guardError) => {
-      errBox = { guardError };
-    });
-    return { result, ...errBox };
-  };
-
-  const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {
-    const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
-    if (sIdx === undefined) return EMPTY_FROZEN;
-    if (ctx === undefined) return staticValidEvents[sIdx] as readonly Event[];
-    return freeze(
-      eventList.filter(
-        (ev, e) =>
-          cells[sIdx * E + e] !== undefined &&
-          (eventRequiresPayload[e] || transitionFast(state, ev, ctx, undefined).ok),
+    const staticValidEvents = stateList.map((sName, s) =>
+      freeze(
+        eventList.filter((evName, e) => {
+          const idx = s * E + e;
+          if (cells[idx] !== undefined) return true;
+          failCells[idx] = failSingle(sName, evName, "NO_TRANSITION");
+          return false;
+        }),
       ),
     );
-  };
 
-  const internal: MachineInternal<State, Event, Ctx, Effect> = freeze({
-    correlate: rawCorrelate,
-    edges: freeze(rawEdges),
-    hasPayload: (ev: Event) =>
-      typeof ev === "string" && Boolean(eventRequiresPayload[eventLookup[ev] as number]),
-    evaluate: evaluateDetailed,
-  });
+    const transitionFast = <Ev extends Event>(
+      state: State,
+      event: Ev,
+      ctx: Ctx,
+      payloadVal: unknown,
+      onGuardErr?: (err: unknown) => void,
+    ): TransitionResult<State, Ev, Effect> => {
+      const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
+      const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
+      if (sIdx === undefined || eIdx === undefined) {
+        return failSingle(state, event, "NO_TRANSITION");
+      }
+      const cellIdx = sIdx * E + eIdx;
+      const direct = unconditionalCells[cellIdx];
+      if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
+      const branches = cells[cellIdx];
+      if (branches === undefined) {
+        return failCells[cellIdx] as TransitionFailure<State, Ev>;
+      }
+      let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
+      for (const b of branches) {
+        const guardFn = b.guard;
+        if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
+        try {
+          input ??= freeze({ ctx, event, payload: payloadVal });
+          const ok: unknown = guardFn(input);
+          if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
+          if (ok !== false) {
+            try {
+              if (toStr.call(ok) === "[object Promise]") {
+                (ok as Promise<unknown>).catch(() => {});
+              }
+            } catch {}
+            throw new TypeError("non-boolean guard");
+          }
+        } catch (err) {
+          if (onGuardErr) onGuardErr(err);
+          return failCells[cellIdx] as TransitionFailure<State, Ev>;
+        }
+      }
+      return failCells[cellIdx] as TransitionFailure<State, Ev>;
+    };
 
-  const machine: Machine<State, Event, Ctx, Effect, Terminal, EventsMap> = {
-    name,
-    initial: initialState,
-    states: freeze(stateList),
-    terminal: freeze([...terminalSet] as Terminal[]),
-    events: freeze(eventList),
-    transition: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
-      transitionFast(s, e, ctx, p)) as Machine<
-      State,
-      Event,
-      Ctx,
-      Effect,
-      Terminal,
-      EventsMap
-    >["transition"],
-    assert: ((s: State, e: Event, ctx: Ctx, p?: unknown) => {
-      const { result, guardError } = evaluateDetailed(s, e, ctx, p);
-      if (result.ok) return result;
-      throw result.reason === "NO_TRANSITION"
-        ? new NoTransitionError(name, s, e, validEvents(s))
-        : new GuardBlockedError(name, s, e, guardError);
-    }) as Machine<State, Event, Ctx, Effect, Terminal, EventsMap>["assert"],
-    can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
-      transitionFast(s, e, ctx, p).ok) as Machine<
-      State,
-      Event,
-      Ctx,
-      Effect,
-      Terminal,
-      EventsMap
-    >["can"],
-    validEvents,
-    isTerminal: (s): s is Terminal => terminalSet.has(s),
-  };
+    const evaluateDetailed = <Ev extends Event>(
+      state: State,
+      event: Ev,
+      ctx: Ctx,
+      payloadVal: unknown,
+    ): InternalEvaluation<State, Ev, Effect> => {
+      let errBox: { guardError: unknown } | undefined;
+      return {
+        result: transitionFast(state, event, ctx, payloadVal, (guardError) => {
+          errBox = { guardError };
+        }),
+        ...errBox,
+      };
+    };
 
-  wsAdd.call(
-    REGISTRY as WeakSet<object>,
-    freeze(Object.defineProperty(machine, INTERNAL_SYMBOL, { value: internal })),
-  );
-  return machine;
+    const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {
+      const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
+      if (sIdx === undefined) return EMPTY_FROZEN;
+      if (ctx === undefined) return staticValidEvents[sIdx] as readonly Event[];
+      return freeze(
+        eventList.filter(
+          (ev, e) =>
+            cells[sIdx * E + e] !== undefined &&
+            (eventRequiresPayload[e] || transitionFast(state, ev, ctx, undefined).ok),
+        ),
+      );
+    };
+
+    const internal: MachineInternal<State, Event, Ctx, Effect> = freeze({
+      correlate: rawCorrelate,
+      edges: freeze(rawEdges),
+      hasPayload: (ev: Event) =>
+        typeof ev === "string" && Boolean(eventRequiresPayload[eventLookup[ev] as number]),
+      evaluate: evaluateDetailed,
+    });
+
+    const machine: Machine<State, Event, Ctx, Effect, Terminal, EventsMap> = {
+      name,
+      initial: initialState,
+      states: freeze(stateList),
+      terminal: freeze([...terminalSet] as Terminal[]),
+      events: freeze(eventList),
+      transition: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
+        transitionFast(s, e, ctx, p)) as Machine<
+        State,
+        Event,
+        Ctx,
+        Effect,
+        Terminal,
+        EventsMap
+      >["transition"],
+      assert: ((s: State, e: Event, ctx: Ctx, p?: unknown) => {
+        const { result, guardError } = evaluateDetailed(s, e, ctx, p);
+        if (result.ok) return result;
+        throw result.reason === "NO_TRANSITION"
+          ? new NoTransitionError(name, s, e, validEvents(s))
+          : new GuardBlockedError(name, s, e, guardError);
+      }) as Machine<State, Event, Ctx, Effect, Terminal, EventsMap>["assert"],
+      can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
+        transitionFast(s, e, ctx, p).ok) as Machine<
+        State,
+        Event,
+        Ctx,
+        Effect,
+        Terminal,
+        EventsMap
+      >["can"],
+      validEvents,
+      isTerminal: (s): s is Terminal => terminalSet.has(s),
+    };
+
+    wsAdd.call(REGISTRY as WeakSet<object>, freeze(defSym(machine, internal)));
+    return machine;
+  } catch (e) {
+    throw e instanceof InvalidMachineDefinitionError ? e : inv("config");
+  }
 }
+defSym(defineMachine, REGISTRY);

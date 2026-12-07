@@ -1,3 +1,4 @@
+import { defineMachine } from "./machine.js";
 import type {
   AnyMachine,
   MachineCtx,
@@ -10,18 +11,8 @@ import type {
 const freeze = Object.freeze;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const wsHas = WeakSet.prototype.has;
-const gReg = globalThis as unknown as Record<symbol, unknown>;
-let MACHINE_REGISTRY = gReg[INTERNAL_SYMBOL] as WeakSet<object> | null;
-try {
-  if (!MACHINE_REGISTRY || Object.getPrototypeOf(MACHINE_REGISTRY) !== WeakSet.prototype) throw 0;
-  wsHas.call(MACHINE_REGISTRY, WeakSet);
-} catch {
-  const fresh = new WeakSet();
-  try {
-    Object.defineProperty(gReg, INTERNAL_SYMBOL, { value: fresh });
-  } catch {}
-  MACHINE_REGISTRY = gReg[INTERNAL_SYMBOL] === fresh ? fresh : null;
-}
+const MACHINE_REGISTRY = Object.getOwnPropertyDescriptor(defineMachine, INTERNAL_SYMBOL)
+  ?.value as WeakSet<object>;
 
 const safeFallbackName = (machine: unknown): string => {
   try {
@@ -67,24 +58,30 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   type Effect = MachineEffect<M>;
 
   let isBranded = false;
+  let internalDesc: PropertyDescriptor | undefined;
   try {
     isBranded =
-      machine !== null &&
-      typeof machine === "object" &&
-      MACHINE_REGISTRY !== null &&
-      wsHas.call(MACHINE_REGISTRY, machine);
+      machine !== null && typeof machine === "object" && wsHas.call(MACHINE_REGISTRY, machine);
+    if (isBranded) {
+      internalDesc = Object.getOwnPropertyDescriptor(machine, INTERNAL_SYMBOL);
+    }
   } catch {
     isBranded = false;
   }
-  if (!isBranded) {
+  if (
+    !isBranded ||
+    !internalDesc ||
+    internalDesc.configurable ||
+    internalDesc.writable ||
+    internalDesc.enumerable ||
+    !("value" in internalDesc)
+  ) {
     throw createError(safeFallbackName(machine));
   }
 
   const fallbackName = safeFallbackName(machine);
 
-  const attached = (machine as unknown as Record<symbol, unknown>)[INTERNAL_SYMBOL] as
-    | MachineInternal<State, Event, Ctx, Effect>
-    | undefined;
+  const attached = internalDesc.value as MachineInternal<State, Event, Ctx, Effect> | undefined;
   if (
     !attached ||
     typeof machine.name !== "string" ||

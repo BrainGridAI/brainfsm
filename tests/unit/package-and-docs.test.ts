@@ -519,6 +519,44 @@ export const r = createRunner(m, {
     for (const [id, code] of snippets.entries()) {
       virtualFiles.set(resolve(virtualDir, `${id}.ts`), code);
     }
+
+    // Also extract and typecheck Quickstart blocks 1-4 from README.md (and run correlation scan on Quickstart block 1)
+    const quickstartSection =
+      readme
+        .split("## 60-Second Quickstart")[1]
+        ?.split("## Architecture and Measured Benchmarks")[0] ?? "";
+    const qsTsBlocks = [...quickstartSection.matchAll(/```ts\n([\s\S]*?)```/g)].map(
+      (m) => m[1] ?? "",
+    );
+    expect(qsTsBlocks).toHaveLength(4);
+    const qsMachineScan = scanCorrelatedMachinesInSource(
+      "machines/research-run.ts",
+      qsTsBlocks[0] ?? "",
+    );
+    expect(qsMachineScan).toEqual({ checkedMachines: 1, offences: [] });
+    virtualFiles.set(resolve(virtualDir, "machines/research-run.ts"), qsTsBlocks[0] ?? "");
+    virtualFiles.set(
+      resolve(virtualDir, "quickstart-ui-and-ci.ts"),
+      `import type { MachineState } from "brainfsm";
+       import { type AdapterFor, createRunner } from "brainfsm/runner";
+       import { type ResearchRunContext, researchRunMachine } from "./machines/research-run.js";
+       declare const run: ResearchRunContext & { readonly status: MachineState<typeof researchRunMachine> };
+       declare const myDatabaseAdapter: AdapterFor<typeof researchRunMachine, { tenantId: string; id: string }, number, ResearchRunContext>;
+       declare const queue: { send(topic: string, key: { tenantId: string; id: string }): Promise<void> };
+       declare const providers: { launch(id: string): Promise<void>; abort(id: string): Promise<void> };
+       declare const synthesizer: { start(id: string): Promise<void>; retry(id: string): Promise<void> };
+       declare const reports: { publish(id: string): Promise<void> };
+       declare const metrics: { increment(metric: string, key: { tenantId: string; id: string }): Promise<void> };
+       export function checkQuickstartUi() {
+         ${qsTsBlocks[1] ?? ""}
+         return [canCancel, allDeclaredEvents, guardPassingEvents];
+       }
+       export async function checkQuickstartRunnerAndCi() {
+         ${(qsTsBlocks[2] ?? "").replace(/import\s+[^\n]+\n/g, "")}
+         return result;
+       }
+       ${(qsTsBlocks[3] ?? "").replace('import { researchRunMachine } from "./machines/research-run.js";', "export async function checkQuickstartCi() {").replace("const diagram = toMermaid(researchRunMachine);", "const diagram = toMermaid(researchRunMachine); return diagram; }")}`,
+    );
     // Verify explicit `undefined` on all optional properties compiles cleanly under exactOptionalPropertyTypes: true
     virtualFiles.set(
       resolve(virtualDir, "exact-optional-props.ts"),
@@ -662,6 +700,13 @@ export const r = createRunner(m, {
     const defaultHost = ts.createCompilerHost(options, true);
     const customHost: ts.CompilerHost = {
       ...defaultHost,
+      directoryExists: (dirName) => {
+        const resolvedDir = resolve(dirName);
+        return (
+          [...virtualFiles.keys()].some((k) => k.startsWith(`${resolvedDir}/`)) ||
+          (defaultHost.directoryExists?.(dirName) ?? false)
+        );
+      },
       fileExists: (fileName) =>
         virtualFiles.has(resolve(fileName)) || defaultHost.fileExists(fileName),
       readFile: (fileName) => virtualFiles.get(resolve(fileName)) ?? defaultHost.readFile(fileName),

@@ -1121,5 +1121,78 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       { effect: "SEND_MAIL", error: new Error("smtp down") },
     ]);
     expect(clearEffErr.message).toBe("[m] Committed; failed: SEND_MAIL");
+
+    // Throwing config getters / Proxy traps wrap as InvalidMachineDefinitionError, and Object.prototype keys are stripped in safeCorrelate
+    expect(() =>
+      defineMachine(
+        new Proxy({} as Parameters<typeof defineMachine>[0], {
+          get() {
+            throw new Error("proxy-config-trap");
+          },
+        }),
+      ),
+    ).toThrowError(InvalidMachineDefinitionError);
+    expect(
+      safeCorrelate(
+        () => ({ __defineGetter__: "drop", constructor: "drop", validKey: "keep" }),
+        {},
+      ),
+    ).toEqual({ validKey: "keep" });
+
+    // Hardened runtime probes: (1) frozen globalThis before import still shares registry across subpaths,
+    // (2) pre-planted writable globalThis[Symbol.for("brainfsm.internal")] is replaced so attackers cannot pre-seed WeakSet,
+    // (3) verifyMachine inspects own property descriptor without invoking Proxy `get` traps.
+    const { execFileSync } = await import("node:child_process");
+    const { resolve: resolvePath } = await import("node:path");
+    const rootDir = resolvePath(import.meta.dirname, "..", "..");
+    const frozenOut = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `Object.freeze(globalThis);
+         const { defineMachine } = await import(${JSON.stringify(resolvePath(rootDir, "dist/index.mjs"))});
+         const { verifyMachine } = await import(${JSON.stringify(resolvePath(rootDir, "dist/testing/index.mjs"))});
+         const { createRunner } = await import(${JSON.stringify(resolvePath(rootDir, "dist/runner/index.mjs"))});
+         const { toMermaid } = await import(${JSON.stringify(resolvePath(rootDir, "dist/mermaid/index.mjs"))});
+         const m = defineMachine({ name: "sesFrozen", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+         verifyMachine(m);
+         const r = createRunner(m, { adapter: { load: async () => null, compareAndSet: async () => ({ applied: false }) } });
+         const mmd = toMermaid(m);
+         let getTrapCalled = false;
+         const trapProxy = new Proxy({}, { get() { getTrapCalled = true; throw new Error("trap"); } });
+         let rejectedTrap = false;
+         try { verifyMachine(trapProxy); } catch { rejectedTrap = true; }
+         process.stdout.write(JSON.stringify({ ok: Boolean(r && mmd.includes("stateDiagram-v2")), getTrapCalled, rejectedTrap }));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(JSON.parse(frozenOut)).toEqual({
+      ok: true,
+      getTrapCalled: false,
+      rejectedTrap: true,
+    });
+
+    const preplantOut = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const attackerSet = new WeakSet();
+         globalThis[Symbol.for("brainfsm.internal")] = attackerSet;
+         const { verifyMachine } = await import(${JSON.stringify(resolvePath(rootDir, "dist/testing/index.mjs"))});
+         const fake = {};
+         Object.defineProperty(fake, Symbol.for("brainfsm.internal"), {
+           value: { name: "fake", initial: "A", states: ["A"], events: ["E"], terminalSet: new Set(["A"]), edges: [], correlate: () => ({}), evaluate: () => ({ ok: false }) },
+           enumerable: false, writable: false, configurable: false,
+         });
+         attackerSet.add(fake);
+         let rejectedPreplant = false;
+         try { verifyMachine(fake); } catch { rejectedPreplant = true; }
+         process.stdout.write(JSON.stringify({ rejectedPreplant }));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(JSON.parse(preplantOut)).toEqual({ rejectedPreplant: true });
   });
 });

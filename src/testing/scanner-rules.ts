@@ -166,29 +166,36 @@ export const EXPRESSION_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
   "default",
 ]);
 
+export function stripModuleQueryAndHash(spec: string): string {
+  return spec.split(/[?#]/, 1)[0] ?? "";
+}
+
 export function isForbiddenUrlModuleSpecifier(spec: string): boolean {
   return /^(?:data|file|https?|blob):/i.test(spec);
 }
 
 export function isForbiddenSourceImportSpecifier(spec: string): boolean {
+  const clean = stripModuleQueryAndHash(spec);
   return (
-    /(?:^|[\\/])__tests__(?:$|[\\/])/.test(spec) ||
-    /\.(?:test|spec)(?:\.[cm]?[jt]sx?)?$/i.test(spec) ||
-    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(spec)
+    /(?:^|[\\/])__tests__(?:$|[\\/])/.test(clean) ||
+    /\.(?:test|spec)(?:\.[cm]?[jt]sx?)?$/i.test(clean) ||
+    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(clean)
   );
 }
 
 export function isStaticAssetSpecifier(spec: string): boolean {
-  return /\.(?:json|css|scss|sass|less|svg|png|jpg|jpeg|gif|webp|avif|ico|wasm|txt|md)(?:$|\?)/i.test(
-    spec,
+  const clean = stripModuleQueryAndHash(spec);
+  return /\.(?:json|css|scss|sass|less|svg|png|jpg|jpeg|gif|webp|avif|ico|wasm|txt|mdx?|html|sql|graphql|gql|woff2?|ttf|otf|mp4|webm|mp3|wav)$/i.test(
+    clean,
   );
 }
 
 export function isDirectBrainfsmModuleSpecifier(spec: string): boolean {
+  const clean = stripModuleQueryAndHash(spec);
   return (
-    spec === "brainfsm" ||
-    spec.startsWith("brainfsm/") ||
-    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(spec)
+    clean === "brainfsm" ||
+    clean.startsWith("brainfsm/") ||
+    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(clean)
   );
 }
 

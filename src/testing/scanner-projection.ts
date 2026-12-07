@@ -450,6 +450,89 @@ export function parseExportedProjections(
   tokens: readonly CodeToken[],
 ): ReadonlyMap<string, ExportedProjectionInfo> {
   const projections = new Map<string, ExportedProjectionInfo>();
+  const locallyExportedNames = new Set<string>();
+  const importedBindingNames = new Set<string>();
+
+  // Pre-pass: collect imported binding names (so `import { corr } from "./x"; export { corr }` stays refused)
+  // and local `export { corr }` lists without `from "..."`.
+  {
+    let preBraceDepth = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i]?.text;
+      if (t === "{") {
+        preBraceDepth++;
+        continue;
+      }
+      if (t === "}") {
+        if (preBraceDepth > 0) preBraceDepth--;
+        continue;
+      }
+      if (preBraceDepth !== 0) continue;
+
+      if (t === "import" && tokens[i + 1]?.text !== "(" && tokens[i + 1]?.text !== ".") {
+        let k = i + 1;
+        while (k < tokens.length && tokens[k]?.text !== ";" && tokens[k]?.kind !== "str") {
+          if (tokens[k]?.text === "{") {
+            const closeImp = findMatchingIndex(tokens, k, "{", "}");
+            if (closeImp === -1) break;
+            for (let m = k + 1; m < closeImp; m++) {
+              const mt = tokens[m];
+              if (!mt || mt.text === "," || mt.text === "type") continue;
+              if (tokens[m + 1]?.text === "as" && tokens[m + 2]?.kind === "id") {
+                importedBindingNames.add(tokens[m + 2]?.text ?? "");
+                m += 2;
+              } else if (mt.kind === "id") {
+                importedBindingNames.add(mt.text);
+              }
+            }
+            k = closeImp + 1;
+            continue;
+          }
+          if (
+            tokens[k]?.kind === "id" &&
+            tokens[k]?.text !== "type" &&
+            tokens[k]?.text !== "from"
+          ) {
+            importedBindingNames.add(tokens[k]?.text ?? "");
+          }
+          k++;
+        }
+        continue;
+      }
+
+      if (t === "export" && tokens[i + 1]?.text === "{") {
+        const closeExp = findMatchingIndex(tokens, i + 1, "{", "}");
+        if (closeExp !== -1 && tokens[closeExp + 1]?.text !== "from") {
+          let m = i + 2;
+          while (m < closeExp) {
+            const item = tokens[m];
+            if (!item || item.text === ",") {
+              m++;
+              continue;
+            }
+            if (item.text === "type" && tokens[m + 1]?.kind === "id") {
+              m += 2;
+              if (tokens[m]?.text === "as") m += 2;
+              continue;
+            }
+            if (item.kind === "id") {
+              if (tokens[m + 1]?.text === "as") {
+                const aliasTok = tokens[m + 2];
+                if (aliasTok?.kind === "id" && aliasTok.text === item.text) {
+                  locallyExportedNames.add(item.text);
+                }
+                m += 3;
+                continue;
+              }
+              locallyExportedNames.add(item.text);
+            }
+            m++;
+          }
+        }
+      }
+    }
+  }
+
   let moduleBraceDepth = 0;
 
   for (let i = 0; i < tokens.length; i++) {
@@ -462,14 +545,29 @@ export function parseExportedProjections(
       if (moduleBraceDepth > 0) moduleBraceDepth--;
       continue;
     }
-    if (moduleBraceDepth !== 0 || curText !== "export") continue;
-    const next = tokens[i + 1];
-    if (!next) continue;
+    if (moduleBraceDepth !== 0) continue;
 
-    if (next.text === "function" && tokens[i + 2]?.kind === "id") {
-      const declIdx = i + 2;
+    let kwTok: CodeToken | undefined;
+    let kwIdx = -1;
+    if (curText === "export") {
+      kwTok = tokens[i + 1];
+      kwIdx = i + 1;
+    } else if (
+      (curText === "function" || curText === "const") &&
+      tokens[i - 1]?.text !== "export" &&
+      tokens[i + 1]?.kind === "id" &&
+      locallyExportedNames.has(tokens[i + 1]?.text ?? "") &&
+      !importedBindingNames.has(tokens[i + 1]?.text ?? "")
+    ) {
+      kwTok = tokens[i];
+      kwIdx = i;
+    }
+    if (!kwTok) continue;
+
+    if (kwTok.text === "function" && tokens[kwIdx + 1]?.kind === "id") {
+      const declIdx = kwIdx + 1;
       const fnName = tokens[declIdx]?.text ?? "";
-      let cursor = skipBalancedAngleBrackets(tokens, i + 3);
+      let cursor = skipBalancedAngleBrackets(tokens, kwIdx + 2);
       if (tokens[cursor]?.text !== "(") continue;
       const closeParen = findMatchingIndex(tokens, cursor, "(", ")");
       if (closeParen === -1) continue;
@@ -484,6 +582,44 @@ export function parseExportedProjections(
         continue;
       }
       cursor = closeParen + 1;
+      if (tokens[cursor]?.text === ":") {
+        cursor++;
+        let angleDepth = 0;
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        while (cursor < tokens.length) {
+          const t = tokens[cursor]?.text ?? "";
+          if (t === "{" && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+            const typeBraceClose = findMatchingIndex(tokens, cursor, "{", "}");
+            const prevText = tokens[cursor - 1]?.text ?? "";
+            const afterCloseText =
+              typeBraceClose !== -1 ? (tokens[typeBraceClose + 1]?.text ?? "") : "";
+            const isTypeBrace =
+              prevText === ":" ||
+              prevText === "|" ||
+              prevText === "&" ||
+              prevText === "?" ||
+              afterCloseText === "{" ||
+              afterCloseText === "|" ||
+              afterCloseText === "&" ||
+              afterCloseText === "[" ||
+              afterCloseText === "?" ||
+              afterCloseText === ":";
+            if (isTypeBrace && typeBraceClose !== -1) {
+              cursor = typeBraceClose + 1;
+              continue;
+            }
+            break;
+          }
+          if (t === "<") angleDepth++;
+          else if (t === ">" && angleDepth > 0) angleDepth--;
+          else if (t === "(") parenDepth++;
+          else if (t === ")" && parenDepth > 0) parenDepth--;
+          else if (t === "[") bracketDepth++;
+          else if (t === "]" && bracketDepth > 0) bracketDepth--;
+          cursor++;
+        }
+      }
       while (cursor < tokens.length && tokens[cursor]?.text !== "{") {
         cursor++;
       }
@@ -515,14 +651,14 @@ export function parseExportedProjections(
       continue;
     }
 
-    if (next.text === "const" && tokens[i + 2]?.kind === "id") {
-      const declIdx = i + 2;
+    if (kwTok.text === "const" && tokens[kwIdx + 1]?.kind === "id") {
+      const declIdx = kwIdx + 1;
       const varName = tokens[declIdx]?.text ?? "";
       let eqIdx = -1;
       let angleDepth = 0;
       let parenDepth = 0;
       let braceDepth = 0;
-      for (let k = i + 3; k < tokens.length; k++) {
+      for (let k = kwIdx + 2; k < tokens.length; k++) {
         const t = tokens[k]?.text ?? "";
         if (t === ";" && angleDepth === 0 && parenDepth === 0 && braceDepth === 0) break;
         if (t === "<") angleDepth++;

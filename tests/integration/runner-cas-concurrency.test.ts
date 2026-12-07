@@ -1939,7 +1939,6 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       const mutRes = await mutRunner.dispatch("k1", "GO", {
         deferEffects: (run) => {
           inlineDeferredPromise = run();
-          return inlineDeferredPromise as unknown as undefined;
         },
       });
       expect(mutRes.ok).toBe(true);
@@ -2025,7 +2024,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       ).rejects.toThrowError(InvalidRunnerConfigError);
       expect(dbCalls).toBe(0);
 
-      // Multi-call `deferEffects` returning the first issued deferred promise (`p1`) succeeds without false warnings
+      // Multi-call `run()` inside synchronous `deferEffects` returns the memoized promise (`p1 === p2`),
+      // whereas returning `run()` (`deferEffects: (run) => run()`) disarms effects and rejects with InvalidRunnerConfigError
       const multiDeferLogs = createSpyLogger();
       const multiDeferRunner = createRunner(classMachine, {
         adapter: {
@@ -2041,13 +2041,74 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         deferEffects: (run) => {
           firstIssued = run();
           secondIssued = run();
-          return firstIssued as unknown as undefined;
         },
       });
       expect(multiRes.ok).toBe(true);
       await Promise.all([firstIssued, secondIssued]);
       expect(multiDeferLogs.warns).toEqual([]);
       expect(handlers.sent.filter((x) => x === "mail:99")).toEqual(["mail:99"]);
+
+      handlers.sent.length = 0;
+      const returnedPromiseLogs = createSpyLogger();
+      const returnedPromiseRunner = createRunner(classMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: { id: "100" }, row: { id: "100" } }),
+          compareAndSet: async () => ({ applied: true as const, row: { id: "100" } }),
+        },
+        effects: handlers,
+        logger: returnedPromiseLogs,
+      });
+      await expect(
+        returnedPromiseRunner.dispatch("100", "GO", {
+          deferEffects: ((run: () => Promise<void>) => run()) as unknown as (
+            run: () => Promise<void>,
+          ) => void,
+        }),
+      ).rejects.toThrowError(InvalidRunnerConfigError);
+      expect(handlers.sent).toEqual([]);
+      expect(returnedPromiseLogs.infos).toEqual([]);
+      expect(returnedPromiseLogs.warns).toHaveLength(1);
+
+      // Effect-free transition (`effects: []`) with `deferEffects` stages the commit log until the deferred callback runs,
+      // and colliding control-char correlation keys (`id\n1` vs `id\r1`) are disambiguated (`id_1`, `id_1#2`)
+      const noEffectMachine = defineMachine({
+        name: "effectFreeDefer",
+        context: context<{ readonly a: string; readonly b: string }>(),
+        correlate: (c) => ({ "k\n1": c.a, "k\r1": c.b }),
+        events: { STEP: null },
+        initial: "A",
+        transitions: {
+          A: { STEP: [{ to: "B" }] },
+          B: {},
+        },
+      });
+      const noEffectLogs = createSpyLogger();
+      const noEffectRunner = createRunner(noEffectMachine, {
+        adapter: {
+          load: async () => ({
+            state: "A" as const,
+            ctx: { a: "first", b: "second" },
+            row: { ok: true },
+          }),
+          compareAndSet: async () => ({ applied: true as const, row: { ok: true } }),
+        },
+        logger: noEffectLogs,
+      });
+      let stagedCommitLogThunk: (() => Promise<void>) | undefined;
+      const noEffectRes = await noEffectRunner.dispatch("k1", "STEP", {
+        deferEffects: (run) => {
+          stagedCommitLogThunk = run;
+        },
+      });
+      expect(noEffectRes).toMatchObject({ ok: true, to: "B", effects: [] });
+      expect(noEffectLogs.infos).toEqual([]);
+      expect(stagedCommitLogThunk).toBeTypeOf("function");
+      await stagedCommitLogThunk?.();
+      expect(noEffectLogs.infos).toHaveLength(1);
+      expect(noEffectLogs.infos[0]?.meta).toMatchObject({
+        "k 1": "first",
+        "k 1#2": "second",
+      });
 
       // Payload-free events enforce `payload: undefined` in guards and effect handlers even if cast options pass `{ payload }`
       const seenPayloads: unknown[] = [];

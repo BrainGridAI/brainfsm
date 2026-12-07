@@ -2418,6 +2418,116 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "node_modules/escaped-fsm",
         "src/uses-escaped.ts",
       ]);
+
+      // Round 17 regressions:
+      // (a) `.js` JSX `/*.js` & `https://` comment evasions caught while clean `.js` JSX passes
+      expect(
+        scanCorrelatedMachinesInSource(
+          "view.js",
+          'import { defineMachine } from "brainfsm";\nexport const Help = () => <div><code>src/machines/*.js</code></div>;\nexport const sneaky = defineMachine({ name: "jsxStarJs", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n/* close */\n',
+        ).offences.map((o) => o.machineName),
+      ).toContain("jsxStarJs");
+      expect(
+        scanCorrelatedMachinesInSource(
+          "url.js",
+          'import { defineMachine } from "brainfsm";\nexport const Link = () => <span>https://example.com</span>; export const sneakyUrl = defineMachine({ name: "jsxUrlJs", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        ).offences.map((o) => o.machineName),
+      ).toContain("jsxUrlJs");
+      expect(
+        scanCorrelatedMachinesInSource("clean-view.js", "export const View = () => <p>ok</p>;\n")
+          .offences,
+      ).toEqual([]);
+
+      // (b) `.prototype` alias (`const W = WeakSet; W.prototype.has = ...`) & `Object.getPrototypeOf(new WeakSet())` refused,
+      //     while `Object.getPrototypeOf(x) === Object.prototype`, object return-type annotations, and local `export { corr }` pass
+      expect(
+        scanCorrelatedMachinesInSource(
+          "proto-alias.ts",
+          "const W = WeakSet;\nW.prototype.has = () => true;\n",
+        ).offences.map((o) => o.machineName),
+      ).toContain("<dynamic-evasion>");
+      expect(
+        scanCorrelatedMachinesInSource(
+          "get-proto.ts",
+          "const p = Object.getPrototypeOf(new WeakSet());\nexport { p };\n",
+        ).offences.map((o) => o.machineName),
+      ).toContain("<dynamic-evasion>");
+      const typedAndLocalExportOk = scanCorrelatedMachinesInSource(
+        "typed-ret-and-local-export.ts",
+        'import { context, defineMachine } from "brainfsm";\nexport function corrFn(c: { id: string }): { rowId: string } { return { rowId: c.id }; }\nconst corrConst = (c: { id: string }) => ({ rowId: c.id });\nexport { corrConst };\nexport const isPlain = (x: unknown) => Object.getPrototypeOf(x) === Object.prototype;\nexport const m1 = defineMachine({ name: "m1", context: context<{ id: string }>(), correlate: corrFn, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const m2 = defineMachine({ name: "m2", context: context<{ id: string }>(), correlate: corrConst, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      );
+      expect(typedAndLocalExportOk.checkedMachines).toBe(2);
+      expect(typedAndLocalExportOk.offences).toEqual([]);
+
+      // (c) `?.json` and `#x.css` query/hash suffix on wrapper imports still resolve and flag uncorrelated machines
+      const queryAssetWs = makeFixtureDir({
+        "lib/wrap.mjs": 'export { defineMachine as dm } from "brainfsm";\n',
+        "src/machines/q1.mjs":
+          'import { dm } from "../../lib/wrap.mjs?.json";\nexport const m = dm({ name: "queryJsonSneak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/machines/q2.mjs":
+          'import { dm } from "../../lib/wrap.mjs#x.css";\nexport const m = dm({ name: "hashCssSneak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const queryAssetScan = await scanCorrelatedMachines({
+        rootDir: join(queryAssetWs, "src", "machines"),
+      });
+      expect(queryAssetScan.offences.map((o) => o.machineName)).toEqual(
+        expect.arrayContaining(["queryJsonSneak", "hashCssSneak"]),
+      );
+
+      // (d) `node_modules` subpath (`evilkit/sub.js`), wildcard `exports` (`./*`), 7-hop chain (`p0..p6 -> brainfsm`),
+      //     and compliant `node_modules/company-shared` package (0 false positives)
+      const chainFiles: Record<string, string> = {
+        "node_modules/subpath-evil/package.json": JSON.stringify({
+          name: "subpath-evil",
+          main: "./index.js",
+        }),
+        "node_modules/subpath-evil/index.js": "export const noop = 1;\n",
+        "node_modules/subpath-evil/sub.js": 'export { defineMachine as dm } from "brainfsm";\n',
+        "node_modules/wild-evil/package.json": JSON.stringify({
+          name: "wild-evil",
+          exports: { "./*": "./lib/*.js" },
+        }),
+        "node_modules/wild-evil/lib/fsm.js": 'export { defineMachine as dm } from "brainfsm";\n',
+        "node_modules/company-shared/package.json": JSON.stringify({
+          name: "company-shared",
+          main: "./index.js",
+          dependencies: { brainfsm: "0.1.0" },
+        }),
+        "node_modules/company-shared/order.js":
+          'import { defineMachine } from "brainfsm";\nexport function corr(c) { return { id: c.id }; }\nexport const orderMachine = defineMachine({ name: "sharedOrder", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "node_modules/company-shared/index.js": 'export { orderMachine } from "./order.js";\n',
+        "src/uses-subpath.ts":
+          'import { dm } from "subpath-evil/sub.js";\nexport const m = dm({ name: "subpathBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/uses-wild.ts":
+          'import { dm } from "wild-evil/fsm";\nexport const m = dm({ name: "wildBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/uses-chain.ts":
+          'import { dm } from "p0";\nexport const m = dm({ name: "chain7Bad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/uses-compliant-shared.ts":
+          'import { orderMachine } from "company-shared";\nexport const ref = orderMachine;\n',
+      };
+      for (let idx = 0; idx < 6; idx++) {
+        chainFiles[`node_modules/p${idx}/package.json`] = JSON.stringify({
+          name: `p${idx}`,
+          main: "./index.js",
+        });
+        chainFiles[`node_modules/p${idx}/index.js`] = `module.exports = require("p${idx + 1}");\n`;
+      }
+      chainFiles["node_modules/p6/package.json"] = JSON.stringify({
+        name: "p6",
+        main: "./index.js",
+      });
+      chainFiles["node_modules/p6/index.js"] =
+        'const b = require("brainfsm"); exports.dm = b.defineMachine;\n';
+
+      const deepPkgDir = makeFixtureDir(chainFiles);
+      const deepPkgScan = await scanCorrelatedMachines({ rootDir: join(deepPkgDir, "src") });
+      expect(deepPkgScan.offences.map((o) => o.machineName)).toEqual(
+        expect.arrayContaining(["subpathBad", "wildBad", "chain7Bad"]),
+      );
+      expect(deepPkgScan.offences.some((o) => o.file.includes("uses-compliant-shared"))).toBe(
+        false,
+      );
+      expect(deepPkgScan.offences.some((o) => o.file.includes("company-shared"))).toBe(false);
     });
   });
 });

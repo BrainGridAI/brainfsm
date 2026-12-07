@@ -124,3 +124,9 @@ Handle transport timeouts explicitly:
 1. Let the `ETIMEDOUT` error surface to your caller or job queue retry policy.
 2. Make external effects idempotent by keying outbound webhooks, emails, or workflow triggers on `(entityId, toState, version)` (`Idempotency-Key: run_123:DISPATCHING:5`).
 3. On retry, reload the row (`load(key)`) or include an `applied_op_id` column on the entity row so a retried worker sees whether its write already landed before re-dispatching.
+
+## Pattern 6: Schema Evolution and Rolling Deploys
+
+1. **Retiring legacy status values safely.** `runner.dispatch` validates every `LoadedSnapshot.state` returned by `adapter.load` and rejects unknown database strings with `InvalidMachineDefinitionError`. Keep deprecated states in `transitions` (`LEGACY_ACTIVE: {}`) and pass `allowUnreachable: ["LEGACY_ACTIVE"]` to `verifyMachine` while backfilling rows; remove the state key only after `SELECT COUNT(*) FROM runs WHERE status = 'LEGACY_ACTIVE'` returns `0`.
+2. **Adding a `version` CAS column across two deploys.** In deploy `1`, add `ALTER TABLE runs ADD COLUMN version integer NOT NULL DEFAULT 0` while existing workers still CAS on `WHERE status = $from`. Once all rows carry `version`, deploy `2` updates `load` to read `token: row.version` and `compareAndSet` to write `SET status = $to, version = version + 1 WHERE status = $from AND version = $token`.
+

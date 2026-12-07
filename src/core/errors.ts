@@ -10,7 +10,7 @@ export type BrainFsmErrorCode =
   | "MACHINE_VERIFICATION_FAILED"
   | "MACHINE_CORRELATION_FAILED";
 
-export interface EffectFailureRecord<Effect extends string = string> {
+export interface EffectFailure<Effect extends string = string> {
   readonly effect: Effect;
   readonly error: unknown;
 }
@@ -150,8 +150,8 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
   /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly result: Result;
-  declare readonly errors: readonly EffectFailureRecord[];
-  constructor(machineName: string, result: Result, errors: readonly EffectFailureRecord[] = []) {
+  declare readonly errors: readonly EffectFailure[];
+  constructor(machineName: string, result: Result, errors: readonly EffectFailure[] = []) {
     super(
       "EFFECTS_FAILED",
       `Committed; failed: ${errors.map((e) => s(e.effect)).join(", ")}`,
