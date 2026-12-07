@@ -46,7 +46,9 @@ export function safeCorrelate<Ctx>(
     if (c === null || typeof c !== "object" || Array.isArray(c)) return {};
     const p = Object.getPrototypeOf(c);
     if (p !== Object.prototype && p !== null) {
-      if (c instanceof Promise) c.catch(() => {});
+      if (Object.prototype.toString.call(c) === "[object Promise]") {
+        (c as Promise<unknown>).catch(() => {});
+      }
       return {};
     }
     raw = c as Record<string, unknown>;

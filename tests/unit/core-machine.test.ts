@@ -855,7 +855,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       correlate: (c): NamedCorrelation => ({ orderId: String(c ?? "none") }),
     });
     expect(optCtxMachine.validEvents("A")).toEqual(["GUARDED", "LAZY_GUARD"]);
-    expect(optCtxMachine.validEvents("A", undefined)).toEqual([]);
+    expect(optCtxMachine.validEvents("A", undefined)).toBe(optCtxMachine.validEvents("A"));
+    expect(optCtxMachine.validEvents("A", 0)).toEqual([]);
     expect(optCtxMachine.validEvents("A", 5)).toEqual(["GUARDED"]);
     expect(optCtxMachine.transition("A", "LAZY_GUARD", 1)).toEqual({
       ok: false,
@@ -871,5 +872,78 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     const miss2 = optCtxMachine.transition("B", "GUARDED", 1);
     expect(miss1).toBe(miss2);
     expect(Object.isFrozen(miss1)).toBe(true);
+  });
+
+  it("handles null-prototype runtime inputs, blank identifier validation, and cross-realm rejected guard Promises safely", async () => {
+    const lifecycleMachine = buildLifecycleMachine();
+    const nullProto = Object.create(null) as unknown as "DRAFT";
+    expect(
+      lifecycleMachine.transition(nullProto, nullProto as unknown as "START", baseCtx),
+    ).toEqual({
+      ok: false,
+      from: nullProto,
+      event: nullProto as unknown as "START",
+      reason: "NO_TRANSITION",
+    });
+    expect(lifecycleMachine.can(nullProto, "START", baseCtx)).toBe(false);
+    expect(lifecycleMachine.validEvents(nullProto)).toEqual([]);
+    expect(lifecycleMachine.isTerminal(nullProto)).toBe(false);
+    expect(() =>
+      lifecycleMachine.assert(nullProto, nullProto as unknown as "START", baseCtx),
+    ).toThrowError(NoTransitionError);
+    expect(new NoTransitionError(nullProto, nullProto, nullProto, [nullProto]).message).toBe(
+      '[[object]] No transition from "[object]" on "[object]" (valid: [object])',
+    );
+
+    // Blank / whitespace-only machine name and non-string effect elements are rejected at boot
+    expect(() =>
+      defineMachine({
+        name: "   ",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+    expect(() =>
+      defineMachine({
+        name: "nullProtoEffect",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", effects: [nullProto as unknown as string] }] }, B: {} },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    // Cross-realm rejected Promise returned by a cast async guard is swallowed without unhandledRejection
+    const { runInNewContext } = await import("node:vm");
+    const unhandled: unknown[] = [];
+    const onUnhandled = (r: unknown) => unhandled.push(r);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const crossRealmMachine = defineMachine({
+        name: "crossRealmGuard",
+        events: { GO: null },
+        initial: "A",
+        transitions: {
+          A: {
+            GO: [
+              {
+                to: "B",
+                guard: () =>
+                  runInNewContext("Promise.reject(new Error('vm-guard'))") as unknown as boolean,
+              },
+            ],
+          },
+          B: {},
+        },
+      });
+      expect(crossRealmMachine.transition("A", "GO", {})).toMatchObject({
+        ok: false,
+        reason: "GUARD_BLOCKED",
+      });
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

@@ -180,12 +180,59 @@ function assertIsomorphicPurity(parsedIsoConfig) {
   }
 }
 
-function rewriteRelativeSpecifiers(code, ext) {
-  return code
-    .replace(/(from\s+["'])(\.\.?\/[^"']+?)\.js(["'])/g, `$1$2.${ext}$3`)
-    .replace(/(import\s+["'])(\.\.?\/[^"']+?)\.js(["'])/g, `$1$2.${ext}$3`)
-    .replace(/(import\s*\(\s*["'])(\.\.?\/[^"']+?)\.js(["']\s*\))/g, `$1$2.${ext}$3`)
-    .replace(/(require\s*\(\s*["'])(\.\.?\/[^"']+?)\.js(["']\s*\))/g, `$1$2.${ext}$3`);
+function collectRelativeSpecifierLiterals(code, isDeclarationFile) {
+  const sf = ts.createSourceFile(
+    isDeclarationFile ? "mod.d.ts" : "mod.ts",
+    code,
+    ts.ScriptTarget.ES2022,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const literals = [];
+  const visitNode = (node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      literals.push(node.moduleSpecifier);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      literals.push(node.argument.literal);
+    } else if (ts.isCallExpression(node)) {
+      const isDynImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      const arg0 = node.arguments[0];
+      if ((isDynImport || isRequire) && arg0 && ts.isStringLiteral(arg0)) {
+        literals.push(arg0);
+      }
+    }
+    ts.forEachChild(node, visitNode);
+  };
+  visitNode(sf);
+  return { sf, literals };
+}
+
+function rewriteRelativeSpecifiers(code, ext, isDeclarationFile = false) {
+  const { sf, literals } = collectRelativeSpecifierLiterals(code, isDeclarationFile);
+  const edits = [];
+  for (const lit of literals) {
+    const spec = lit.text;
+    if ((spec.startsWith("./") || spec.startsWith("../")) && spec.endsWith(".js")) {
+      const start = lit.getStart(sf) + 1;
+      const end = lit.getEnd() - 1;
+      edits.push({ start, end, replacement: `${spec.slice(0, -3)}.${ext}` });
+    }
+  }
+  edits.sort((a, b) => b.start - a.start);
+  let out = code;
+  for (const ed of edits) {
+    out = out.slice(0, ed.start) + ed.replacement + out.slice(ed.end);
+  }
+  return out;
 }
 
 function copyStageOutput(rootStageDir, outDistDir, jsExt, dtsExt) {
@@ -200,12 +247,12 @@ function copyStageOutput(rootStageDir, outDistDir, jsExt, dtsExt) {
       if (rel.endsWith(".d.ts")) {
         const target = join(outDistDir, `${rel.slice(0, -5)}.${dtsExt}`);
         mkdirSync(dirname(target), { recursive: true });
-        const rewritten = rewriteRelativeSpecifiers(readFileSync(full, "utf8"), jsExt);
+        const rewritten = rewriteRelativeSpecifiers(readFileSync(full, "utf8"), jsExt, true);
         writeFileSync(target, rewritten, "utf8");
       } else if (rel.endsWith(".js")) {
         const target = join(outDistDir, `${rel.slice(0, -3)}.${jsExt}`);
         mkdirSync(dirname(target), { recursive: true });
-        const rewritten = rewriteRelativeSpecifiers(readFileSync(full, "utf8"), jsExt);
+        const rewritten = rewriteRelativeSpecifiers(readFileSync(full, "utf8"), jsExt, false);
         const compacted = transformSync(rewritten, {
           loader: "js",
           target: "es2022",
@@ -246,9 +293,12 @@ function measureTransitiveMjsClosureGzip(entryFile) {
     if (visited.has(abs)) return;
     visited.add(abs);
     const content = readFileSync(abs, "utf8");
-    const relRe = /(?:from|import)\s*(?:\(\s*)?["'](\.\.?\/[^"']+\.mjs)["']/g;
-    for (const match of content.matchAll(relRe)) {
-      visit(resolve(dirname(abs), match[1]));
+    const { literals } = collectRelativeSpecifierLiterals(content, false);
+    for (const lit of literals) {
+      const spec = lit.text;
+      if ((spec.startsWith("./") || spec.startsWith("../")) && spec.endsWith(".mjs")) {
+        visit(resolve(dirname(abs), spec));
+      }
     }
     ordered.push(content);
   }
@@ -288,6 +338,7 @@ function main() {
   const stagedDistDir = mkdtempSync(join(ROOT, ".dist-stage-"));
   chmodSync(stagedDistDir, 0o755);
   let oldDistDir = null;
+  let cleanupOldDist = false;
   try {
     emitVariant(
       allSrcFiles,
@@ -323,22 +374,32 @@ function main() {
       );
     }
 
+    let distExists = false;
     try {
       statSync(DIST_DIR);
+      distExists = true;
+    } catch (err) {
+      if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+        distExists = false;
+      } else {
+        throw err;
+      }
+    }
+    if (distExists) {
       oldDistDir = mkdtempSync(join(ROOT, ".dist-old-"));
       rmSync(oldDistDir, { recursive: true, force: true });
       renameSync(DIST_DIR, oldDistDir);
-    } catch {
-      oldDistDir = null;
     }
     try {
       renameSync(stagedDistDir, DIST_DIR);
+      cleanupOldDist = true;
     } catch (swapErr) {
       if (oldDistDir) {
         try {
           renameSync(oldDistDir, DIST_DIR);
+          cleanupOldDist = true;
         } catch {
-          // Best-effort restore when swap fails.
+          // Preserve oldDistDir on disk when restore also fails so prior build is recoverable.
         }
       }
       throw swapErr;
@@ -349,7 +410,7 @@ function main() {
     );
   } finally {
     rmSync(stagedDistDir, { recursive: true, force: true });
-    if (oldDistDir) {
+    if (oldDistDir && cleanupOldDist) {
       rmSync(oldDistDir, { recursive: true, force: true });
     }
   }

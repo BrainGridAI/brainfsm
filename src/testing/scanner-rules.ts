@@ -43,8 +43,6 @@ export const FORBIDDEN_DYNAMIC_EXEC_IDS: ReadonlySet<string> = new Set([
   "AsyncGeneratorFunction",
   "createRequire",
   "getBuiltinModule",
-  "_load",
-  "_compile",
   "dlopen",
   "_linkedBinding",
   "mainModule",
@@ -58,6 +56,8 @@ export const FORBIDDEN_DYNAMIC_EXEC_IDS: ReadonlySet<string> = new Set([
 
 export const FORBIDDEN_REFLECTION_STRINGS: ReadonlySet<string> = new Set([
   ...FORBIDDEN_DYNAMIC_EXEC_IDS,
+  "_load",
+  "_compile",
   "Function",
   "constructor",
   "__proto__",

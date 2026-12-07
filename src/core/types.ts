@@ -128,8 +128,7 @@ export interface MachineBase<
   readonly states: readonly State[];
   readonly terminal: readonly Terminal[];
   readonly events: readonly Event[];
-  validEvents(state: State): readonly Event[];
-  validEvents(state: State, ctx: Ctx): readonly Event[];
+  validEvents(state: State, ctx?: Ctx | undefined): readonly Event[];
   isTerminal(state: State): state is Terminal;
   readonly __machineTypes?:
     | {
@@ -169,9 +168,6 @@ export interface Machine<
     ctx: Ctx,
     ...payload: PayloadArgs<EventsMap, E>
   ): boolean;
-  validEvents(state: State): readonly Event[];
-  validEvents(state: State, ctx: Ctx): readonly Event[];
-  isTerminal(state: State): state is Terminal;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: structural variance base shared across ESM (.d.mts) and CJS (.d.cts)
@@ -199,8 +195,7 @@ export interface InternalEdgeDescriptor {
   readonly to: string;
   readonly event: string;
   readonly branchIndex: number;
-  // biome-ignore lint/complexity/noBannedTypes: internal opaque guard reference for graph inspection
-  readonly guard: Function | null;
+  readonly guard: ((input: never) => boolean) | null;
   readonly effects: readonly string[];
   readonly shared: boolean;
 }

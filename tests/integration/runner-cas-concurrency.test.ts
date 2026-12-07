@@ -1973,6 +1973,128 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           effects: handlers as never,
         }),
       ).toThrow(/missing effect handler for "constructor"/);
+
+      // Async or generator `deferEffects` fails BEFORE `load` or `compareAndSet` runs (0 DB calls)
+      let dbCalls = 0;
+      const preCasRunner = createRunner(classMachine, {
+        adapter: {
+          load: async () => {
+            dbCalls += 1;
+            return { state: "A" as const, ctx: { id: "1" }, row: { id: "1" } };
+          },
+          compareAndSet: async () => {
+            dbCalls += 1;
+            return { applied: true as const, row: { id: "1" } };
+          },
+        },
+        effects: handlers,
+      });
+      await expect(
+        preCasRunner.dispatch("1", "GO", {
+          deferEffects: (async () => {}) as unknown as (run: () => Promise<void>) => void,
+        }),
+      ).rejects.toThrowError(InvalidRunnerConfigError);
+      await expect(
+        preCasRunner.dispatch("1", "GO", {
+          deferEffects: function* () {} as unknown as (run: () => Promise<void>) => void,
+        }),
+      ).rejects.toThrowError(InvalidRunnerConfigError);
+      expect(dbCalls).toBe(0);
+
+      // Multi-call `deferEffects` returning the first issued deferred promise (`p1`) succeeds without false warnings
+      const multiDeferLogs = createSpyLogger();
+      const multiDeferRunner = createRunner(classMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: { id: "99" }, row: { id: "99" } }),
+          compareAndSet: async () => ({ applied: true as const, row: { id: "99" } }),
+        },
+        effects: handlers,
+        logger: multiDeferLogs,
+      });
+      let firstIssued: Promise<void> | undefined;
+      let secondIssued: Promise<void> | undefined;
+      const multiRes = await multiDeferRunner.dispatch("99", "GO", {
+        deferEffects: (run) => {
+          firstIssued = run();
+          secondIssued = run();
+          return firstIssued as unknown as undefined;
+        },
+      });
+      expect(multiRes.ok).toBe(true);
+      await Promise.all([firstIssued, secondIssued]);
+      expect(multiDeferLogs.warns).toEqual([]);
+      expect(handlers.sent.filter((x) => x === "mail:99")).toEqual(["mail:99"]);
+
+      // Payload-free events enforce `payload: undefined` in guards and effect handlers even if cast options pass `{ payload }`
+      const seenPayloads: unknown[] = [];
+      const payloadFreeMachine = defineMachine({
+        name: "payloadFreeEnforce",
+        events: { PING: null },
+        initial: "A",
+        transitions: {
+          A: {
+            PING: [
+              {
+                to: "B",
+                guard: ({ payload: p }) => {
+                  seenPayloads.push(p);
+                  return true;
+                },
+                effects: ["OBSERVE"],
+              },
+            ],
+          },
+          B: {},
+        },
+      });
+      const pfRunner = createRunner(payloadFreeMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => ({ applied: true as const, row: {} }),
+        },
+        effects: {
+          OBSERVE: ({ payload: p }) => {
+            seenPayloads.push(p);
+          },
+        },
+      });
+      const pfRes = await pfRunner.dispatch("k", "PING", {
+        payload: { spoofed: true },
+      } as never);
+      expect(pfRes.ok).toBe(true);
+      expect(seenPayloads).toEqual([undefined, undefined]);
+
+      // Forged `evaluate` returning an unregistered `to` state throws InvalidRunnerConfigError before compareAndSet
+      let forgedWrites = 0;
+      const forgedInternalSym = Symbol.for("brainfsm.internal");
+      const origInternal = (
+        payloadFreeMachine as unknown as Record<symbol, Record<string, unknown>>
+      )[forgedInternalSym];
+      const forgedEvalMachine = {
+        ...payloadFreeMachine,
+        [forgedInternalSym]: {
+          ...origInternal,
+          evaluate: () => ({
+            result: { ok: true, from: "A", to: "GHOST_STATE", event: "PING", effects: [] },
+          }),
+        },
+      } as unknown as typeof payloadFreeMachine;
+      const forgedEvalRunner = createRunner(forgedEvalMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => {
+            forgedWrites += 1;
+            return { applied: true as const, row: {} };
+          },
+        },
+        effects: {
+          OBSERVE: () => {},
+        },
+      });
+      await expect(forgedEvalRunner.dispatch("k", "PING")).rejects.toThrowError(
+        InvalidRunnerConfigError,
+      );
+      expect(forgedWrites).toBe(0);
     });
   });
 });

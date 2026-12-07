@@ -19,6 +19,8 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "case-colon",
   "label-colon",
   "default",
+  "export-default",
+  "module-spec",
   "typeof",
   "void",
   "delete",
@@ -152,7 +154,7 @@ function canStartRegex(prevToken: string): boolean {
     return false;
   }
   const lastChar = prevToken[prevToken.length - 1] ?? "";
-  return "([{:;,=?!~&|^+-*%<>".includes(lastChar);
+  return "([{:;,=?!~&|^+-*%<>/".includes(lastChar);
 }
 
 export interface LexOptions {
@@ -166,6 +168,7 @@ const EXPRESSION_BRACE_KEYWORDS = new Set([
   "return",
   "throw",
   "case",
+  "export-default",
   "typeof",
   "delete",
   "in",
@@ -180,10 +183,57 @@ const EXPRESSION_BRACE_KEYWORDS = new Set([
   "type-cast",
 ]);
 
+const TYPE_ALIAS_CONTINUATION_TOKENS = new Set([
+  "=",
+  "|",
+  "&",
+  "?",
+  ":",
+  "extends",
+  "keyof",
+  "typeof",
+  "readonly",
+  "infer",
+  "unique",
+  "is",
+  "asserts",
+  "new",
+  "=>",
+  "in",
+  "out",
+  "<",
+  ",",
+]);
+
+function peekSameLineIdentAfterKeyword(source: string, afterIdx: number): boolean {
+  let k = afterIdx;
+  const len = source.length;
+  while (k < len) {
+    const c = source[k] ?? "";
+    if (c === " " || c === "\t" || c === "\v" || c === "\f" || c === "\u00a0") {
+      k++;
+      continue;
+    }
+    if (c === "/" && source[k + 1] === "*") {
+      const end = source.indexOf("*/", k + 2);
+      if (end === -1) return false;
+      for (let m = k + 2; m < end; m++) {
+        if (isEcmaLineTerminator(source[m] ?? "")) return false;
+      }
+      k = end + 2;
+      continue;
+    }
+    break;
+  }
+  if (k >= len) return false;
+  return isIdentStart(readCodePoint(source, k));
+}
+
 function isObjectLiteralOpener(prevToken: string): boolean {
   if (
     prevToken === "" ||
     prevToken === ";" ||
+    prevToken === "module-spec" ||
     prevToken === "()regex" ||
     prevToken === "{}regex" ||
     prevToken === ")" ||
@@ -206,7 +256,7 @@ function isObjectLiteralOpener(prevToken: string): boolean {
     return true;
   }
   const lastChar = prevToken[prevToken.length - 1] ?? "";
-  return "([,:;=?!~&|^+-*%".includes(lastChar);
+  return "([,:;=?!~&|^+-*%/".includes(lastChar);
 }
 
 function decodeStringEscape(
@@ -1074,6 +1124,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   let bracketNestingDepth = 0;
   let inTypeAssertionDepth: number | null = null;
   let inColonTypeDepth: number | null = null;
+  let inTypeAliasDepth: number | null = null;
+  let typeAliasSeenEq = false;
+  let typeAliasAngleDepth = 0;
   let ternaryQuestionDepth = 0;
   let sawNewlineSinceToken = true;
   let identAtStmtStart = false;
@@ -1417,6 +1470,22 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       topFrame.hadTokenInContainer = true;
     }
 
+    if (
+      inTypeAliasDepth !== null &&
+      currentTotalDepth() === inTypeAliasDepth &&
+      typeAliasAngleDepth === 0 &&
+      typeAliasSeenEq &&
+      sawNewlineSinceToken &&
+      !TYPE_ALIAS_CONTINUATION_TOKENS.has(prevSigToken) &&
+      ch !== "|" &&
+      ch !== "&" &&
+      ch !== "?" &&
+      ch !== ":"
+    ) {
+      inTypeAliasDepth = null;
+      typeAliasSeenEq = false;
+    }
+
     // String literal '...' or "..."
     if (ch === '"' || ch === "'") {
       const quote = ch;
@@ -1467,7 +1536,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       stringLiterals.set(start, decoded);
       spans.push({ kind: "string", start, end: i });
       blankRange(start + 1, i - 1);
-      prevSigToken = '""';
+      prevSigToken = prevSigToken === "import" || prevSigToken === "from" ? "module-spec" : '""';
       identAtStmtStart = false;
       sawNewlineSinceToken = false;
       continue;
@@ -1575,6 +1644,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (inColonTypeDepth !== null && depthAfterParen < inColonTypeDepth) {
         inColonTypeDepth = null;
       }
+      if (inTypeAliasDepth !== null && depthAfterParen < inTypeAliasDepth) {
+        inTypeAliasDepth = null;
+        typeAliasSeenEq = false;
+        typeAliasAngleDepth = 0;
+      }
       prevSigToken = regexAfter ? "()regex" : ")";
       identAtStmtStart = false;
       sawNewlineSinceToken = false;
@@ -1593,7 +1667,15 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       const topCase = caseColonStack[caseColonStack.length - 1];
       if (topCase) topCase.groupDepth++;
+      const depthBeforeBrace = currentTotalDepth();
       let allowRegexAfterBrace = !isObjectLiteralOpener(prevSigToken);
+      if (
+        tsEnabled &&
+        ((inTypeAliasDepth !== null && depthBeforeBrace === inTypeAliasDepth) ||
+          (inColonTypeDepth !== null && exprDeclHeader === null))
+      ) {
+        allowRegexAfterBrace = true;
+      }
       if (exprDeclHeader !== null) {
         if (exprDeclHeader.kind === "class") {
           allowRegexAfterBrace = false;
@@ -1718,6 +1800,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (inColonTypeDepth !== null && depthAfterBrace <= inColonTypeDepth) {
         inColonTypeDepth = null;
       }
+      if (inTypeAliasDepth !== null && depthAfterBrace < inTypeAliasDepth) {
+        inTypeAliasDepth = null;
+        typeAliasSeenEq = false;
+        typeAliasAngleDepth = 0;
+      }
       prevSigToken = regexAfterBrace ? "{}regex" : "}";
       i++;
       continue;
@@ -1811,6 +1898,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
     // TypeScript `<Type>expr` prefix assertion and `expr<TypeArgs>` / `as N<0>` angle-bracket tracking
     if (tsEnabled && ch === "<") {
+      if (
+        inTypeAliasDepth !== null &&
+        !typeAliasSeenEq &&
+        currentTotalDepth() === inTypeAliasDepth
+      ) {
+        typeAliasAngleDepth++;
+      }
       if (!jsxEnabled && canStartRegex(prevSigToken)) {
         const closeCast = scanTypeAngleBracketGroup(source, i, true, false);
         if (closeCast !== null) {
@@ -1821,7 +1915,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           source,
           i,
           false,
-          inTypeAssertionDepth !== null || inColonTypeDepth !== null,
+          inTypeAssertionDepth !== null || inColonTypeDepth !== null || inTypeAliasDepth !== null,
         );
         if (closeTypeArg !== null) {
           typeArgCloseIndices.add(closeTypeArg);
@@ -1830,6 +1924,14 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     }
 
     if (tsEnabled && ch === ">") {
+      if (
+        inTypeAliasDepth !== null &&
+        !typeAliasSeenEq &&
+        currentTotalDepth() === inTypeAliasDepth &&
+        typeAliasAngleDepth > 0
+      ) {
+        typeAliasAngleDepth--;
+      }
       if (typeCastCloseIndices.has(i)) {
         typeCastCloseIndices.delete(i);
         prevSigToken = "type-cast";
@@ -1896,6 +1998,16 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         }
         if (
           tsEnabled &&
+          word === "type" &&
+          (atStmtStart || prevSigToken === "export" || prevSigToken === "declare") &&
+          peekSameLineIdentAfterKeyword(source, i)
+        ) {
+          inTypeAliasDepth = currentTotalDepth();
+          typeAliasSeenEq = false;
+          typeAliasAngleDepth = 0;
+        }
+        if (
+          tsEnabled &&
           (word === "as" || word === "satisfies") &&
           !canStartRegex(prevSigToken) &&
           prevSigToken !== "import" &&
@@ -1924,12 +2036,14 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           tsEnabled &&
           word === "void" &&
           (inTypeAssertionDepth !== null || prevSigToken === "as" || prevSigToken === "satisfies");
+        const isExportDefault = word === "default" && prevSigToken === "export";
         if (word === "async") {
           sawAsyncKeyword = true;
-          asyncInExprPos = isObjectLiteralOpener(prevSigToken);
+          asyncInExprPos = isObjectLiteralOpener(prevSigToken) && prevSigToken !== "export-default";
         } else if (word === "function" || word === "class") {
           const isExprDecl =
-            isObjectLiteralOpener(prevSigToken) || (prevSigToken === "async" && asyncInExprPos);
+            (isObjectLiteralOpener(prevSigToken) && prevSigToken !== "export-default") ||
+            (prevSigToken === "async" && asyncInExprPos);
           if (isExprDecl) {
             exprDeclHeader = {
               kind: word === "class" ? "class" : "fn",
@@ -1943,7 +2057,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           asyncInExprPos = false;
         }
         identAtStmtStart = atStmtStart && !RESERVED_NON_LABEL_WORDS.has(word);
-        prevSigToken = isTypeVoid ? "type-void" : isContextualVarIdent ? ".ident" : word;
+        prevSigToken = isExportDefault
+          ? "export-default"
+          : isTypeVoid
+            ? "type-void"
+            : isContextualVarIdent
+              ? ".ident"
+              : word;
       }
       sawNewlineSinceToken = false;
       continue;
@@ -2065,6 +2185,14 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     if (inColonTypeDepth !== null && curDepth === inColonTypeDepth && ";,=".includes(ch)) {
       inColonTypeDepth = null;
     }
+    if (inTypeAliasDepth !== null && curDepth === inTypeAliasDepth && typeAliasAngleDepth === 0) {
+      if (ch === ";") {
+        inTypeAliasDepth = null;
+        typeAliasSeenEq = false;
+      } else if (ch === "=" && next !== "=") {
+        typeAliasSeenEq = true;
+      }
+    }
 
     if (ch === "[") {
       bracketNestingDepth++;
@@ -2078,6 +2206,11 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       if (inColonTypeDepth !== null && depthAfterBracket < inColonTypeDepth) {
         inColonTypeDepth = null;
+      }
+      if (inTypeAliasDepth !== null && depthAfterBracket < inTypeAliasDepth) {
+        inTypeAliasDepth = null;
+        typeAliasSeenEq = false;
+        typeAliasAngleDepth = 0;
       }
       const topCase = caseColonStack[caseColonStack.length - 1];
       if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;

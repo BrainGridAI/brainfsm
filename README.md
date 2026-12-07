@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,111` B tree-shaken gzip (`2,976` B bundled ESM closure, `3,066` B raw `dist/` closure, `<= 3,072` B budget), `11.87` ns/op (`84.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,184` B tree-shaken gzip (`3,031` B bundled ESM closure, `3,046` B raw `dist/` closure, `<= 3,072` B budget), `12.29` ns/op (`81.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -210,22 +210,22 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`11.66`** | **`85,747,968`** | **`1.0x` (baseline)** | **`2,092`** | **`2,961`** |
-| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `30.93` | `32,327,151` | `2.7x` | `1,232` | `1,207` |
-| `@zag-js/core` (`findTransition`) | `1.49.0` | `103.04` | `9,704,991` | `8.8x` | `747` | `16,456` |
-| `ts-pattern` (`match([state, event])`) | `5.9.2` | `231.94` | `4,311,483` | `19.9x` | `1,816` | `2,680` |
-| `@xstate/store` (`createStore + send`) | `4.3.0` | `243.23` | `4,111,363` | `20.9x` | `2,994` | `4,373` |
-| `robot3` (`interpret + send`) | `1.4.0` | `480.68` | `2,080,376` | `41.2x` | `1,024` | `1,259` |
-| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,130.01` | `469,482` | `182.7x` | `11,921` | `15,018` |
-| `xstate` v5 (stateless `transition`) | `5.33.5` | `5,433.42` | `184,046` | `466.0x` | `12,058` | `15,018` |
-| `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `11,877.17` | `84,195` | `1,018.6x` | `0` | `0` |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`12.29`** | **`81,338,837`** | **`1.0x` (baseline)** | **`2,184`** | **`3,031`** |
+| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `76.01` | `13,155,731` | `6.2x` | `1,232` | `1,207` |
+| `@zag-js/core` (`findTransition`) | `1.49.0` | `108.94` | `9,179,635` | `8.9x` | `747` | `16,456` |
+| `ts-pattern` (`match([state, event])`) | `5.9.2` | `232.97` | `4,292,306` | `19.0x` | `1,816` | `2,680` |
+| `@xstate/store` (`createStore + send`) | `4.3.0` | `256.92` | `3,892,287` | `20.9x` | `2,994` | `4,373` |
+| `robot3` (`interpret + send`) | `1.4.0` | `475.10` | `2,104,824` | `38.7x` | `1,024` | `1,259` |
+| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,112.93` | `473,277` | `171.9x` | `11,921` | `15,018` |
+| `xstate` v5 (stateless `transition`) | `5.33.5` | `5,503.76` | `181,694` | `447.8x` | `12,058` | `15,018` |
+| `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `12,151.97` | `82,291` | `988.8x` | `0` | `0` |
 
-*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,048` B gzipped against the `<= 3,072` B `K1` budget).
+*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,046` B gzipped against the `<= 3,072` B `K1` budget).
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
-- **`brainfsm` guarded `SYNTH_FAILED` transition**: `38.03` ns/op (`26,292,160` ops/sec).
-- **`brainfsm` `validEvents("RUNNING")` lookup**: `11.77` ns/op (`84,997,506` ops/sec, returns pre-frozen tuple).
+- **`brainfsm` guarded `SYNTH_FAILED` transition**: `39.07` ns/op (`25,595,312` ops/sec).
+- **`brainfsm` `validEvents("RUNNING")` lookup**: `10.35` ns/op (`96,575,981` ops/sec, returns pre-frozen tuple).
 
 Reproduce locally at any time:
 
@@ -239,8 +239,8 @@ pnpm bench                 # Vitest v5 bench.compare statistical comparison
 
 Engineers building high-throughput Node services often ask whether state evaluation should move to a Rust N-API native addon or a Node `worker_threads` pool:
 
-1. **Pure V8 table lookup costs `~11.7` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns per call before Rust executes a single instruction, and native `.node` binaries cannot ship inside React `'use client'` or Edge bundles.
-2. **Cross-thread IPC costs `~11,877` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`1,018x` slower** than evaluating the transition inline on the calling V8 thread.
+1. **Pure V8 table lookup costs `~12.3` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+2. **Cross-thread IPC costs `~12,152` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`989x` slower** than evaluating the transition inline on the calling V8 thread.
 3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Concurrency correctness comes from atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`), not OS mutexes inside Node memory.
 
 ## Persistence Adapters
@@ -837,8 +837,8 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | Dimension | `brainfsm` (`0.1.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
-| **2. Latency (`ns/op`)** | **`11.66`** | `2,130.01` to `5,433.42` | `480.68` | `103.04` | `243.23` | `30.93` | `231.94` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,092` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **2. Latency (`ns/op`)** | **`12.29`** | `2,112.93` to `5,503.76` | `475.10` | `108.94` | `256.92` | `76.01` | `232.97` | `1,000,000+` (network step) |
+| **3. Tree-shaken gzip** | **`2,184` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |

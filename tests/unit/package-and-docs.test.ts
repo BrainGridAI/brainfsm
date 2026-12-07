@@ -374,6 +374,10 @@ export const r = createRunner(m, {
     expect(brainRowLine).toBeDefined();
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
+    const heroLine = readme.split("\n").find((line) => line.startsWith("- **Core Guarantees**:"));
+    expect(heroLine).toBeDefined();
+    expect(heroLine).toContain(`\`${brainTreeFmt}\``);
+    expect(heroLine).toContain(`\`${brainClosureFmt}\``);
 
     for (const rivalId of [
       "xstate-transition",
@@ -506,6 +510,33 @@ export const r = createRunner(m, {
        }`,
     );
 
+    // Parse every runtime export and type listed in README.md `## API Summary` and compile imports under tsc --strict
+    const apiSummarySection = readme.split("## API Summary")[1]?.split("## License")[0] ?? "";
+    const apiRows = apiSummarySection.split("\n").filter((line) => line.startsWith("| `brainfsm"));
+    expect(apiRows).toHaveLength(4);
+    const apiCheckLines: string[] = [];
+    for (const row of apiRows) {
+      const cells = row.split("|").map((c) => c.trim());
+      const subpath = (cells[1] ?? "").replace(/`/g, "");
+      const symbolsCell = cells[2] ?? "";
+      const [runtimePart = "", typesPart = ""] = symbolsCell.split("; types ");
+      const runtimeSymbols = [...runtimePart.matchAll(/`([A-Za-z0-9_]+)`/g)].map((m) => m[1]);
+      const typeSymbols = [...typesPart.matchAll(/`([A-Za-z0-9_]+)`/g)].map((m) => m[1]);
+      expect(runtimeSymbols.length).toBeGreaterThan(0);
+      expect(typeSymbols.length).toBeGreaterThan(0);
+      const specAlias = subpath.replace(/[^a-z0-9]/gi, "_");
+      apiCheckLines.push(
+        `import { ${runtimeSymbols.map((s) => `${s} as rt_${specAlias}_${s}`).join(", ")} } from "${subpath}";`,
+      );
+      apiCheckLines.push(
+        `export type { ${typeSymbols.map((s) => `${s} as ty_${specAlias}_${s}`).join(", ")} } from "${subpath}";`,
+      );
+      apiCheckLines.push(
+        `export const check_${specAlias} = [${runtimeSymbols.map((s) => `rt_${specAlias}_${s}`).join(", ")}];`,
+      );
+    }
+    virtualFiles.set(resolve(virtualDir, "api-summary-exports.ts"), apiCheckLines.join("\n"));
+
     const defaultHost = ts.createCompilerHost(options, true);
     const customHost: ts.CompilerHost = {
       ...defaultHost,
@@ -567,8 +598,9 @@ export const r = createRunner(m, {
       "1.6.0",
       "5.9.2",
       "22.23.4",
-      "2,111",
-      "2,976",
+      "2,184",
+      "3,031",
+      "3,046",
       "12,058",
       "11,921",
       "node:worker_threads",

@@ -30,12 +30,13 @@ export interface GraphSnapshot<State extends string, Event extends string, Effec
   readonly edges: readonly GraphEdge<State, Event, Effect>[];
 }
 
+export type MermaidDirection = "TB" | "LR";
+
 export interface MermaidOptions {
-  readonly direction?: "TB" | "LR" | undefined;
+  readonly direction?: MermaidDirection | undefined;
 }
 
-// biome-ignore lint/complexity/noBannedTypes: internal guard function reference
-function sanitizeGuardLabel(guard: Function | null): string | null {
+function sanitizeGuardLabel(guard: ((input: never) => boolean) | null): string | null {
   if (guard === null) return null;
   const trimmed = typeof guard.name === "string" ? guard.name.trim() : "";
   if (trimmed.length === 0 || trimmed === "guard") {
@@ -104,6 +105,15 @@ export function inspectGraph<M extends AnyMachine>(
     );
   }
 
+  if (
+    !(machine.states as readonly unknown[]).every((s) => typeof s === "string") ||
+    !(machine.events as readonly unknown[]).every((e) => typeof e === "string")
+  ) {
+    throw new InvalidMachineDefinitionError(
+      machine.name,
+      "inspectGraph requires a machine created by defineMachine",
+    );
+  }
   const declaredStates = new Set<string>(machine.states);
   const declaredEvents = new Set<string>(machine.events);
   if (
@@ -128,6 +138,7 @@ export function inspectGraph<M extends AnyMachine>(
       typeof edge.branchIndex !== "number" ||
       !Number.isInteger(edge.branchIndex) ||
       edge.branchIndex < 0 ||
+      typeof edge.shared !== "boolean" ||
       !Array.isArray(edge.effects) ||
       !edge.effects.every((ef: unknown) => typeof ef === "string")
     ) {

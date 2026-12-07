@@ -365,18 +365,24 @@ export async function resolveOwnBrainfsmPackageRoot(
   dirnameFn: (p: string) => string,
   resolveFn: (...parts: string[]) => string,
   fileURLToPathFn: (u: string) => string,
+  readFileFn: (p: string, enc: "utf8") => Promise<string>,
 ): Promise<string | null> {
-  try {
-    const cjsDir = (globalThis as { __dirname?: unknown }).__dirname;
-    if (typeof cjsDir === "string" && cjsDir.length > 0) {
-      return await realpathFn(resolveFn(cjsDir, "..", ".."));
+  const verifyCandidateRoot = async (selfFile: string): Promise<string | null> => {
+    try {
+      const candidateRoot = resolveFn(dirnameFn(selfFile), "..", "..");
+      const pkgRaw = await readFileFn(resolveFn(candidateRoot, "package.json"), "utf8");
+      const parsed = JSON.parse(pkgRaw) as { readonly name?: unknown };
+      if (parsed && parsed.name === "brainfsm") {
+        return await realpathFn(candidateRoot);
+      }
+    } catch {
+      // not a valid brainfsm package root
     }
-  } catch {
-    // inspect stack below
-  }
+    return null;
+  };
 
-  // In CommonJS modules `__dirname` is a module-scoped parameter rather than on globalThis;
-  // evaluate stack frames for either `file://...` URLs (ESM) or absolute paths (CJS/Vitest).
+  // Evaluate stack frames for either `file://...` URLs (ESM) or filesystem paths (CJS/Vitest),
+  // never trusting writable `globalThis.__dirname` and verifying `package.json` `name === "brainfsm"`.
   const stack = new Error().stack ?? "";
   for (const rawLine of stack.split("\n")) {
     const fileUrlMatch = /file:\/\/[^\s)]+/.exec(rawLine);
@@ -385,22 +391,21 @@ export async function resolveOwnBrainfsmPackageRoot(
       try {
         const selfFile = fileURLToPathFn(rawUrl);
         if (selfFile.includes("scanner-tsconfig.") || selfFile.includes("correlate-scanner.")) {
-          return await realpathFn(resolveFn(dirnameFn(selfFile), "..", ".."));
+          const verified = await verifyCandidateRoot(selfFile);
+          if (verified !== null) return verified;
         }
       } catch {
         // continue scanning frames
       }
     }
     const absMatch =
-      /\((\/[^\s():]+):\d+:\d+\)/.exec(rawLine) ?? /at (\/[^\s():]+):\d+:\d+/.exec(rawLine);
+      /\(((?:\/|[A-Za-z]:[\\/])[^():\r\n]+):\d+:\d+\)/.exec(rawLine) ??
+      /\bat\s+((?:\/|[A-Za-z]:[\\/])[^():\r\n]+):\d+:\d+/.exec(rawLine);
     if (absMatch?.[1]) {
-      const selfFile = absMatch[1];
+      const selfFile = absMatch[1].trim();
       if (selfFile.includes("scanner-tsconfig.") || selfFile.includes("correlate-scanner.")) {
-        try {
-          return await realpathFn(resolveFn(dirnameFn(selfFile), "..", ".."));
-        } catch {
-          // continue
-        }
+        const verified = await verifyCandidateRoot(selfFile);
+        if (verified !== null) return verified;
       }
     }
   }

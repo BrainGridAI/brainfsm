@@ -59,6 +59,15 @@ export function analyzeMachine<M extends AnyMachine>(
     );
   }
 
+  if (
+    !(machine.states as readonly unknown[]).every((s) => typeof s === "string") ||
+    !(machine.events as readonly unknown[]).every((e) => typeof e === "string")
+  ) {
+    throw new InvalidMachineDefinitionError(
+      machine.name,
+      "analyzeMachine requires a machine created by defineMachine",
+    );
+  }
   const declaredStates = new Set<string>(machine.states);
   const declaredEvents = new Set<string>(machine.events);
   if (
@@ -107,6 +116,7 @@ export function analyzeMachine<M extends AnyMachine>(
       typeof edge.branchIndex !== "number" ||
       !Number.isInteger(edge.branchIndex) ||
       edge.branchIndex < 0 ||
+      typeof edge.shared !== "boolean" ||
       !Array.isArray(edge.effects) ||
       !edge.effects.every((ef: unknown) => typeof ef === "string")
     ) {

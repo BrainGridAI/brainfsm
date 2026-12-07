@@ -54,7 +54,14 @@ export function defineMachine<
   const trimmedName = rawName.trim();
   const fail = (d: string) =>
     new InvalidMachineDefinitionError(trimmedName ? rawName : "<unnamed>", d);
-  const unknownState = (label: string, s: unknown) => fail(`${label} "${String(s)}" unknown`);
+  const str = (v: unknown): string => {
+    try {
+      return String(v);
+    } catch {
+      return "[object]";
+    }
+  };
+  const unknownState = (label: string, s: unknown) => fail(`${label} "${str(s)}" unknown`);
 
   if (!trimmedName) throw fail("blank name");
   const rawEvents = config.events;
@@ -156,7 +163,9 @@ export function defineMachine<
       if (rawEffects !== undefined) {
         if (!Array.isArray(rawEffects)) throw fail(`invalid effects on ${loc}`);
         const snap = [...rawEffects];
-        if (!snap.every((ef) => typeof ef === "string")) throw fail(`invalid effects on ${loc}`);
+        if (!snap.every((ef) => typeof ef === "string")) {
+          throw fail(`invalid effects on ${loc}`);
+        }
         effectsList = snap as Effect[];
       }
 
@@ -252,8 +261,8 @@ export function defineMachine<
     payloadVal: unknown,
     onGuardErr?: (err: unknown) => void,
   ): TransitionResult<State, Ev, Effect> => {
-    const sIdx = stateLookup[state];
-    const eIdx = eventLookup[event];
+    const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
+    const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
     if (sIdx === undefined || eIdx === undefined) {
       return failSingle(state, event, "NO_TRANSITION");
     }
@@ -273,7 +282,9 @@ export function defineMachine<
         const ok: unknown = b.guard(input);
         if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
         if (ok !== false) {
-          if (ok instanceof Promise) ok.catch(() => {});
+          if (Object.prototype.toString.call(ok) === "[object Promise]") {
+            (ok as Promise<unknown>).catch(() => {});
+          }
           throw new TypeError("non-boolean guard");
         }
       } catch (err) {
@@ -299,11 +310,10 @@ export function defineMachine<
     return hasErr ? { result, guardError } : { result };
   };
 
-  const validEvents = (state: State, ...ctxArgs: [ctx?: Ctx]): readonly Event[] => {
-    const sIdx = stateLookup[state];
+  const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {
+    const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
     if (sIdx === undefined) return EMPTY_FROZEN;
-    if (!ctxArgs.length) return staticValidEvents[sIdx] ?? EMPTY_FROZEN;
-    const ctx = ctxArgs[0] as Ctx;
+    if (ctx === undefined) return staticValidEvents[sIdx] ?? EMPTY_FROZEN;
     return freeze(
       eventList.filter(
         (ev, e) =>
@@ -316,7 +326,8 @@ export function defineMachine<
   const internal: MachineInternal<State, Event, Ctx, Effect> = freeze({
     correlate: rawCorrelate,
     edges: freeze(rawEdges),
-    hasPayload: (ev: Event) => Boolean(eventRequiresPayload[eventLookup[ev] as number]),
+    hasPayload: (ev: Event) =>
+      typeof ev === "string" && Boolean(eventRequiresPayload[eventLookup[ev] as number]),
     evaluate: evaluateDetailed,
   });
 
@@ -353,7 +364,7 @@ export function defineMachine<
       EventsMap
     >["can"],
     validEvents,
-    isTerminal: (s): s is Terminal => terminalLookup[s] === true,
+    isTerminal: (s): s is Terminal => typeof s === "string" && terminalLookup[s] === true,
   };
 
   Object.defineProperty(machine, INTERNAL_SYMBOL, { value: internal });

@@ -1777,7 +1777,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const snippet of [
         'import { defineMachine } from "brainfsm";\nconst s = "x"\n!/[/*]/.test(s);\nexport const m = defineMachine({ name: "asiNot", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
         'import { defineMachine } from "brainfsm";\nlet n = 0\n++/[/*]/.lastIndex;\nvoid ++/[/*]/.lastIndex;\nexport const m = defineMachine({ name: "asiInc", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
-        'import { defineMachine } from "brainfsm";\nclass R extends /[/*]/.constructor {}\nvoid R;\nexport const m = defineMachine({ name: "extRe", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+        'import { defineMachine } from "brainfsm";\nclass Base {}\nclass R extends (/[/*]/.test("x") ? Base : Base) {}\nvoid R;\nexport const m = defineMachine({ name: "extRe", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
       ]) {
         const res = scanCorrelatedMachinesInSource("src/asi.ts", snippet);
         expect(res.offences).toHaveLength(1);
@@ -1869,6 +1869,165 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "invUncorr",
         "latestUncorr",
       ]);
+    });
+
+    it("guards forged graph arrays, lexes export default {} and type-literal braces before regexes, catches class/constructor/numeric-method bypasses, and allows realistic consumer patterns", async () => {
+      // 1. Forged `machine.states` / `machine.events` / `edge.shared` fail with InvalidMachineDefinitionError
+      const baseMachine = defineMachine({
+        name: "forgedGraphBase",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      });
+      const forgedStatesMachine = {
+        ...baseMachine,
+        states: [Object.create(null)],
+      } as unknown as typeof baseMachine;
+      expect(() => analyzeMachine(forgedStatesMachine)).toThrowError(InvalidMachineDefinitionError);
+      expect(() => toMermaid(forgedStatesMachine)).toThrowError(InvalidMachineDefinitionError);
+
+      // 2. Lexer regex-start after `export default {}`, TypeScript type-literal `}`, division `/`, and `import "pkg"`
+      for (const prefix of [
+        "export default {}\n",
+        "type Box = { count: number }\n",
+        "let item: { count: number }\n",
+        "const ratio = 10 / ",
+        'import "some-side-effect"\n',
+      ]) {
+        const src = `${prefix}/a/g;\nimport { defineMachine } from "brainfsm";\nexport const m = defineMachine({ name: "reAfterBrace", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const res = scanCorrelatedMachinesInSource("src/re-brace.ts", src);
+        expect(res.offences, `Failed for prefix: ${prefix}`).toHaveLength(1);
+        expect(res.offences[0]?.machineName).toBe("reAfterBrace");
+      }
+
+      // 3. Numeric method parameter shadowing, non-var `dm` aliases, `.constructor` / `Function` / `{ constructor }` / two-step `f["con" + k]` evasions are ALL caught
+      const evasionSnippets: Array<[string, string]> = [
+        [
+          "numeric-method-shadow",
+          'import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nclass Holder { 1(corr: (c: { id: string }) => Record<string, unknown>) { return defineMachine({ name: "numShadow", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr }); } }\nexport { Holder };\n',
+        ],
+        [
+          "class-static-alias",
+          'import { defineMachine } from "brainfsm";\nclass F { static dm = defineMachine; }\nexport const m = F.dm({ name: "clsAlias", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        ],
+        [
+          "assign-prop-alias",
+          'import * as fsm from "brainfsm";\nconst box: Record<string, unknown> = {};\n({ defineMachine: box.dm } = fsm);\n',
+        ],
+        [
+          "param-default-alias",
+          'import { defineMachine } from "brainfsm";\nexport function make(dm = defineMachine) { return dm; }\n',
+        ],
+        [
+          "global-Function-prop",
+          'import { defineMachine } from "brainfsm";\nexport const f = globalThis.Function("return 1");\nexport { defineMachine };\n',
+        ],
+        [
+          "constructor-chain",
+          'import { defineMachine } from "brainfsm";\nconst F = (() => {}).constructor;\nF("return 1")();\nexport { defineMachine };\n',
+        ],
+        [
+          "constructor-destructure",
+          'import { defineMachine } from "brainfsm";\nconst { constructor: C } = () => {};\nexport { C, defineMachine };\n',
+        ],
+        [
+          "two-step-computed-call",
+          'import { defineMachine } from "brainfsm";\nconst fn = () => {};\nconst k = "structor";\nconst F = fn["con" + k as never] as () => void;\nF();\nexport { defineMachine };\n',
+        ],
+      ];
+      for (const [label, snippet] of evasionSnippets) {
+        const res = scanCorrelatedMachinesInSource(`src/${label}.ts`, snippet);
+        expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
+      }
+
+      // 4. Realistic consumer code (`private _load()`, `styles["btn-" + variant]`, `.constructor.name`, external `../shared/` utility) passes with 0 offences
+      const realisticWorkspace = makeFixtureDir({
+        "shared/math.ts":
+          "export function pick(map: Record<string, number>, k: string) { const fn = map[k]; return fn; }\n",
+        "app/src/ui.ts": [
+          'import { pick } from "../../shared/math";',
+          "class DataCache {",
+          "  private _load() { return 1; }",
+          "  read(styles: Record<string, string>, variant: string) {",
+          '    return [this._load(), styles["btn-" + variant], this.constructor.name, pick({ a: 1 }, "a")];',
+          "  }",
+          "}",
+          "export { DataCache };",
+        ].join("\n"),
+        "app/src/order-machine.ts": [
+          'import { defineMachine } from "brainfsm";',
+          'import { DataCache } from "./ui";',
+          "export const corrOrder = (c: { id: string }) => ({ orderId: c.id });",
+          'export const orderM = defineMachine({ name: "realOrder", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corrOrder });',
+          "export const cache = new DataCache();",
+        ].join("\n"),
+      });
+      const realReport = await scanCorrelatedMachines({
+        rootDir: join(realisticWorkspace, "app", "src"),
+      });
+      expect(realReport.offences).toEqual([]);
+      expect(realReport.summary.checkedFiles).toBe(2);
+      expect(realReport.summary.checkedMachines).toBe(1);
+
+      // 5. Wrapper packages fail closed on malformed package.json or missing entrypoint when brainfsm is listed, skip `"types"` in exports, and key cache by realpath across nested node_modules
+      const pkgWorkspace = makeFixtureDir({
+        "broken-json/node_modules/bad-pkg/package.json": "{ malformed json",
+        "broken-json/src/a.ts": 'import { x } from "bad-pkg";\nexport const y = x;\n',
+        "missing-entry/node_modules/ghost-pkg/package.json": JSON.stringify({
+          name: "ghost-pkg",
+          dependencies: { brainfsm: "workspace:*" },
+          main: "./dist/missing.js",
+        }),
+        "missing-entry/src/a.ts": 'import { x } from "ghost-pkg";\nexport const y = x;\n',
+        "types-first/node_modules/wrap-pkg/package.json": JSON.stringify({
+          name: "wrap-pkg",
+          exports: {
+            ".": {
+              types: "./dist/index.d.ts",
+              import: "./dist/index.mjs",
+            },
+          },
+        }),
+        "types-first/node_modules/wrap-pkg/dist/index.d.ts": "export declare const dm: unknown;\n",
+        "types-first/node_modules/wrap-pkg/dist/index.mjs":
+          'export { defineMachine as dm } from "brainfsm";\n',
+        "types-first/src/a.ts":
+          'import { dm } from "wrap-pkg";\nexport const m = dm({ name: "viaTypesFirstWrap", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "nested-nm/node_modules/shared-name/package.json": JSON.stringify({
+          name: "shared-name",
+          main: "./index.js",
+        }),
+        "nested-nm/node_modules/shared-name/index.js": "export const dm = () => ({});\n",
+        "nested-nm/packages/sub/node_modules/shared-name/package.json": JSON.stringify({
+          name: "shared-name",
+          main: "./index.js",
+        }),
+        "nested-nm/packages/sub/node_modules/shared-name/index.js":
+          'export { defineMachine as dm } from "brainfsm";\n',
+        "nested-nm/a-top.ts": 'import { dm } from "shared-name";\nexport const clean = dm();\n',
+        "nested-nm/packages/sub/z-sub.ts":
+          'import { dm } from "shared-name";\nexport const bad = dm({ name: "nestedWrapUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+
+      const brokenJsonRes = await scanCorrelatedMachines({
+        rootDir: join(pkgWorkspace, "broken-json", "src"),
+      });
+      expect(brokenJsonRes.offences).toHaveLength(1);
+
+      const missingEntryRes = await scanCorrelatedMachines({
+        rootDir: join(pkgWorkspace, "missing-entry", "src"),
+      });
+      expect(missingEntryRes.offences.length).toBeGreaterThan(0);
+
+      const typesFirstRes = await scanCorrelatedMachines({
+        rootDir: join(pkgWorkspace, "types-first", "src"),
+      });
+      expect(typesFirstRes.offences.map((o) => o.machineName)).toContain("viaTypesFirstWrap");
+
+      const nestedNmRes = await scanCorrelatedMachines({
+        rootDir: join(pkgWorkspace, "nested-nm"),
+      });
+      expect(nestedNmRes.offences.map((o) => o.machineName)).toContain("nestedWrapUncorr");
     });
   });
 });

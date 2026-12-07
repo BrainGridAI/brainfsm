@@ -181,6 +181,13 @@ export type DispatchSuccess<
   readonly effectErrors: readonly EffectFailure<Effect>[];
 };
 
+export type DispatchFailureReason =
+  | "NOT_FOUND"
+  | "CONFLICT"
+  | "OWNERSHIP_LOST"
+  | "NO_TRANSITION"
+  | "GUARD_BLOCKED";
+
 export type DispatchFailure<State extends string, Event extends string> =
   | {
       readonly ok: false;
@@ -196,7 +203,11 @@ export type DispatchFailure<State extends string, Event extends string> =
       readonly attempts: number;
     };
 
-type DispatchOptionArgs<M extends AnyMachine, Token, Row, E extends MachineEvent<M>> = [
+export type DispatchResult<State extends string, Event extends string, Effect extends string, Row> =
+  | DispatchSuccess<State, Event, Effect, Row>
+  | DispatchFailure<State, Event>;
+
+export type DispatchOptionArgs<M extends AnyMachine, Token, Row, E extends MachineEvent<M>> = [
   Extract<MachineEventsMap<M>[E & keyof MachineEventsMap<M>], PayloadMarker<unknown>>,
 ] extends [never]
   ? [
@@ -211,14 +222,30 @@ export interface Runner<M extends AnyMachine, Key, Token, Row> {
     key: Key,
     event: E,
     ...options: DispatchOptionArgs<M, Token, Row, E>
-  ): Promise<
-    DispatchSuccess<MachineState<M>, E, MachineEffect<M>, Row> | DispatchFailure<MachineState<M>, E>
-  >;
+  ): Promise<DispatchResult<MachineState<M>, E, MachineEffect<M>, Row>>;
   dispatchOrThrow<E extends MachineEvent<M>>(
     key: Key,
     event: E,
     ...options: DispatchOptionArgs<M, Token, Row, E>
   ): Promise<DispatchSuccess<MachineState<M>, E, MachineEffect<M>, Row>>;
+}
+
+function safeStr(v: unknown): string {
+  try {
+    return String(v);
+  } catch {
+    return "[object]";
+  }
+}
+
+function catchPromise(v: unknown): void {
+  if (
+    v !== null &&
+    typeof v === "object" &&
+    Object.prototype.toString.call(v) === "[object Promise]"
+  ) {
+    (v as Promise<unknown>).catch(() => {});
+  }
 }
 
 function sanitizeControlChars(text: string): string {
@@ -330,6 +357,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     EffectHandler<State, Event, Ctx, Key, Row, EventsMap> | undefined
   > = Object.create(null);
 
+  if (
+    !(machine.states as readonly unknown[]).every((s) => typeof s === "string") ||
+    !(machine.events as readonly unknown[]).every((e) => typeof e === "string")
+  ) {
+    throw new InvalidRunnerConfigError("machine must be created with defineMachine");
+  }
   const declaredStates = new Set<string>(machine.states);
   const declaredEvents = new Set<string>(machine.events);
   if (
@@ -352,6 +385,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       typeof edge.branchIndex !== "number" ||
       !Number.isInteger(edge.branchIndex) ||
       edge.branchIndex < 0 ||
+      typeof edge.shared !== "boolean" ||
       !Array.isArray(edge.effects)
     ) {
       throw new InvalidRunnerConfigError("machine must be created with defineMachine");
@@ -401,7 +435,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   ): boolean => {
     if (!ownedFn) return true;
     const ownedRes = ownedFn(snap) as unknown;
-    if (ownedRes instanceof Promise) ownedRes.catch(() => {});
+    catchPromise(ownedRes);
     return ownedRes === true;
   };
 
@@ -447,7 +481,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     attempts: number,
   ): DispatchFailure<State, Ev> => {
-    logCorrelated("warn", `[${machine.name}] Ownership lost on "${String(event)}"`, ctx, {
+    logCorrelated("warn", `[${machine.name}] Ownership lost on "${safeStr(event)}"`, ctx, {
       from,
       event,
       attempts,
@@ -527,7 +561,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     const emitCommittedLog = (): void => {
       logWithCorrelation(
         "info",
-        `[${machine.name}] Transition committed: ${committedFrom} ->(${String(event)})-> ${committedTo}`,
+        `[${machine.name}] Transition committed: ${committedFrom} ->(${safeStr(event)})-> ${committedTo}`,
         committedCorr,
         {
           from: committedFrom,
@@ -597,7 +631,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       let abortedRegistration = false;
       let registrationDone = false;
       let effectsStarted = false;
-      let lastDeferredPromise: Promise<void> | null = null;
+      const issuedDeferredPromises = new Set<Promise<void>>();
 
       const onDeferRegFailure = (deferErr: unknown): void => {
         if (abortedRegistration || effectsStarted) return;
@@ -637,11 +671,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             }
           })();
           deferredPromise.catch(() => {});
-          lastDeferredPromise = deferredPromise;
+          issuedDeferredPromises.add(deferredPromise);
           return deferredPromise;
         });
         if (
-          regResult !== lastDeferredPromise &&
+          !issuedDeferredPromises.has(regResult as Promise<void>) &&
           regResult !== null &&
           (typeof regResult === "object" || typeof regResult === "function")
         ) {
@@ -705,18 +739,31 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     if (isOwned !== undefined && typeof isOwned !== "function") {
       throw new InvalidRunnerConfigError("isOwned must be a function when provided");
     }
-    if (deferEffects !== undefined && typeof deferEffects !== "function") {
-      throw new InvalidRunnerConfigError("deferEffects must be a function when provided");
+    if (deferEffects !== undefined) {
+      if (typeof deferEffects !== "function") {
+        throw new InvalidRunnerConfigError("deferEffects must be a function when provided");
+      }
+      const deferTag = Object.prototype.toString.call(deferEffects);
+      if (
+        deferTag === "[object AsyncFunction]" ||
+        deferTag === "[object AsyncGeneratorFunction]" ||
+        deferTag === "[object GeneratorFunction]"
+      ) {
+        throw new InvalidRunnerConfigError(
+          `[${machine.name}] deferEffects must register synchronously and must not be an async or generator function`,
+        );
+      }
     }
+    const requiresPayload = internal.hasPayload(event);
     if (
-      internal.hasPayload(event) &&
+      requiresPayload &&
       (opts === undefined || opts === null || typeof opts !== "object" || !("payload" in opts))
     ) {
       throw new InvalidRunnerConfigError(
-        `Event "${String(event)}" on machine "${machine.name}" requires a { payload } option`,
+        `Event "${safeStr(event)}" on machine "${machine.name}" requires a { payload } option`,
       );
     }
-    const payloadVal = opts?.payload as EventPayload<EventsMap, Ev>;
+    const payloadVal = (requiresPayload ? opts?.payload : undefined) as EventPayload<EventsMap, Ev>;
 
     let attempt = 1;
     const initialSnapshot = await loadSafe(key, event, attempt);
@@ -743,14 +790,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         if (evalRes.reason === "NO_TRANSITION") {
           logCorrelated(
             attempt > 1 ? "info" : "warn",
-            `[${machine.name}] NoTransition from "${snapshot.state}" on "${String(event)}"`,
+            `[${machine.name}] NoTransition from "${snapshot.state}" on "${safeStr(event)}"`,
             snapshot.ctx,
             { from: snapshot.state, event, attempts: attempt },
           );
         } else {
           logCorrelated(
             "warn",
-            `[${machine.name}] Guard blocked from "${snapshot.state}" on "${String(event)}"`,
+            `[${machine.name}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
             snapshot.ctx,
             {
               from: snapshot.state,
@@ -771,6 +818,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           hasGuardError,
           ...(hasGuardError ? { guardError: evalOutcome.guardError } : {}),
         };
+      }
+
+      if (
+        !declaredStates.has(evalRes.to) ||
+        !Array.isArray(evalRes.effects) ||
+        !evalRes.effects.every((ef) => typeof ef === "string" && handlerTable[ef] !== undefined)
+      ) {
+        throw new InvalidRunnerConfigError("machine must be created with defineMachine");
       }
 
       let casRes: CasWriteResult<State, Ctx, Token, Row>;
@@ -852,7 +907,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         }
         logCorrelated(
           "warn",
-          `[${machine.name}] Retryable CAS contention on "${String(event)}"`,
+          `[${machine.name}] Retryable CAS contention on "${safeStr(event)}"`,
           casRes.current.ctx,
           { from: casRes.current.state, event, attempts: attempt },
         );
@@ -865,7 +920,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (attempt < maxAttempts) {
         logCorrelated(
           "warn",
-          `[${machine.name}] Retryable CAS contention on "${String(event)}"`,
+          `[${machine.name}] Retryable CAS contention on "${safeStr(event)}"`,
           snapshot.ctx,
           { from: snapshot.state, event, attempts: attempt },
         );

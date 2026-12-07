@@ -643,7 +643,7 @@ function isClassOrObjectMethodHeader(
       else if (tokens[k]?.text === "[") kd--;
       k--;
     }
-  } else if (tokens[k]?.kind === "id" || tokens[k]?.kind === "str") {
+  } else if (tokens[k]?.kind === "id" || tokens[k]?.kind === "str" || tokens[k]?.kind === "num") {
     const nameTok = tokens[k]?.text ?? "";
     if (
       nameTok === "if" ||

@@ -190,12 +190,20 @@ function bracketContainsSuspiciousKeyExpr(
   tokens: readonly CodeToken[],
   openB: number,
   closeB: number,
+  strictSingleSideConcat: boolean,
 ): boolean {
   for (let k = openB + 1; k < closeB; k++) {
     const kt = tokens[k];
     if (!kt) continue;
-    // String concatenation `"define" + "Machine"` or `"con" + "structor"` inside `[...]`
-    if (kt.text === "+" && (tokens[k - 1]?.kind === "str" || tokens[k + 1]?.kind === "str")) {
+    // Adjacent string literal concatenation `"define" + "Machine"` or `"con" + "structor"` inside `[...]`
+    if (kt.text === "+" && tokens[k - 1]?.kind === "str" && tokens[k + 1]?.kind === "str") {
+      return true;
+    }
+    if (
+      strictSingleSideConcat &&
+      kt.text === "+" &&
+      (tokens[k - 1]?.kind === "str" || tokens[k + 1]?.kind === "str")
+    ) {
       return true;
     }
     if (
@@ -227,6 +235,7 @@ function inspectComputedBracketBase(
     readonly starNamespaceNames: ReadonlySet<string>;
     readonly defaultImportNames: ReadonlySet<string>;
     readonly globalContainerAliases: ReadonlySet<string>;
+    readonly localFunctionNames: ReadonlySet<string>;
   },
   closeBracketIdx: number,
 ): string | null {
@@ -257,6 +266,15 @@ function inspectComputedBracketBase(
       }
       return null;
     }
+    if (groupOpen + 2 === b) {
+      const single = tokens[groupOpen + 1];
+      if (
+        single !== undefined &&
+        (single.kind === "num" || single.text === "true" || single.text === "false")
+      ) {
+        return "computed bracket access on primitive literal refused";
+      }
+    }
     // Check inside `(...)`: arrow function `(() => {})[k]`, `function () {}[k]`, or tainted identifier `(ns as any)[k]`
     for (let m = groupOpen + 1; m < b; m++) {
       const mt = tokens[m];
@@ -275,14 +293,21 @@ function inspectComputedBracketBase(
           return `computed bracket access on "${mt.text}" refused`;
         }
         if (
-          taintedSets.defaultImportNames.has(mt.text) &&
-          tokens[closeBracketIdx + 1]?.text === "("
+          (taintedSets.defaultImportNames.has(mt.text) ||
+            taintedSets.localFunctionNames.has(mt.text)) &&
+          (tokens[closeBracketIdx + 1]?.text === "(" ||
+            (tokens[closeBracketIdx + 1]?.text === "?." &&
+              tokens[closeBracketIdx + 2]?.text === "("))
         ) {
-          return `computed bracket call on imported module "${mt.text}" refused`;
+          return `computed bracket call on "${mt.text}" refused`;
         }
       }
     }
     return null;
+  }
+
+  if (tokens[b]?.kind === "num") {
+    return "computed bracket access on numeric literal refused";
   }
 
   // `process[k]` vs `process.env[k]` and `import.meta[k]` vs `import.meta.env[k]`
@@ -312,8 +337,13 @@ function inspectComputedBracketBase(
     ) {
       return `computed bracket access on module binding "${baseName}" refused`;
     }
-    if (taintedSets.defaultImportNames.has(baseName) && tokens[closeBracketIdx + 1]?.text === "(") {
-      return `computed bracket call on imported binding "${baseName}" refused`;
+    if (
+      (taintedSets.defaultImportNames.has(baseName) ||
+        taintedSets.localFunctionNames.has(baseName)) &&
+      (tokens[closeBracketIdx + 1]?.text === "(" ||
+        (tokens[closeBracketIdx + 1]?.text === "?." && tokens[closeBracketIdx + 2]?.text === "("))
+    ) {
+      return `computed bracket call on "${baseName}" refused`;
     }
     if (
       taintedSets.globalContainerAliases.has(baseName) ||
@@ -385,13 +415,13 @@ export function scanCorrelatedMachinesInSourceInternal(
   // while permitting ordinary human documentation strings (`"Use defineMachine() to declare machines"`).
   const directAlt = Array.from(aliases.directNames, escapeRegExp).join("|");
   const nsAlt = Array.from(aliases.namespaceNames, escapeRegExp).join("|");
-  const suspiciousSpanRegexParts = [`(?:${directAlt})\\s*(?:<[^>]*>\\s*)?\\(`];
+  const suspiciousSpanRegexParts = [`(?:${directAlt})(?:\\s*\\))*\\s*(?:<[^>]*>\\s*)?\\(`];
   if (nsAlt.length > 0) {
-    suspiciousSpanRegexParts.push(`(?:${nsAlt})\\s*(?:\\.|\\?\\.|\\[)`);
+    suspiciousSpanRegexParts.push(`(?:${nsAlt})(?:\\s*\\))*\\s*(?:\\.|\\?\\.|\\[)`);
   }
   const suspiciousSpanPattern = new RegExp(`(?<![\\w$])(?:${suspiciousSpanRegexParts.join("|")})`);
   const stringMachineConfigPattern = new RegExp(
-    `(?<![\\w$])(?:${directAlt})\\s*(?:<[^>]*>\\s*)?\\(\\s*\\{`,
+    `(?<![\\w$])(?:${directAlt})(?:\\s*\\))*\\s*(?:<[^>]*>\\s*)?\\(\\s*\\{`,
   );
 
   for (const span of lexed.spans) {
@@ -449,15 +479,66 @@ export function scanCorrelatedMachinesInSourceInternal(
         continue;
       }
 
-      // `Function` constructor/reference outside TypeScript type position
-      if (tok.text === "Function") {
+      // `Function` constructor/reference outside TypeScript type position (including `globalThis.Function`, `window?.Function`)
+      if (tok.text === "Function" && !typeIndices.has(i)) {
         const prev = tokens[i - 1]?.text;
-        if (prev !== "." && prev !== "?." && !typeIndices.has(i)) {
+        const isObjPropKey = tokens[i + 1]?.text === ":" && (prev === "{" || prev === ",");
+        if (!isObjPropKey) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
             reason:
               'dynamic "Function" constructor/reference refused in correlation-audited source',
+          });
+          continue;
+        }
+      }
+
+      // CJS internal loader hooks `Module._load` / `module._compile` (while allowing ordinary `this._load()` class methods)
+      if (
+        (tok.text === "_load" || tok.text === "_compile") &&
+        !typeIndices.has(i) &&
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
+      ) {
+        const baseTok = tokens[i - 2];
+        if (
+          baseTok?.kind === "id" &&
+          (baseTok.text === "Module" ||
+            baseTok.text === "module" ||
+            baseTok.text === "constructor" ||
+            baseTok.text === "require" ||
+            aliases.globalContainerAliases.has(baseTok.text))
+        ) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: `forbidden CJS loader hook "${baseTok.text}.${tok.text}" in correlation-audited source`,
+          });
+          continue;
+        }
+      }
+
+      // Invoking a binding derived from a concatenated computed bracket lookup (`const F = f["con" + k]; F(...)`)
+      if (
+        aliases.taintedCallableNames.has(tok.text) &&
+        !typeIndices.has(i) &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?."
+      ) {
+        const nextTok = tokens[i + 1]?.text;
+        const isInvoked =
+          nextTok === "(" ||
+          (nextTok === "?." && tokens[i + 2]?.text === "(") ||
+          tokens[i - 1]?.text === "new" ||
+          ((nextTok === "." || nextTok === "?.") &&
+            (tokens[i + 2]?.text === "call" ||
+              tokens[i + 2]?.text === "apply" ||
+              tokens[i + 2]?.text === "bind"));
+        if (isInvoked) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: `invoking dynamically indexed binding "${tok.text}" refused in correlation-audited source`,
           });
           continue;
         }
@@ -545,18 +626,25 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
-      // `module.constructor` / `*.constructor(...)`
+      // `.constructor` / `?.constructor` reflection (allow harmless `.constructor.name` string read only)
       if (
         tok.text === "constructor" &&
-        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
-        (tokens[i - 2]?.text === "module" || tokens[i + 1]?.text === "(")
+        !typeIndices.has(i) &&
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
       ) {
-        offences.push({
-          file,
-          machineName: "<dynamic-evasion>",
-          reason: 'dynamic ".constructor" access refused in correlation-audited source',
-        });
-        continue;
+        const isHarmlessConstructorName =
+          tokens[i - 2]?.text !== "constructor" &&
+          (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
+          tokens[i + 2]?.text === "name" &&
+          tokens[i + 3]?.text !== "(";
+        if (!isHarmlessConstructorName) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: 'dynamic ".constructor" access refused in correlation-audited source',
+          });
+          continue;
+        }
       }
 
       // Prototype / property-descriptor reflection on inline functions, globals, or string-concatenated keys
@@ -623,6 +711,8 @@ export function scanCorrelatedMachinesInSourceInternal(
       const isComputedPropertyAccess =
         prev !== undefined &&
         (prev.kind === "id" ||
+          prev.kind === "num" ||
+          prev.kind === "str" ||
           prev.text === ")" ||
           prev.text === "]" ||
           prev.text === "}" ||
@@ -641,7 +731,25 @@ export function scanCorrelatedMachinesInSourceInternal(
         if (isSimpleNumericIndex(tokens, i, closeB) || isSimpleSymbolKey(tokens, i, closeB)) {
           continue;
         }
-        if (bracketContainsSuspiciousKeyExpr(tokens, i, closeB)) {
+        const afterClose = tokens[closeB + 1]?.text;
+        const isCalledOrChained =
+          afterClose === "(" ||
+          (afterClose === "?." && tokens[closeB + 2]?.text === "(") ||
+          afterClose === "[" ||
+          (afterClose === "?." && tokens[closeB + 2]?.text === "[") ||
+          ((afterClose === "." || afterClose === "?.") &&
+            (tokens[closeB + 2]?.text === "constructor" ||
+              tokens[closeB + 2]?.text === "call" ||
+              tokens[closeB + 2]?.text === "apply" ||
+              tokens[closeB + 2]?.text === "bind"));
+        if (
+          bracketContainsSuspiciousKeyExpr(
+            tokens,
+            i,
+            closeB,
+            isCalledOrChained || isInsideCorrelateBody(i),
+          )
+        ) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
@@ -918,6 +1026,18 @@ function extractRelativeSpecifiersLinear(sourceText: string): string[] {
   return specs;
 }
 
+function extractBareSpecifiersLinear(sourceText: string): string[] {
+  const specs = new Set<string>();
+  const re = /(?:from\s+|require\s*\(\s*|import\s*\(\s*)["']([^"'.\s][^"'\r\n]{0,127})["']/g;
+  for (const m of sourceText.matchAll(re)) {
+    const spec = m[1];
+    if (spec && !spec.startsWith("node:") && !spec.startsWith("#")) {
+      specs.add(spec);
+    }
+  }
+  return Array.from(specs);
+}
+
 /**
  * Recursively scan a directory of TypeScript/JavaScript sources and return all correlation offences.
  */
@@ -962,6 +1082,7 @@ export async function scanCorrelatedMachines(
     dirname,
     resolve,
     fileURLToPath,
+    readFile,
   );
 
   const isOwnBrainfsmLibraryFile = (realCandidate: string): boolean => {
@@ -1017,6 +1138,7 @@ export async function scanCorrelatedMachines(
     readonly realPath: string;
     readonly relPath: string;
     readonly excludedByRule: boolean;
+    readonly discoveredInRoot: boolean;
   }> = [];
   const visitedDirs = new Set<string>();
   const visitedFiles = new Set<string>();
@@ -1081,6 +1203,7 @@ export async function scanCorrelatedMachines(
         realPath: fileReal,
         relPath: rel,
         excludedByRule: false,
+        discoveredInRoot: true,
       });
     }
   }
@@ -1097,9 +1220,21 @@ export async function scanCorrelatedMachines(
         const pkgJson = JSON.parse(pkgText) as { imports?: Record<string, unknown> };
         if (pkgJson.imports && typeof pkgJson.imports === "object") {
           const extractTarget = (val: unknown): string | null => {
-            if (typeof val === "string") return val;
+            if (typeof val === "string") {
+              return val.endsWith(".d.ts") || val.endsWith(".d.mts") || val.endsWith(".d.cts")
+                ? null
+                : val;
+            }
             if (val !== null && typeof val === "object") {
-              for (const sub of Object.values(val as Record<string, unknown>)) {
+              const rec = val as Record<string, unknown>;
+              for (const preferred of ["import", "require", "node", "default"]) {
+                if (preferred in rec) {
+                  const found = extractTarget(rec[preferred]);
+                  if (found !== null) return found;
+                }
+              }
+              for (const [condKey, sub] of Object.entries(rec)) {
+                if (condKey === "types") continue;
                 const found = extractTarget(sub);
                 if (found !== null) return found;
               }
@@ -1132,113 +1267,210 @@ export async function scanCorrelatedMachines(
   };
 
   const scannedBarePackages = new Set<string>();
+  const machineBarePackagesByReal = new Set<string>();
   const machineBarePackages = new Set<string>();
 
-  async function inspectBarePackage(fromDir: string, spec: string): Promise<void> {
-    if (spec.startsWith("#")) return;
+  async function inspectBarePackage(fromDir: string, spec: string, depth = 0): Promise<void> {
+    if (spec.startsWith("#") || depth > 4) return;
     const pkgName = parsePackageName(spec);
-    if (pkgName === "brainfsm" || scannedBarePackages.has(pkgName)) return;
-    scannedBarePackages.add(pkgName);
+    if (pkgName === "brainfsm") return;
 
     let searchDir = fromDir;
     for (let hop = 0; hop < 8; hop++) {
       const candidatePkgDir = join(searchDir, "node_modules", pkgName);
+      const candidatePkgJsonPath = join(candidatePkgDir, "package.json");
+      let pkgJsonExists = false;
       try {
-        const pkgJsonRaw = await readFile(join(candidatePkgDir, "package.json"), "utf8");
-        const pkgJson = JSON.parse(pkgJsonRaw) as {
-          main?: unknown;
-          module?: unknown;
-          exports?: unknown;
-          dependencies?: Record<string, unknown>;
-          peerDependencies?: Record<string, unknown>;
-        };
-        const entryPaths = new Set<string>();
-        const collectExportStrings = (val: unknown): void => {
-          if (typeof val === "string") {
-            if (!val.endsWith(".d.ts") && !val.endsWith(".d.mts") && !val.endsWith(".d.cts")) {
-              entryPaths.add(val);
-            }
-          } else if (val !== null && typeof val === "object") {
-            for (const sub of Object.values(val as Record<string, unknown>)) {
-              collectExportStrings(sub);
-            }
+        const stPkg = await stat(candidatePkgJsonPath);
+        pkgJsonExists = stPkg.isFile();
+      } catch {
+        pkgJsonExists = false;
+      }
+
+      if (!pkgJsonExists) {
+        const parent = dirname(searchDir);
+        if (parent === searchDir) break;
+        searchDir = parent;
+        continue;
+      }
+
+      let candidatePkgReal: string;
+      try {
+        candidatePkgReal = await realpath(candidatePkgDir);
+      } catch {
+        allOffences.push({
+          file: `node_modules/${pkgName}`,
+          machineName: "<module-evasion>",
+          reason: `unresolvable package directory for "${pkgName}" encountered during correlation scan`,
+        });
+        return;
+      }
+
+      if (scannedBarePackages.has(candidatePkgReal)) {
+        if (machineBarePackagesByReal.has(candidatePkgReal)) {
+          machineBarePackages.add(pkgName);
+        }
+        return;
+      }
+      scannedBarePackages.add(candidatePkgReal);
+
+      let pkgJson: {
+        main?: unknown;
+        module?: unknown;
+        exports?: unknown;
+        dependencies?: Record<string, unknown>;
+        peerDependencies?: Record<string, unknown>;
+        optionalDependencies?: Record<string, unknown>;
+      };
+      try {
+        const pkgJsonRaw = await readFile(candidatePkgJsonPath, "utf8");
+        pkgJson = JSON.parse(pkgJsonRaw) as typeof pkgJson;
+      } catch {
+        allOffences.push({
+          file: `node_modules/${pkgName}/package.json`,
+          machineName: "<module-evasion>",
+          reason: `malformed or unreadable package.json in node_modules/${pkgName} encountered during correlation scan`,
+        });
+        return;
+      }
+
+      const entryPaths = new Set<string>();
+      const collectExportStrings = (val: unknown): void => {
+        if (typeof val === "string") {
+          if (!val.endsWith(".d.ts") && !val.endsWith(".d.mts") && !val.endsWith(".d.cts")) {
+            entryPaths.add(val);
           }
-        };
-        if (typeof pkgJson.main === "string") entryPaths.add(pkgJson.main);
-        if (typeof pkgJson.module === "string") entryPaths.add(pkgJson.module);
-        collectExportStrings(pkgJson.exports);
-        if (entryPaths.size === 0) entryPaths.add("./index.js");
-
-        const declaresBrainfsmDep =
-          Boolean(pkgJson.dependencies && "brainfsm" in pkgJson.dependencies) ||
-          Boolean(pkgJson.peerDependencies && "brainfsm" in pkgJson.peerDependencies);
-
-        const pkgProbeQueue = Array.from(entryPaths, (relEntry) =>
-          resolve(candidatePkgDir, relEntry),
-        );
-        const visitedNmFiles = new Set<string>();
-        let mentionsBrainfsm = false;
-
-        while (pkgProbeQueue.length > 0 && visitedNmFiles.size < MAX_PACKAGE_WRAPPER_PROBE_FILES) {
-          const nextEntry = pkgProbeQueue.shift();
-          if (nextEntry === undefined) break;
-          let entryReal: string;
-          try {
-            entryReal = await realpath(nextEntry);
-          } catch {
-            continue;
+        } else if (val !== null && typeof val === "object") {
+          const rec = val as Record<string, unknown>;
+          for (const preferred of ["import", "require", "node", "default"]) {
+            if (preferred in rec) collectExportStrings(rec[preferred]);
           }
-          if (visitedNmFiles.has(entryReal)) continue;
-          visitedNmFiles.add(entryReal);
-          try {
-            const entrySrc = await readFile(entryReal, "utf8");
+          for (const [condKey, sub] of Object.entries(rec)) {
+            if (condKey === "types") continue;
+            collectExportStrings(sub);
+          }
+        }
+      };
+      collectExportStrings(pkgJson.exports);
+      if (typeof pkgJson.main === "string") entryPaths.add(pkgJson.main);
+      if (typeof pkgJson.module === "string") entryPaths.add(pkgJson.module);
+      if (entryPaths.size === 0) entryPaths.add("./index.js");
+
+      const declaresBrainfsmDep =
+        Boolean(pkgJson.dependencies && "brainfsm" in pkgJson.dependencies) ||
+        Boolean(pkgJson.peerDependencies && "brainfsm" in pkgJson.peerDependencies) ||
+        Boolean(pkgJson.optionalDependencies && "brainfsm" in pkgJson.optionalDependencies);
+
+      if (declaresBrainfsmDep) {
+        machineBarePackages.add(pkgName);
+        machineBarePackagesByReal.add(candidatePkgReal);
+      }
+
+      const pkgProbeQueue = Array.from(entryPaths, (relEntry) =>
+        resolve(candidatePkgDir, relEntry),
+      );
+      if (declaresBrainfsmDep) {
+        for (const fallbackBase of ["./src/index", "./index"]) {
+          const probedFallback = await probeModuleFileCandidates(
+            resolve(candidatePkgDir, fallbackBase),
+            stat,
+            realpath,
+          );
+          if (probedFallback !== null) {
+            pkgProbeQueue.push(probedFallback);
+          }
+        }
+      }
+
+      const visitedNmFiles = new Set<string>();
+      let mentionsBrainfsm = false;
+      let readableEntryCount = 0;
+      let hadReadError = false;
+
+      while (pkgProbeQueue.length > 0 && visitedNmFiles.size < MAX_PACKAGE_WRAPPER_PROBE_FILES) {
+        const nextEntry = pkgProbeQueue.shift();
+        if (nextEntry === undefined) break;
+        let entryReal: string;
+        try {
+          entryReal = await realpath(nextEntry);
+        } catch {
+          const probed = await probeModuleFileCandidates(nextEntry, stat, realpath);
+          if (probed === null) continue;
+          entryReal = probed;
+        }
+        if (visitedNmFiles.has(entryReal)) continue;
+        visitedNmFiles.add(entryReal);
+        try {
+          const entrySrc = await readFile(entryReal, "utf8");
+          readableEntryCount++;
+          if (
+            declaresBrainfsmDep ||
+            entrySrc.includes("brainfsm") ||
+            entrySrc.includes("defineMachine")
+          ) {
             if (entrySrc.includes("brainfsm") || entrySrc.includes("defineMachine")) {
               mentionsBrainfsm = true;
               machineBarePackages.add(pkgName);
-              const report = scanCorrelatedMachinesInSourceInternal(
-                `node_modules/${pkgName}`,
-                entrySrc,
-              );
-              for (const off of report.offences) {
-                allOffences.push(off);
+              machineBarePackagesByReal.add(candidatePkgReal);
+            }
+            const report = scanCorrelatedMachinesInSourceInternal(
+              `node_modules/${pkgName}`,
+              entrySrc,
+            );
+            for (const off of report.offences) {
+              allOffences.push(off);
+            }
+            for (const nestedBare of extractBareSpecifiersLinear(entrySrc)) {
+              await inspectBarePackage(dirname(entryReal), nestedBare, depth + 1);
+              if (machineBarePackages.has(parsePackageName(nestedBare))) {
+                mentionsBrainfsm = true;
+                machineBarePackages.add(pkgName);
+                machineBarePackagesByReal.add(candidatePkgReal);
               }
             }
-            for (const relSpec of extractRelativeSpecifiersLinear(entrySrc)) {
-              const resolvedRel = await probeModuleFileCandidates(
-                resolve(dirname(entryReal), relSpec),
-                stat,
-                realpath,
-              );
-              if (resolvedRel !== null && !visitedNmFiles.has(resolvedRel)) {
-                pkgProbeQueue.push(resolvedRel);
-              }
-            }
-          } catch {
-            // unreadable entry
           }
+          for (const relSpec of extractRelativeSpecifiersLinear(entrySrc)) {
+            const resolvedRel = await probeModuleFileCandidates(
+              resolve(dirname(entryReal), relSpec),
+              stat,
+              realpath,
+            );
+            if (resolvedRel !== null && !visitedNmFiles.has(resolvedRel)) {
+              pkgProbeQueue.push(resolvedRel);
+            }
+          }
+        } catch {
+          hadReadError = true;
         }
-
-        if (
-          pkgProbeQueue.length > 0 &&
-          visitedNmFiles.size >= MAX_PACKAGE_WRAPPER_PROBE_FILES &&
-          (declaresBrainfsmDep || mentionsBrainfsm)
-        ) {
-          machineBarePackages.add(pkgName);
-          allOffences.push({
-            file: `node_modules/${pkgName}`,
-            machineName: "<module-evasion>",
-            reason: `package "${pkgName}" exceeded ${MAX_PACKAGE_WRAPPER_PROBE_FILES} internal module hops while referencing brainfsm (refusing unaudited wrapper graph)`,
-          });
-        }
-        return;
-      } catch {
-        // climb up
       }
-      const parent = dirname(searchDir);
-      if (parent === searchDir) break;
-      searchDir = parent;
+
+      if (declaresBrainfsmDep && (readableEntryCount === 0 || hadReadError)) {
+        allOffences.push({
+          file: `node_modules/${pkgName}`,
+          machineName: "<module-evasion>",
+          reason: `package "${pkgName}" declares a brainfsm dependency with missing or unreadable entrypoint files (refusing unaudited wrapper package)`,
+        });
+      }
+
+      if (
+        pkgProbeQueue.length > 0 &&
+        visitedNmFiles.size >= MAX_PACKAGE_WRAPPER_PROBE_FILES &&
+        (declaresBrainfsmDep || mentionsBrainfsm)
+      ) {
+        machineBarePackages.add(pkgName);
+        machineBarePackagesByReal.add(candidatePkgReal);
+        allOffences.push({
+          file: `node_modules/${pkgName}`,
+          machineName: "<module-evasion>",
+          reason: `package "${pkgName}" exceeded ${MAX_PACKAGE_WRAPPER_PROBE_FILES} internal module hops while referencing brainfsm (refusing unaudited wrapper graph)`,
+        });
+      }
+      return;
     }
   }
+
+  const isInsideRootReal = (candidateReal: string): boolean =>
+    candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
 
   // Pass 1: Read all discovered files AND resolve local relative, tsconfig `paths`/`baseUrl`, and `#imports` graphs
   interface LoadedModuleRecord {
@@ -1247,6 +1479,7 @@ export async function scanCorrelatedMachines(
     readonly relPath: string;
     readonly source: string;
     readonly excludedByRule: boolean;
+    readonly discoveredInRoot: boolean;
     readonly resolvedSpecToReal: Map<string, string>;
     readonly unresolvedSpecs: string[];
     readonly bareSpecs: string[];
@@ -1294,6 +1527,7 @@ export async function scanCorrelatedMachines(
             realPath: foundReal,
             relPath: extRel,
             excludedByRule: isRelPathExcluded(extRel),
+            discoveredInRoot: isInsideRootReal(foundReal),
           });
         }
       } else {
@@ -1318,6 +1552,7 @@ export async function scanCorrelatedMachines(
                 realPath: aliasRes.realPath,
                 relPath: extRel,
                 excludedByRule: isRelPathExcluded(extRel),
+                discoveredInRoot: isInsideRootReal(aliasRes.realPath),
               });
             }
           }
@@ -1353,6 +1588,7 @@ export async function scanCorrelatedMachines(
               realPath: aliasRes.realPath,
               relPath: extRel,
               excludedByRule: isRelPathExcluded(extRel),
+              discoveredInRoot: isInsideRootReal(aliasRes.realPath),
             });
           }
         }
@@ -1373,6 +1609,7 @@ export async function scanCorrelatedMachines(
       relPath: item.relPath,
       source,
       excludedByRule: item.excludedByRule,
+      discoveredInRoot: item.discoveredInRoot,
       resolvedSpecToReal,
       unresolvedSpecs,
       bareSpecs: remainingBareSpecs,
@@ -1380,12 +1617,15 @@ export async function scanCorrelatedMachines(
   }
 
   // Pass 2: Propagate machine-tainted modules across local/path-alias wrappers so importing a wrapper marks its specifier
+  const externalDynamicLoaderPattern =
+    /\b(?:eval|Function|AsyncFunction|createRequire|getBuiltinModule|_load|_compile|runInThisContext|runInNewContext|dlopen)\b|["'](?:brain|define)["']\s*\+/;
   const machineModuleRealPaths = new Set<string>();
   for (const [realP, mod] of loadedModules) {
     if (
       mod.source.includes("brainfsm") ||
       mod.source.includes("defineMachine") ||
-      mod.bareSpecs.some((b) => machineBarePackages.has(parsePackageName(b)))
+      mod.bareSpecs.some((b) => machineBarePackages.has(parsePackageName(b))) ||
+      (!mod.discoveredInRoot && externalDynamicLoaderPattern.test(mod.source))
     ) {
       machineModuleRealPaths.add(realP);
     }
@@ -1405,12 +1645,12 @@ export async function scanCorrelatedMachines(
     }
   }
 
-  // Pass 3: Run full correlation scan on each non-excluded module (and on excluded modules ONLY if they touch brainfsm/machines)
+  // Pass 3: Run full correlation scan on each module discovered inside `rootDir` and on any external/excluded module that touches brainfsm or dynamic code loaders
   let checkedFiles = 0;
   let checkedMachines = 0;
 
   for (const [realP, mod] of loadedModules) {
-    if (mod.excludedByRule && !machineModuleRealPaths.has(realP)) {
+    if ((!mod.discoveredInRoot || mod.excludedByRule) && !machineModuleRealPaths.has(realP)) {
       continue;
     }
 

@@ -130,4 +130,31 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("preserves Object.prototype on output under __proto__ keys and swallows cross-realm rejected Promises", async () => {
+    const protoRes = safeCorrelate(
+      () => JSON.parse('{"__proto__":"safe-tag","rowId":"r-9"}') as Record<string, unknown>,
+      inputCtx,
+    );
+    expect(Object.getPrototypeOf(protoRes)).toBe(Object.prototype);
+    expect(typeof protoRes.hasOwnProperty).toBe("function");
+    expect(Object.getOwnPropertyDescriptor(protoRes, "__proto__")?.value).toBe("safe-tag");
+    expect(protoRes.rowId).toBe("r-9");
+
+    const { runInNewContext } = await import("node:vm");
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const vmAsyncCorr = (() =>
+        runInNewContext("Promise.reject(new Error('vm-corr'))")) as unknown as (
+        ctx: typeof inputCtx,
+      ) => Record<string, unknown>;
+      expect(safeCorrelate(vmAsyncCorr, inputCtx)).toEqual({});
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
