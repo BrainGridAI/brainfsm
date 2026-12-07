@@ -1634,6 +1634,32 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         ),
       ).toBe(true);
 
+      // 1c. Hostile thenable getter logs warn once (no duplicate warn) and async sync-thunk-then-reject disarms effects
+      const warnCountBeforeHostileThen = logger.warns.length;
+      // biome-ignore lint/suspicious/noThenProperty: intentional hostile thenable test fixture
+      const hostileThenable = Object.defineProperty({}, "then", {
+        get() {
+          throw new Error("hostile-then-getter");
+        },
+      });
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: (() => hostileThenable) as unknown as (fn: () => Promise<void>) => void,
+        }),
+      ).rejects.toThrow("hostile-then-getter");
+      expect(logger.warns.length - warnCountBeforeHostileThen).toBe(1);
+      expect(fired).toEqual([]);
+
+      await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+        deferEffects: (async (fn: () => Promise<void>) => {
+          void fn();
+          throw new Error("async-sync-call-then-reject");
+        }) as unknown as (fn: () => Promise<void>) => void,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(fired).toEqual([]);
+      expect(logger.errors).toHaveLength(0);
+
       // 2. Hostile Error.message getter in E1 does not abort E2 and resolves cleanly with effectErrors
       const effRes = await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO");
       expect(effRes.ok).toBe(true);

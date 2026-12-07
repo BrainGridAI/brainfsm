@@ -33,6 +33,85 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const FORBIDDEN_LOADER_MODULES = new Set([
+  "module",
+  "node:module",
+  "vm",
+  "node:vm",
+  "repl",
+  "node:repl",
+  "worker_threads",
+  "node:worker_threads",
+  "inspector",
+  "node:inspector",
+  "v8",
+  "node:v8",
+]);
+
+const ALWAYS_FORBIDDEN_RUNTIME_IDS = new Set([
+  "eval",
+  "AsyncFunction",
+  "GeneratorFunction",
+  "AsyncGeneratorFunction",
+  "createRequire",
+  "getBuiltinModule",
+  "_load",
+  "_compile",
+  "dlopen",
+  "_linkedBinding",
+  "mainModule",
+  "runInThisContext",
+  "runInNewContext",
+  "runInContext",
+  "compileFunction",
+]);
+
+const FORBIDDEN_REFLECTION_STRINGS = new Set([
+  "eval",
+  "Function",
+  "AsyncFunction",
+  "GeneratorFunction",
+  "AsyncGeneratorFunction",
+  "constructor",
+  "__proto__",
+  "createRequire",
+  "getBuiltinModule",
+  "_load",
+  "_compile",
+  "dlopen",
+  "_linkedBinding",
+  "mainModule",
+  "runInThisContext",
+  "runInNewContext",
+  "runInContext",
+  "compileFunction",
+  "require",
+]);
+
+const FORBIDDEN_PROCESS_PROPS = new Set([
+  "binding",
+  "dlopen",
+  "_linkedBinding",
+  "getBuiltinModule",
+  "mainModule",
+]);
+
+function isForbiddenSourceImportSpecifier(spec: string): boolean {
+  return (
+    /(?:^|[\\/])__tests__(?:$|[\\/])/.test(spec) ||
+    /\.(?:test|spec)(?:\.[cm]?[jt]sx?)?$/i.test(spec) ||
+    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(spec)
+  );
+}
+
+function isDirectBrainfsmModuleSpecifier(spec: string): boolean {
+  return (
+    spec === "brainfsm" ||
+    spec.startsWith("brainfsm/") ||
+    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(spec)
+  );
+}
+
 function isPotentialMachineModuleSpecifier(spec: string): boolean {
   if (spec.startsWith("node:")) return false;
   if (spec === "brainfsm" || spec.startsWith("brainfsm/") || spec.includes("brainfsm")) {
@@ -1005,6 +1084,74 @@ interface AliasCollection {
   readonly accountedTokenIndices: Set<number>;
   readonly accountedStringIndices: Set<number>;
   readonly moduleCallOffences: readonly string[];
+  readonly relativeModuleSpecifiers: readonly string[];
+}
+
+function isFunctionTypeAnnotationPosition(tokens: readonly CodeToken[], idx: number): boolean {
+  const prev = tokens[idx - 1]?.text;
+  const next = tokens[idx + 1]?.text;
+  if (
+    prev === "new" ||
+    prev === "=" ||
+    prev === "." ||
+    prev === "?." ||
+    prev === "return" ||
+    prev === "(" ||
+    prev === "[" ||
+    next === "." ||
+    next === "?." ||
+    next === "[" ||
+    tokens[skipBalancedAngleBrackets(tokens, idx + 1)]?.text === "("
+  ) {
+    return false;
+  }
+  if (prev !== ":" && prev !== "|" && prev !== "&" && prev !== "<") {
+    return false;
+  }
+  // Distinguish `{ key: Function }` object value literal from `interface { key: Function }` or `(x: Function)`
+  let bd = 0;
+  let pd = 0;
+  for (let k = idx - 1; k >= 0; k--) {
+    const t = tokens[k]?.text;
+    if (t === "}") bd++;
+    else if (t === "{") {
+      if (bd === 0) {
+        const beforeBrace = tokens[k - 1]?.text;
+        if (
+          beforeBrace === "(" ||
+          beforeBrace === "," ||
+          beforeBrace === "[" ||
+          beforeBrace === "return" ||
+          beforeBrace === "?" ||
+          beforeBrace === "||" ||
+          beforeBrace === "&&" ||
+          beforeBrace === "??"
+        ) {
+          return false;
+        }
+        if (beforeBrace === "=") {
+          let m = k - 2;
+          while (
+            m >= 0 &&
+            tokens[m]?.text !== ";" &&
+            tokens[m]?.text !== "}" &&
+            tokens[m]?.text !== "{"
+          ) {
+            if (tokens[m]?.text === "type") return true;
+            m--;
+          }
+          return false;
+        }
+        return true;
+      }
+      bd--;
+    } else if (t === ")") pd++;
+    else if (t === "(") {
+      if (pd === 0) return true;
+      pd--;
+    }
+  }
+  return true;
 }
 
 function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollection {
@@ -1014,10 +1161,31 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
   const accountedStrings = new Set<number>();
   const accountedModuleSpecStrings = new Set<number>();
   const moduleCallOffences: string[] = [];
+  const relativeSpecs = new Set<string>();
+
+  const recordModuleSpec = (specIdx: number, spec: string): void => {
+    accountedModuleSpecStrings.add(specIdx);
+    if (spec.startsWith(".") || spec.startsWith("/")) {
+      relativeSpecs.add(spec);
+    }
+    if (FORBIDDEN_LOADER_MODULES.has(spec)) {
+      moduleCallOffences.push(
+        `importing dynamic loader or VM module "${spec}" refused by correlation scanner`,
+      );
+    }
+    if (isForbiddenSourceImportSpecifier(spec)) {
+      moduleCallOffences.push(
+        `importing from excluded test or internal module path "${spec}" refused by correlation scanner`,
+      );
+    }
+  };
+
+  const exportedAliasNames = new Set<string>();
 
   // Pass 1: ES imports (`import { defineMachine as dm }`, `import { "defineMachine" as dm }`, `import * as ns`, `import ns`, `import ns = require(...)`)
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i]?.text !== "import") continue;
+    const isExportedImport = tokens[i - 1]?.text === "export";
     const cursor = i + 1;
 
     if (tokens[cursor]?.text === "type") {
@@ -1037,7 +1205,13 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       continue;
     }
 
-    // `import ns = require("<spec>")`
+    // Side-effect `import "<spec>"`
+    if (tokens[cursor]?.kind === "str") {
+      recordModuleSpec(cursor, tokens[cursor]?.text ?? "");
+      continue;
+    }
+
+    // `import ns = require("<spec>")` and `export import ns = require("<spec>")`
     if (
       tokens[cursor]?.kind === "id" &&
       tokens[cursor + 1]?.text === "=" &&
@@ -1047,10 +1221,12 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       tokens[cursor + 5]?.text === ")"
     ) {
       const spec = tokens[cursor + 4]?.text ?? "";
-      accountedModuleSpecStrings.add(cursor + 4);
+      recordModuleSpec(cursor + 4, spec);
       if (isPotentialMachineModuleSpecifier(spec)) {
-        namespaces.add(tokens[cursor]?.text ?? "");
+        const nsName = tokens[cursor]?.text ?? "";
+        namespaces.add(nsName);
         accounted.add(cursor);
+        if (isExportedImport) exportedAliasNames.add(nsName);
       }
       continue;
     }
@@ -1064,7 +1240,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       tokens[cursor + 4]?.kind === "str"
     ) {
       const spec = tokens[cursor + 4]?.text ?? "";
-      accountedModuleSpecStrings.add(cursor + 4);
+      recordModuleSpec(cursor + 4, spec);
       if (isPotentialMachineModuleSpecifier(spec)) {
         namespaces.add(tokens[cursor + 2]?.text ?? "");
         accounted.add(cursor + 2);
@@ -1079,7 +1255,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       defaultIdx = cursor;
       if (tokens[cursor + 1]?.text === "from" && tokens[cursor + 2]?.kind === "str") {
         const spec = tokens[cursor + 2]?.text ?? "";
-        accountedModuleSpecStrings.add(cursor + 2);
+        recordModuleSpec(cursor + 2, spec);
         if (isPotentialMachineModuleSpecifier(spec)) {
           namespaces.add(tokens[defaultIdx]?.text ?? "");
           accounted.add(defaultIdx);
@@ -1099,7 +1275,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       tokens[braceStart + 4]?.kind === "str"
     ) {
       const spec = tokens[braceStart + 4]?.text ?? "";
-      accountedModuleSpecStrings.add(braceStart + 4);
+      recordModuleSpec(braceStart + 4, spec);
       if (isPotentialMachineModuleSpecifier(spec)) {
         if (defaultIdx !== -1) {
           namespaces.add(tokens[defaultIdx]?.text ?? "");
@@ -1118,8 +1294,9 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
         continue;
       }
       const spec = tokens[closeBrace + 2]?.text ?? "";
-      accountedModuleSpecStrings.add(closeBrace + 2);
-      if (defaultIdx !== -1 && isPotentialMachineModuleSpecifier(spec)) {
+      recordModuleSpec(closeBrace + 2, spec);
+      const isPotMachineSpec = isPotentialMachineModuleSpecifier(spec);
+      if (defaultIdx !== -1 && isPotMachineSpec) {
         namespaces.add(tokens[defaultIdx]?.text ?? "");
         accounted.add(defaultIdx);
       }
@@ -1132,6 +1309,20 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
           continue;
         }
         const impTok = tokens[k];
+        if (
+          isPotMachineSpec &&
+          (impTok?.kind === "id" || impTok?.kind === "str") &&
+          impTok.text === "default" &&
+          tokens[k + 1]?.text === "as" &&
+          tokens[k + 2]?.kind === "id"
+        ) {
+          if (impTok.kind === "str") accountedStrings.add(k);
+          accounted.add(k);
+          namespaces.add(tokens[k + 2]?.text ?? "");
+          accounted.add(k + 2);
+          k += 3;
+          continue;
+        }
         if ((impTok?.kind === "id" || impTok?.kind === "str") && direct.has(impTok.text)) {
           accounted.add(k);
           if (impTok.kind === "str") accountedStrings.add(k);
@@ -1174,16 +1365,79 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
 
   const accountedModuleCalls = new Set<number>();
 
-  const exportedAliasNames = new Set<string>();
-
-  // Pass 2: Variable aliases, namespace copies, `require(...)`/`await import(...)`, and destructuring
+  // Pass 2: Variable aliases, `import X = Y(.Z)`, namespace copies, `.default`, `require(...)`/`await import(...)`, and destructuring
   let changed = true;
   while (changed) {
     changed = false;
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i]?.text;
-      if (t !== "const" && t !== "let" && t !== "var") continue;
       const isExported = tokens[i - 1]?.text === "export";
+
+      // TypeScript `import alias = entity` / `export import alias = entity`
+      if (
+        t === "import" &&
+        tokens[i + 1]?.kind === "id" &&
+        tokens[i + 2]?.text === "=" &&
+        tokens[i + 3]?.kind === "id" &&
+        !(tokens[i + 3]?.text === "require" && tokens[i + 4]?.text === "(")
+      ) {
+        const lhsIdx = i + 1;
+        const lhsName = tokens[lhsIdx]?.text ?? "";
+        const rhsRoot = tokens[i + 3]?.text ?? "";
+        if (direct.has(rhsRoot) && isArrowStatementEndToken(tokens[i + 4])) {
+          accounted.add(lhsIdx);
+          accounted.add(i + 3);
+          if (isExported) exportedAliasNames.add(lhsName);
+          if (!direct.has(lhsName)) {
+            direct.add(lhsName);
+            changed = true;
+          }
+          continue;
+        }
+        if (namespaces.has(rhsRoot)) {
+          if (isArrowStatementEndToken(tokens[i + 4])) {
+            accounted.add(lhsIdx);
+            accounted.add(i + 3);
+            if (isExported) exportedAliasNames.add(lhsName);
+            if (!namespaces.has(lhsName)) {
+              namespaces.add(lhsName);
+              changed = true;
+            }
+            continue;
+          }
+          if (
+            tokens[i + 4]?.text === "." &&
+            tokens[i + 5]?.kind === "id" &&
+            isArrowStatementEndToken(tokens[i + 6])
+          ) {
+            const memberName = tokens[i + 5]?.text ?? "";
+            if (direct.has(memberName)) {
+              accounted.add(lhsIdx);
+              accounted.add(i + 3);
+              accounted.add(i + 5);
+              if (isExported) exportedAliasNames.add(lhsName);
+              if (!direct.has(lhsName)) {
+                direct.add(lhsName);
+                changed = true;
+              }
+              continue;
+            }
+            if (memberName === "default") {
+              accounted.add(lhsIdx);
+              accounted.add(i + 3);
+              if (isExported) exportedAliasNames.add(lhsName);
+              if (!namespaces.has(lhsName)) {
+                namespaces.add(lhsName);
+                changed = true;
+              }
+              continue;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (t !== "const" && t !== "let" && t !== "var") continue;
 
       if (tokens[i + 1]?.kind === "id" && tokens[i + 2]?.text === "=") {
         const lhsIdx = i + 1;
@@ -1209,6 +1463,24 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
 
         // `const ns2 = ns`
         if (rhs1?.kind === "id" && namespaces.has(rhs1.text) && isArrowStatementEndToken(rhs2)) {
+          accounted.add(lhsIdx);
+          accounted.add(i + 3);
+          if (isExported) exportedAliasNames.add(lhsName);
+          if (!namespaces.has(lhsName)) {
+            namespaces.add(lhsName);
+            changed = true;
+          }
+          continue;
+        }
+
+        // `const d = ns.default`
+        if (
+          rhs1?.kind === "id" &&
+          namespaces.has(rhs1.text) &&
+          rhs2?.text === "." &&
+          rhs3?.text === "default" &&
+          isArrowStatementEndToken(tokens[i + 6])
+        ) {
           accounted.add(lhsIdx);
           accounted.add(i + 3);
           if (isExported) exportedAliasNames.add(lhsName);
@@ -1283,6 +1555,25 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
           let k = i + 2;
           while (k < closeBrace) {
             const propTok = tokens[k];
+            if (
+              isMachineNsRhs &&
+              (propTok?.kind === "id" || propTok?.kind === "str") &&
+              propTok.text === "default" &&
+              tokens[k + 1]?.text === ":" &&
+              tokens[k + 2]?.kind === "id"
+            ) {
+              if (propTok.kind === "str") accountedStrings.add(k);
+              const aliasName = tokens[k + 2]?.text ?? "";
+              accounted.add(k);
+              accounted.add(k + 2);
+              if (isExported) exportedAliasNames.add(aliasName);
+              if (!namespaces.has(aliasName)) {
+                namespaces.add(aliasName);
+                changed = true;
+              }
+              k += 3;
+              continue;
+            }
             if ((propTok?.kind === "id" || propTok?.kind === "str") && direct.has(propTok.text)) {
               if (propTok.kind === "str") accountedStrings.add(k);
               if (tokens[k + 1]?.text === ":" && tokens[k + 2]?.kind === "id") {
@@ -1323,7 +1614,7 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       }
       if (tokens[fromIdx]?.text === "from" && tokens[fromIdx + 1]?.kind === "str") {
         const spec = tokens[fromIdx + 1]?.text ?? "";
-        accountedModuleSpecStrings.add(fromIdx + 1);
+        recordModuleSpec(fromIdx + 1, spec);
         if (isPotentialMachineModuleSpecifier(spec)) {
           moduleCallOffences.push(
             `barrel re-export "export *" from "${spec}" refused (import defineMachine directly in each machine file)`,
@@ -1337,8 +1628,14 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       if (closeBrace === -1) continue;
       const isFrom =
         tokens[closeBrace + 1]?.text === "from" && tokens[closeBrace + 2]?.kind === "str";
+      const fromSpec = isFrom ? (tokens[closeBrace + 2]?.text ?? "") : "";
       if (isFrom) {
-        accountedModuleSpecStrings.add(closeBrace + 2);
+        recordModuleSpec(closeBrace + 2, fromSpec);
+        if (isDirectBrainfsmModuleSpecifier(fromSpec) || fromSpec.includes("brainfsm")) {
+          moduleCallOffences.push(
+            `barrel re-export from "${fromSpec}" refused (import defineMachine directly in each machine file)`,
+          );
+        }
       }
       let k = i + 2;
       while (k < closeBrace) {
@@ -1347,6 +1644,16 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
           continue;
         }
         const expTok = tokens[k];
+        if (
+          isFrom &&
+          isPotentialMachineModuleSpecifier(fromSpec) &&
+          (expTok?.kind === "id" || expTok?.kind === "str") &&
+          expTok.text === "default"
+        ) {
+          moduleCallOffences.push(
+            `barrel re-export of default from "${fromSpec}" refused by correlation scanner`,
+          );
+        }
         if (
           (expTok?.kind === "id" || expTok?.kind === "str") &&
           (direct.has(expTok.text) || (!isFrom && namespaces.has(expTok.text)))
@@ -1368,48 +1675,136 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
     );
   }
 
-  // Flag inline `require("brainfsm")` / `import("brainfsm")`, dynamic specifiers, `createRequire`, and `require` value aliasing
+  // Flag dynamic code evaluation, reflection, CJS wrapper escapes, dynamic module specifiers, and unaccounted brainfsm strings
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
-    if (tok?.kind === "id" && tok.text === "createRequire") {
-      moduleCallOffences.push(
-        "createRequire() refused by correlation scanner (use static import or direct require)",
-      );
-      continue;
-    }
-    if (tok?.kind === "id" && tok.text === "require") {
-      const prev = tokens[i - 1]?.text;
-      const next = tokens[i + 1]?.text;
-      if ((prev === "." || prev === "?.") && next === "(") {
-        moduleCallOffences.push("member .require() call refused by correlation scanner");
-        continue;
-      }
-      const isImportRequire =
-        prev === "=" && tokens[i - 3]?.text === "import" && tokens[i - 2]?.kind === "id";
-      if (!isImportRequire && prev !== "." && prev !== "?." && next !== "(" && next !== ":") {
+    if (!tok) continue;
+    const prev = tokens[i - 1]?.text;
+    const next = tokens[i + 1]?.text;
+    const isPlainObjPropKey = (prev === "{" || prev === ",") && next === ":";
+
+    if (tok.kind === "id") {
+      if (!isPlainObjPropKey && ALWAYS_FORBIDDEN_RUNTIME_IDS.has(tok.text)) {
         moduleCallOffences.push(
-          "aliasing or indirect use of require refused by correlation scanner",
+          `dynamic loader or code-execution identifier "${tok.text}" refused by correlation scanner`,
         );
         continue;
       }
-      if (isImportRequire) continue;
+
+      if (tok.text === "Function") {
+        if (!isFunctionTypeAnnotationPosition(tokens, i)) {
+          moduleCallOffences.push(
+            "runtime Function constructor reference refused by correlation scanner",
+          );
+          continue;
+        }
+      }
+
+      if (tok.text === "constructor") {
+        if (prev === "." || prev === "?.") {
+          moduleCallOffences.push("runtime .constructor access refused by correlation scanner");
+          continue;
+        }
+        if (
+          (prev === "{" || prev === ",") &&
+          (next === ":" || next === "," || next === "}" || next === "=")
+        ) {
+          moduleCallOffences.push(
+            "destructuring or aliasing constructor refused by correlation scanner",
+          );
+          continue;
+        }
+      }
+
+      if (
+        !isPlainObjPropKey &&
+        prev !== "." &&
+        prev !== "?." &&
+        (tok.text === "arguments" ||
+          tok.text === "Reflect" ||
+          tok.text === "Proxy" ||
+          tok.text === "with")
+      ) {
+        moduleCallOffences.push(
+          `dynamic reflection or CJS "${tok.text}" access refused by correlation scanner`,
+        );
+        continue;
+      }
+
+      if (
+        tok.text === "module" &&
+        !isPlainObjPropKey &&
+        prev !== "." &&
+        prev !== "?." &&
+        prev !== "declare"
+      ) {
+        if (!(next === "." && tokens[i + 2]?.text === "exports")) {
+          moduleCallOffences.push("direct CJS module object access refused by correlation scanner");
+          continue;
+        }
+      }
+
+      if (
+        tok.text === "process" &&
+        !isPlainObjPropKey &&
+        prev !== "." &&
+        prev !== "?." &&
+        prev !== "typeof"
+      ) {
+        const propTok = tokens[i + 2];
+        if (next !== "." || propTok?.kind !== "id" || FORBIDDEN_PROCESS_PROPS.has(propTok.text)) {
+          moduleCallOffences.push(
+            "dynamic or module-loader process access refused by correlation scanner",
+          );
+          continue;
+        }
+      }
+
+      if (
+        (tok.text === "globalThis" || tok.text === "global") &&
+        !isPlainObjPropKey &&
+        prev !== "." &&
+        prev !== "?." &&
+        prev !== "typeof"
+      ) {
+        if (!(next === "." && tokens[i + 2]?.kind === "id")) {
+          moduleCallOffences.push(
+            `computed or aliased "${tok.text}" access refused by correlation scanner`,
+          );
+          continue;
+        }
+      }
+
+      if (tok.text === "require") {
+        if ((prev === "." || prev === "?.") && next === "(") {
+          moduleCallOffences.push("member .require() call refused by correlation scanner");
+          continue;
+        }
+        const isImportRequire =
+          prev === "=" && tokens[i - 3]?.text === "import" && tokens[i - 2]?.kind === "id";
+        if (!isImportRequire && prev !== "." && prev !== "?." && next !== "(" && next !== ":") {
+          moduleCallOffences.push(
+            "aliasing or indirect use of require refused by correlation scanner",
+          );
+          continue;
+        }
+        if (isImportRequire) continue;
+      }
     }
 
-    const callee = tok?.text;
-    if ((callee === "require" || callee === "import") && tokens[i + 1]?.text === "(") {
-      if (callee === "import" && tokens[i - 1]?.text === ".") continue;
+    const callee = tok.text;
+    if ((callee === "require" || callee === "import") && next === "(") {
+      if (callee === "import" && prev === ".") continue;
       const arg = tokens[i + 2];
       const closeP = tokens[i + 3];
       if (arg?.kind === "str" && closeP?.text === ")") {
-        accountedModuleSpecStrings.add(i + 2);
+        recordModuleSpec(i + 2, arg.text);
         if (!isPotentialMachineModuleSpecifier(arg.text)) continue;
         if (accountedModuleCalls.has(i)) continue;
         // Allow ONLY `require("brainfsm").defineMachine(...)` or `(await import("brainfsm")).defineMachine(...)`
         let afterIdx = i + 4;
         if (tokens[afterIdx]?.text === ")") {
-          const wrappedDirect =
-            tokens[i - 1]?.text === "(" ||
-            (tokens[i - 1]?.text === "await" && tokens[i - 2]?.text === "(");
+          const wrappedDirect = prev === "(" || (prev === "await" && tokens[i - 2]?.text === "(");
           if (wrappedDirect) afterIdx++;
         }
         if (
@@ -1426,17 +1821,29 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
       } else {
         moduleCallOffences.push(`non-literal ${callee}() specifier refused by correlation scanner`);
       }
+      continue;
     }
 
-    if (
-      tok?.kind === "str" &&
-      !accountedModuleSpecStrings.has(i) &&
-      tokens[i - 1]?.text === "(" &&
-      (tok.text === "brainfsm" || tok.text.startsWith("brainfsm/"))
-    ) {
-      moduleCallOffences.push(
-        `indirect call passing module specifier "${tok.text}" refused by correlation scanner`,
-      );
+    if (tok.kind === "str") {
+      if (!accountedModuleSpecStrings.has(i)) {
+        if (isDirectBrainfsmModuleSpecifier(tok.text)) {
+          moduleCallOffences.push(
+            `unaccounted module specifier string "${tok.text}" refused by correlation scanner`,
+          );
+          continue;
+        }
+        if (FORBIDDEN_LOADER_MODULES.has(tok.text) && tok.text.startsWith("node:")) {
+          moduleCallOffences.push(
+            `unaccounted loader module string "${tok.text}" refused by correlation scanner`,
+          );
+          continue;
+        }
+      }
+      if (FORBIDDEN_REFLECTION_STRINGS.has(tok.text)) {
+        moduleCallOffences.push(
+          `reflection or loader string literal "${tok.text}" refused by correlation scanner`,
+        );
+      }
     }
   }
 
@@ -1457,13 +1864,20 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
     accountedTokenIndices: accounted,
     accountedStringIndices: accountedStrings,
     moduleCallOffences,
+    relativeModuleSpecifiers: [...relativeSpecs],
   };
 }
 
-export function scanCorrelatedMachinesInSource(
+interface SourceScanInternalResult {
+  readonly checkedMachines: number;
+  readonly offences: readonly CorrelationOffenceRecord[];
+  readonly relativeModuleSpecifiers: readonly string[];
+}
+
+function scanCorrelatedMachinesInSourceInternal(
   file: string,
   source: string,
-): { readonly checkedMachines: number; readonly offences: readonly CorrelationOffenceRecord[] } {
+): SourceScanInternalResult {
   const lex = lexTypeScriptNonCode(source, {
     jsx: /\.[jt]sx$/i.test(file),
     htmlComments: /\.(?:cjs|js|jsx)$/i.test(file),
@@ -1478,6 +1892,7 @@ export function scanCorrelatedMachinesInSource(
           reason: `fail-closed lexer error: ${lex.error ?? "invalid syntax"}`,
         }),
       ],
+      relativeModuleSpecifiers: [],
     };
   }
 
@@ -1488,6 +1903,7 @@ export function scanCorrelatedMachinesInSource(
     accountedTokenIndices,
     accountedStringIndices,
     moduleCallOffences,
+    relativeModuleSpecifiers,
   } = collectDefineMachineAliases(tokens);
 
   // Fail-closed parity check across ALL non-comment spans (regex, jsx-text, string, template)
@@ -1538,7 +1954,7 @@ export function scanCorrelatedMachinesInSource(
   const hiddenAliasRe =
     /(?:=\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?defineMachine\b|\[\s*defineMachine\s*\]|\.\s*defineMachine\b)/u;
   const hiddenModuleImportRe =
-    /(?:\bimport\b[\s\S]*?\bdefineMachine\b[\s\S]*?\bfrom\b\s*["'`][^"'`\n]+["'`][\s\S]*?(?:\(|\[\s*["'`])|(?:import|require)\s*\(\s*["'`][^"'`\n]*brainfsm["'`]\s*\)\s*(?:\.|\[|\)))/u;
+    /(?:\bimport\b[\s\S]*?\bdefineMachine\b[\s\S]*?\bfrom\b\s*["'`][^"'`\n]+["'`][\s\S]*?(?:\(|\[\s*["'`])|(?:import|require)\s*\([\s\S]*?(?:brainfsm|["'`]brain["'`]\s*\+\s*["'`]fsm["'`]))/u;
 
   for (const span of lex.spans) {
     if (accountedSpanStarts.has(span.start)) continue;
@@ -1564,6 +1980,7 @@ export function scanCorrelatedMachinesInSource(
                 reason: `fail-closed token parity mismatch: "${fnName}(" detected inside ${span.kind} span`,
               }),
             ],
+            relativeModuleSpecifiers,
           };
         }
         if (
@@ -1583,6 +2000,7 @@ export function scanCorrelatedMachinesInSource(
                 reason: `fail-closed token parity mismatch: "${fnName}" reference detected inside ${span.kind} span`,
               }),
             ],
+            relativeModuleSpecifiers,
           };
         }
       }
@@ -1601,6 +2019,7 @@ export function scanCorrelatedMachinesInSource(
                   reason: `fail-closed token parity mismatch: namespace "${nsName}" access detected inside ${span.kind} span`,
                 }),
               ],
+              relativeModuleSpecifiers,
             };
           }
         }
@@ -1621,6 +2040,7 @@ export function scanCorrelatedMachinesInSource(
               reason: `fail-closed token parity mismatch: defineMachine or brainfsm import detected inside ${span.kind} span`,
             }),
           ],
+          relativeModuleSpecifiers,
         };
       }
     }
@@ -1630,6 +2050,7 @@ export function scanCorrelatedMachinesInSource(
   const paramSpans = collectParamListSpans(tokens, lex.code);
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
+  const accountedMachineConfigBraces = new Set<number>();
 
   for (const msg of moduleCallOffences) {
     offences.push(
@@ -1664,6 +2085,17 @@ export function scanCorrelatedMachinesInSource(
     const prev = tokens[i - 1]?.text;
     if (prev === "." || prev === "?.") continue;
     if (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id") {
+      if (tokens[i + 2]?.text === "default") {
+        if (!(tokens[i + 3]?.text === "." && tokens[i + 4]?.kind === "id")) {
+          offences.push(
+            freeze({
+              file,
+              machineName: "<namespace-evasion>",
+              reason: `unsupported .default access on module namespace "${tok.text}"`,
+            }),
+          );
+        }
+      }
       continue;
     }
     offences.push(
@@ -1729,6 +2161,7 @@ export function scanCorrelatedMachinesInSource(
     }
 
     const configOpenBrace = openParenIdx + 1;
+    accountedMachineConfigBraces.add(configOpenBrace);
     const configCloseBrace = findMatchingIndex(tokens, configOpenBrace, "{", "}");
     if (configCloseBrace === -1 || configCloseBrace !== closeParenIdx - 1) {
       offences.push(
@@ -1888,10 +2321,125 @@ export function scanCorrelatedMachinesInSource(
     }
   }
 
+  // Reject any unaccounted machine-shaped object literal `{ name, events, initial, transitions }` passed to an untracked callee or stored in a variable
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]?.text !== "{" || accountedMachineConfigBraces.has(i)) continue;
+    const prev = tokens[i - 1]?.text;
+    if (
+      prev !== "(" &&
+      prev !== "=" &&
+      prev !== "," &&
+      prev !== "[" &&
+      prev !== "return" &&
+      prev !== "?" &&
+      prev !== "||" &&
+      prev !== "&&" &&
+      prev !== "??" &&
+      prev !== ":"
+    ) {
+      continue;
+    }
+    if (prev === "=") {
+      let m = i - 2;
+      let isTypeAlias = false;
+      while (
+        m >= 0 &&
+        tokens[m]?.text !== ";" &&
+        tokens[m]?.text !== "}" &&
+        tokens[m]?.text !== "{"
+      ) {
+        if (tokens[m]?.text === "type") {
+          isTypeAlias = true;
+          break;
+        }
+        m--;
+      }
+      if (isTypeAlias) continue;
+    }
+    const closeBrace = findMatchingIndex(tokens, i, "{", "}");
+    if (closeBrace === -1) continue;
+    if (prev === ":") {
+      if (tokens[closeBrace + 1]?.text === "=") continue;
+      let insideParam = false;
+      for (const [openP, closeP] of paramSpans) {
+        if (i > openP && i < closeP) {
+          insideParam = true;
+          break;
+        }
+      }
+      if (insideParam) continue;
+    }
+
+    let hasTopLevelSemicolon = false;
+    const objEntries: CodeToken[][] = [];
+    let entryCur: CodeToken[] = [];
+    let bd = 0;
+    let pd = 0;
+    let kd = 0;
+    for (let k = i + 1; k < closeBrace; k++) {
+      const t = tokens[k];
+      if (!t) continue;
+      if (t.text === "{") bd++;
+      else if (t.text === "}") bd--;
+      else if (t.text === "(") pd++;
+      else if (t.text === ")") pd--;
+      else if (t.text === "[") kd++;
+      else if (t.text === "]") kd--;
+
+      if (bd === 0 && pd === 0 && kd === 0) {
+        if (t.text === ";") {
+          hasTopLevelSemicolon = true;
+          break;
+        }
+        if (t.text === ",") {
+          if (entryCur.length > 0) objEntries.push(entryCur);
+          entryCur = [];
+          continue;
+        }
+      }
+      entryCur.push(t);
+    }
+    if (hasTopLevelSemicolon) continue;
+    if (entryCur.length > 0) objEntries.push(entryCur);
+
+    let hasName = false;
+    let hasEvents = false;
+    let hasInitial = false;
+    let hasTransitions = false;
+    for (const entry of objEntries) {
+      const keyTok = entry[0];
+      if ((keyTok?.kind === "id" || keyTok?.kind === "str") && entry[1]?.text === ":") {
+        if (keyTok.text === "name") hasName = true;
+        else if (keyTok.text === "events") hasEvents = true;
+        else if (keyTok.text === "initial") hasInitial = true;
+        else if (keyTok.text === "transitions") hasTransitions = true;
+      }
+    }
+    if (hasName && hasEvents && hasInitial && hasTransitions) {
+      offences.push(
+        freeze({
+          file,
+          machineName: "<unaccounted-machine-config>",
+          reason:
+            "machine-shaped config object literal outside direct defineMachine(...) call refused",
+        }),
+      );
+    }
+  }
+
   return {
     checkedMachines,
     offences: freeze(offences),
+    relativeModuleSpecifiers,
   };
+}
+
+export function scanCorrelatedMachinesInSource(
+  file: string,
+  source: string,
+): { readonly checkedMachines: number; readonly offences: readonly CorrelationOffenceRecord[] } {
+  const { checkedMachines, offences } = scanCorrelatedMachinesInSourceInternal(file, source);
+  return { checkedMachines, offences };
 }
 
 function isExcludedDirPath(
@@ -1931,11 +2479,30 @@ function isExcludedFilePath(
   return isExcludedDirPath(relPosix, fileName, extraExclude);
 }
 
+const RESOLVE_EXTENSIONS = [
+  "",
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  "/index.ts",
+  "/index.tsx",
+  "/index.mts",
+  "/index.cts",
+  "/index.js",
+  "/index.mjs",
+  "/index.cjs",
+] as const;
+
 export async function scanCorrelatedMachines(
   options: CorrelatedMachinesOptions,
 ): Promise<CorrelatedMachinesScanReport> {
   const { readdir, readFile, realpath, stat } = await import("node:fs/promises");
-  const { join, relative, sep } = await import("node:path");
+  const { dirname, join, relative, resolve, sep } = await import("node:path");
 
   const rootDir = options?.rootDir;
   if (typeof rootDir !== "string" || rootDir.trim().length === 0) {
@@ -2034,14 +2601,73 @@ export async function scanCorrelatedMachines(
 
   let checkedMachines = 0;
   const allOffences: CorrelationOffenceRecord[] = [...symlinkOffences];
+  const scannedRealPaths = new Set<string>();
+  const externalSpecQueue: Array<{ readonly fromFile: string; readonly spec: string }> = [];
+
+  for (const filePath of candidateFiles) {
+    scannedRealPaths.add(await realpath(filePath));
+  }
 
   for (const filePath of candidateFiles) {
     const relPosix = relative(rootDir, filePath).split(sep).join("/");
     const content = await readFile(filePath, "utf8");
-    const { checkedMachines: count, offences } = scanCorrelatedMachinesInSource(relPosix, content);
+    const {
+      checkedMachines: count,
+      offences,
+      relativeModuleSpecifiers,
+    } = scanCorrelatedMachinesInSourceInternal(relPosix, content);
     checkedMachines += count;
     for (const offence of offences) {
       allOffences.push(offence);
+    }
+    for (const spec of relativeModuleSpecifiers) {
+      externalSpecQueue.push({ fromFile: filePath, spec });
+    }
+  }
+
+  // Also scan any reachable relative-imported JS/TS files outside candidateFiles (e.g. ../outside or excluded helpers)
+  while (externalSpecQueue.length > 0) {
+    const item = externalSpecQueue.shift();
+    if (!item) break;
+    const baseResolved = resolve(dirname(item.fromFile), item.spec);
+    const stemVariants = [baseResolved];
+    if (/\.[cm]?js$/i.test(baseResolved)) {
+      stemVariants.push(baseResolved.replace(/\.([cm])?js$/i, ".$1ts"));
+      if (baseResolved.endsWith(".js")) {
+        stemVariants.push(baseResolved.replace(/\.js$/i, ".tsx"));
+      }
+    }
+    for (const stem of stemVariants) {
+      let matched = false;
+      for (const ext of RESOLVE_EXTENSIONS) {
+        const candidate = `${stem}${ext}`;
+        if (!/\.[cm]?[jt]sx?$/i.test(candidate) || /\.d\.[cm]?ts$/i.test(candidate)) continue;
+        try {
+          const st = await stat(candidate);
+          if (!st.isFile()) continue;
+          const realCandidate = await realpath(candidate);
+          matched = true;
+          if (
+            (realCandidate === rootReal || realCandidate.startsWith(rootReal + sep)) &&
+            !scannedRealPaths.has(realCandidate)
+          ) {
+            scannedRealPaths.add(realCandidate);
+            const relLabel = relative(rootDir, candidate).split(sep).join("/");
+            const extContent = await readFile(candidate, "utf8");
+            const extScan = scanCorrelatedMachinesInSourceInternal(relLabel, extContent);
+            for (const offence of extScan.offences) {
+              allOffences.push(offence);
+            }
+            for (const nextSpec of extScan.relativeModuleSpecifiers) {
+              externalSpecQueue.push({ fromFile: candidate, spec: nextSpec });
+            }
+          }
+          break;
+        } catch {
+          // Candidate extension does not exist
+        }
+      }
+      if (matched) break;
     }
   }
 

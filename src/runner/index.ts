@@ -594,6 +594,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           let alreadyRan = false;
           let abortedRegistration = false;
           const onDeferRegFailure = (deferErr: unknown): void => {
+            if (abortedRegistration) return;
             abortedRegistration = true;
             alreadyRan = true;
             logCorrelated(
@@ -612,6 +613,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           try {
             const regResult: unknown = deferEffects(() => {
               const deferredPromise = (async () => {
+                await Promise.resolve();
                 await Promise.resolve();
                 if (abortedRegistration || alreadyRan) return;
                 alreadyRan = true;
@@ -647,8 +649,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
                       onRejected: (reason: unknown) => void,
                     ) => unknown
                   ).call(regResult, undefined, onDeferRegFailure);
-                } catch {
-                  // Ignore hostile thenable attachment errors after disarming
+                } catch (attachErr) {
+                  onDeferRegFailure(attachErr);
                 }
               }
             }

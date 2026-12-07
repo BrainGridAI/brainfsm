@@ -1226,6 +1226,57 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
            const fsm = createRequire(import.meta.url)("brainfsm");
            export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
+        [
+          "evalRequireEvasion",
+          `const lib = eval("req" + "uire")("brain" + "fsm");
+           const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void m;`,
+        ],
+        [
+          "cjsArgumentsRequireEvasion",
+          `const s = "brainfsm";
+           const lib = arguments[1](s);
+           const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void m;`,
+        ],
+        [
+          "moduleConstructorLoadEvasion",
+          `const s = "brainfsm";
+           const lib = module.constructor._load(s, module);
+           const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void m;`,
+        ],
+        [
+          "processGetBuiltinModuleEvasion",
+          `const s = "brainfsm";
+           const Mod = process.getBuiltinModule("module");
+           const lib = Mod["create" + "Require"](import.meta.url)(s);
+           const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void m;`,
+        ],
+        [
+          "functionConstructorImportEvasion",
+          `const lib = await Function("return import('brain' + 'fsm')")();
+           const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           void m;`,
+        ],
+        ["exportImportRequireBarrel", `export import fsm = require("brainfsm");`],
+        [
+          "untrackedBarrelConsumerConfig",
+          `import { fsm } from "./barrel";
+           export const orderMachine = fsm["define" + "Machine"]({ name: "order", events: { PAY: null }, initial: "PENDING", transitions: { PENDING: { PAY: [{ to: "PAID" }] }, PAID: {} } });`,
+        ],
+        [
+          "cjsDefaultNamespaceInterop",
+          `import * as cjsNs from "./shim.cjs";
+           const d = cjsNs.default;
+           export const m = d["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+        ],
+        [
+          "importFromExcludedTestsDir",
+          `import { helper } from "./__tests__/helper.js";
+           export const x = helper;`,
+        ],
       ] as const) {
         expect(
           scanCorrelatedMachinesInSource(`${label}.ts`, src).offences.length,
