@@ -14,7 +14,7 @@ import {
 const ROOT = resolve(import.meta.dirname, "..", "..");
 
 describe("20-machine production conformance and K5 steady-state latency + heap bounds", () => {
-  it("FSM-1 AC17.1: verifies all 20 production machines and passes correlation scanning", async () => {
+  it("FSM-1 AC17: verifies all 20 production machines, passes correlation scanning, and meets K5 latency and heap bounds", async () => {
     expect(ALL_PRODUCTION_MACHINES).toHaveLength(20);
 
     for (const machine of ALL_PRODUCTION_MACHINES) {
@@ -74,9 +74,7 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
         prMerged: true,
       }),
     ).toMatchObject({ ok: true, to: "DONE", effects: ["CLOSE_LINKED_BRANCH"] });
-  });
 
-  it("FSM-1 AC17.2: runs 1,000,000 unguarded transitions within K5 latency and heap bounds", () => {
     expect(typeof globalThis.gc).toBe("function");
     const runGc = globalThis.gc as () => void;
 
