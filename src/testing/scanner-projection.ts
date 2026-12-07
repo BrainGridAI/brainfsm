@@ -586,10 +586,48 @@ function isVoidZeroPreambleRhs(tokens: readonly CodeToken[], startIdx: number): 
 
 export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): ReadonlySet<string> {
   const counts = new Map<string, number>();
+  const validCjsAssigned = new Set<string>();
   let hasDynamicExportsWrite = false;
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text;
+    // Refuse trusting `exports.<id>` if `arguments` (CJS wrapper `arguments[0] === exports`) appears in code
+    if (t === "arguments" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
+      hasDynamicExportsWrite = true;
+    }
+    // Refuse trusting `exports.<id>` if `Object.assign`, `Object.defineProperties`, or `Reflect.set` can mutate exports dynamically
+    if (
+      (t === "assign" || t === "defineProperties" || t === "set") &&
+      (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+      (tokens[i - 2]?.text === "Object" || tokens[i - 2]?.text === "Reflect") &&
+      tokens[i + 1]?.text === "("
+    ) {
+      hasDynamicExportsWrite = true;
+    }
+    // Refuse trusting `exports.<id>` if any computed bracket property write (`obj[k] = ...` or `delete obj[k]`) appears
+    if (t === "[") {
+      const prevTok = tokens[i - 1];
+      const isMemberBracket =
+        prevTok !== undefined &&
+        ((prevTok.kind === "id" &&
+          prevTok.text !== "const" &&
+          prevTok.text !== "let" &&
+          prevTok.text !== "var" &&
+          prevTok.text !== "return" &&
+          prevTok.text !== "case" &&
+          prevTok.text !== "of" &&
+          prevTok.text !== "in") ||
+          prevTok.text === ")" ||
+          prevTok.text === "]" ||
+          prevTok.text === "?." ||
+          prevTok.text === "!");
+      if (isMemberBracket) {
+        const closeB = findMatchingIndex(tokens, i, "[", "]");
+        if (closeB !== -1 && isDirectAssignmentOrUpdateAt(tokens, closeB + 1)) {
+          hasDynamicExportsWrite = true;
+        }
+      }
+    }
     // Refuse trusting `exports.<id>` if `this.<id> = ...` or `this[...] = ...` mutates the CJS top-level `this` (`module.exports`)
     if (t === "this") {
       if (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id") {
@@ -628,44 +666,50 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
         hasDynamicExportsWrite = true;
       }
     }
-    // `Object.defineProperty(exports, "<id>", ...)` (except `"__esModule"`) counts as a dynamic/getter export definition
-    if (
-      t === "defineProperty" &&
-      tokens[i - 1]?.text === "." &&
-      tokens[i + 1]?.text === "(" &&
-      tokens[i + 2]?.text === "exports" &&
-      tokens[i + 3]?.text === "," &&
-      tokens[i + 4]?.kind === "str"
-    ) {
-      const propName = tokens[i + 4]?.text ?? "";
-      if (propName !== "__esModule") {
-        counts.set(propName, (counts.get(propName) ?? 0) + 2);
+    // `Object.defineProperty(target, "<id>", ...)` (except `Object.defineProperty(exports, "__esModule", ...)`) counts as a dynamic/getter definition
+    if (t === "defineProperty" && tokens[i - 1]?.text === "." && tokens[i + 1]?.text === "(") {
+      const targetTok = tokens[i + 2];
+      const commaTok = tokens[i + 3];
+      const keyTok = tokens[i + 4];
+      if (targetTok?.text === "exports" && commaTok?.text === "," && keyTok?.kind === "str") {
+        const propName = keyTok.text;
+        if (propName !== "__esModule") {
+          counts.set(propName, (counts.get(propName) ?? 0) + 2);
+        }
+      } else {
+        hasDynamicExportsWrite = true;
       }
     }
-    // `exports.<id> = ...` or `module.exports.<id> = ...`
+    // Count EVERY `.<id> = ...` / `?.<id> = ...` assignment across all receivers (so `require("./self.cjs").correlateRun = ...` increments count > 1)
     if (
-      t === "exports" &&
-      tokens[i + 1]?.text === "." &&
-      tokens[i + 2]?.kind === "id" &&
-      (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module") &&
-      isDirectAssignmentOrUpdateAt(tokens, i + 3)
+      tokens[i]?.kind === "id" &&
+      (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+      isDirectAssignmentOrUpdateAt(tokens, i + 1)
     ) {
-      const propName = tokens[i + 2]?.text ?? "";
+      const propName = t ?? "";
+      const isExportsReceiver =
+        tokens[i - 1]?.text === "." &&
+        tokens[i - 2]?.text === "exports" &&
+        (tokens[i - 3]?.text !== "." || tokens[i - 4]?.text === "module");
       if (
-        tokens[i + 3]?.text === "=" &&
-        tokens[i + 4]?.text !== "=" &&
-        isVoidZeroPreambleRhs(tokens, i + 4)
+        isExportsReceiver &&
+        tokens[i + 1]?.text === "=" &&
+        tokens[i + 2]?.text !== "=" &&
+        isVoidZeroPreambleRhs(tokens, i + 2)
       ) {
         continue;
       }
       counts.set(propName, (counts.get(propName) ?? 0) + 1);
+      if (isExportsReceiver) {
+        validCjsAssigned.add(propName);
+      }
     }
   }
 
   if (hasDynamicExportsWrite) return new Set();
   const single = new Set<string>();
   for (const [name, count] of counts) {
-    if (count === 1) single.add(name);
+    if (count === 1 && validCjsAssigned.has(name)) single.add(name);
   }
   return single;
 }
@@ -1786,14 +1830,9 @@ function patternBindsIdentifier(
 
 function isBodylessSignatureParamSpan(
   tokens: readonly CodeToken[],
-  openP: number,
+  _openP: number,
   closeP: number,
 ): boolean {
-  for (let b = Math.max(0, openP - 6); b < openP; b++) {
-    const bt = tokens[b]?.text;
-    if (bt === ";" || bt === "{" || bt === "}") continue;
-    if (bt === "declare" || bt === "abstract") return true;
-  }
   let after = closeP + 1;
   if (tokens[after]?.text === ":") {
     let angle = 0;

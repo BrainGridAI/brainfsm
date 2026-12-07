@@ -726,7 +726,9 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       ]);
 
       // Reset session to STREAMING with fence 7 so dispatchOrThrow exercises the mid-flight rotation path too
-      db.prepare("UPDATE sessions SET status = 'STREAMING', turn_fence = 7 WHERE id = 's1'").run();
+      db.prepare(
+        "UPDATE sessions SET status = 'STREAMING', turn_fence = 7 WHERE tenant_id = 'kernos' AND id = 's1'",
+      ).run();
       await expect(
         runner.dispatchOrThrow({ tenantId: "kernos", id: "s1" }, "TURN_COMPLETED", {
           isOwned: (snap) => snap.token === 7,
@@ -1924,6 +1926,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
 
       const bogusStateRes = await payloadRunner.dispatch("p-1", "PLAIN");
       expect(bogusStateRes.ok).toBe(false);
+      expect(logSpy.warns).toHaveLength(1);
       expect(logSpy.warns[0]?.message).not.toContain("\n");
 
       // Union of payload-free and payload-requiring event is rejected at compile time on runner.dispatch
@@ -1967,6 +1970,25 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         missingCtxRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
       ).rejects.toThrow(TypeError);
       expect(missingCtxLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
+
+      // Prototype-inherited snapshot (`Object.create(...)` with no own properties) is rejected as TypeError
+      const protoSnapRunner = createRunner(payloadMachine, {
+        adapter: {
+          async load() {
+            return Object.create({
+              state: "A",
+              ctx: { id: "p-1" },
+              row: { id: "p-1" },
+            }) as { state: "A"; ctx: { id: string }; row: { id: string } };
+          },
+          async compareAndSet() {
+            return { applied: true, row: { id: "p-1" } };
+          },
+        },
+      });
+      await expect(
+        protoSnapRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
+      ).rejects.toThrow(TypeError);
 
       // Undeclared database state string in load() or compareAndSet current throws TypeError ("Adapter failed")
       const undeclaredLoadLogs = createSpyLogger();

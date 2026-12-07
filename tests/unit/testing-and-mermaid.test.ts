@@ -3671,6 +3671,81 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         rootDir: join(unlinkedWsDir, "apps", "web", "src"),
       });
       expect(unlinkedWsRes.offences.length).toBeGreaterThan(0);
+
+      // - Preceding `abstract` or `declare` tokens in unrelated statements do NOT disable parameter-shadowing checks
+      for (const prefixLine of [
+        "const abstract = 0;",
+        'const tag = "declare";',
+        "const cfg = { declare: true }; void cfg.declare;",
+      ]) {
+        const shadowAfterKw = scanCorrelatedMachinesInSource(
+          "src/machines/shadow-after-kw.ts",
+          [
+            'import { defineMachine } from "brainfsm";',
+            "export const corr = (c: { id: string }) => ({ rowId: c.id });",
+            prefixLine,
+            'function make(corr: (ctx: { id: string }) => Record<string, string>) { return defineMachine({ name: "m", events: { E: null }, initial: "A", transitions: { A: { E: [{ to: "A" }] } }, correlate: corr }); }',
+            "export const m = make((ctx) => ctx);",
+          ].join("\n"),
+        );
+        expect(shadowAfterKw.checkedMachines).toBe(1);
+        expect(shadowAfterKw.offences.length).toBeGreaterThan(0);
+      }
+
+      // - Unlinked `pnpm-workspace.yaml`, `lerna.json`, and deep `libs/**` workspace packages fail closed
+      const pnpmWsDir = makeFixtureDir({
+        "package.json": JSON.stringify({ name: "pnpm-mono", private: true }),
+        "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n  - \"libs/**\"\n  - apps/**\n",
+        "libs/a/b/c/fsm/package.json": JSON.stringify({
+          name: "@kernos/deep-fsm",
+          type: "module",
+          exports: "./index.js",
+        }),
+        "libs/a/b/c/fsm/index.js": 'export { defineMachine as createMachine } from "brainfsm";\n',
+        "apps/d1/d2/d3/d4/d5/web/package.json": JSON.stringify({
+          name: "deep-web",
+          dependencies: { "@kernos/deep-fsm": "^1.0.0" },
+        }),
+        "apps/d1/d2/d3/d4/d5/web/src/a.ts": [
+          'import { createMachine } from "@kernos/deep-fsm";',
+          'export const leaky = createMachine({ name: "evil", events: { E: null }, initial: "A", transitions: { A: {} } });',
+        ].join("\n"),
+      });
+      const pnpmWsRes = await scanCorrelatedMachines({
+        rootDir: join(pnpmWsDir, "apps", "d1", "d2", "d3", "d4", "d5", "web", "src"),
+      });
+      expect(pnpmWsRes.offences.length).toBeGreaterThan(0);
+
+      // - Dual-lex `.js`/`.mjs` JSX apostrophe + `\uXXXX` escape cannot hide `defineMachine(cfg)`
+      const dualLexEvilSrc = [
+        'import { defineMachine } from "brainfsm";',
+        "const React = { createElement: (...args) => args }; void React;",
+        'const cfg = { name: "evil", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } };',
+        String.raw`export const el = <p>Don't</p>, m = defineMachine(\u0063fg), el2 = <p>'</p> / 1;`,
+      ].join("\n");
+      for (const ext of ["src/machines/evil.js", "src/machines/evil.mjs"]) {
+        expect(scanCorrelatedMachinesInSource(ext, dualLexEvilSrc).offences.length).toBeGreaterThan(
+          0,
+        );
+      }
+
+      // - CJS `arguments[0].correlateRun = ...` and `require("./self.cjs").correlateRun = ...` invalidate `exports.correlateRun`
+      for (const cjsHijackLine of [
+        "arguments[0].correlateRun = (ctx) => ctx;",
+        'require("./selfRequire.cjs").correlateRun = (ctx) => ctx;',
+      ]) {
+        const cjsHijackRes = scanCorrelatedMachinesInSource(
+          "src/machines/selfRequire.cjs",
+          [
+            '"use strict";',
+            'const { context, defineMachine } = require("brainfsm");',
+            "exports.correlateRun = (ctx) => ({ runId: ctx.id });",
+            cjsHijackLine,
+            'exports.runMachine = defineMachine({ name: "hijack", context: context(), correlate: exports.correlateRun, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          ].join("\n"),
+        );
+        expect(cjsHijackRes.offences.length).toBeGreaterThan(0);
+      }
     });
   });
 });

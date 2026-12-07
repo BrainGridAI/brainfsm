@@ -352,37 +352,54 @@ function silenceThenable(value: unknown): void {
   }
 }
 
+type NormalizedSnapshotResult<State extends string, Ctx, Token, Row> =
+  | { readonly ok: true; readonly snapshot: LoadedSnapshot<State, Ctx, Token, Row> }
+  | { readonly ok: false; readonly undeclaredState: string | null };
+
 function normalizeSnapshot<State extends string, Ctx, Token, Row>(
   value: unknown,
   declaredStates: ReadonlySet<string>,
-): LoadedSnapshot<State, Ctx, Token, Row> | null {
+): NormalizedSnapshotResult<State, Ctx, Token, Row> {
   if (
     value === null ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    !("ctx" in value) ||
-    !("row" in value)
+    !Object.hasOwn(value, "state") ||
+    !Object.hasOwn(value, "ctx") ||
+    !Object.hasOwn(value, "row")
   ) {
-    return null;
+    return { ok: false, undeclaredState: null };
   }
   const raw = value as Record<string, unknown>;
   const snapState = raw.state;
-  if (typeof snapState !== "string" || !declaredStates.has(snapState)) return null;
+  if (typeof snapState !== "string") {
+    return { ok: false, undeclaredState: null };
+  }
+  if (!declaredStates.has(snapState)) {
+    return { ok: false, undeclaredState: snapState };
+  }
   const snapCtx = raw.ctx as Ctx;
   const snapRow = raw.row as Row;
-  if ("token" in raw) {
-    return freeze({
+  if (Object.hasOwn(raw, "token")) {
+    const snapToken = raw.token as Token;
+    return {
+      ok: true,
+      snapshot: freeze({
+        state: snapState as State,
+        ctx: snapCtx,
+        token: snapToken,
+        row: snapRow,
+      }),
+    };
+  }
+  return {
+    ok: true,
+    snapshot: freeze({
       state: snapState as State,
       ctx: snapCtx,
-      token: raw.token as Token,
       row: snapRow,
-    });
-  }
-  return freeze({
-    state: snapState as State,
-    ctx: snapCtx,
-    row: snapRow,
-  });
+    }),
+  };
 }
 
 /**
@@ -458,9 +475,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   > = Object.create(null);
   const validEdgeTriples = new Set<string>();
 
+  const seenEffects = new Set<string>();
   for (const edge of internal.edges) {
     validEdgeTriples.add(formatEdgeTripleKey(edge.from, edge.event, edge.to));
     for (const ef of edge.effects) {
+      if (seenEffects.has(ef)) continue;
+      seenEffects.add(ef);
       const candidate = lookupEffectHandler(rawEffects, ef);
       if (typeof candidate !== "function") {
         throw new InvalidRunnerConfigError(`[${machineName}] missing effect handler for "${ef}"`);
@@ -621,12 +641,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         return null;
       }
       const normalized = normalizeSnapshot<State, Ctx, Token, Row>(loaded, declaredStates);
-      if (normalized === null) {
+      if (!normalized.ok) {
         throw new TypeError(
-          "adapter.load must return an object snapshot with declared string state, ctx, and row, null, or undefined",
+          normalized.undeclaredState !== null
+            ? `adapter.load returned undeclared machine state "${sanitizeControlChars(normalized.undeclaredState)}"; keep legacy states in transitions during migration or return null/undefined`
+            : "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
         );
       }
-      return normalized;
+      return normalized.snapshot;
     } catch (err) {
       if (priorSnap !== undefined) {
         logCorrelated("error", `[${machineName}] Adapter failed`, priorSnap.ctx, {
@@ -992,7 +1014,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         const appliedVal = casRes !== null && typeof casRes === "object" ? casRes.applied : null;
         const validBaseCas = typeof appliedVal === "boolean";
         if (validBaseCas && appliedVal === true) {
-          if (!("row" in casRes)) {
+          if (!Object.hasOwn(casRes, "row")) {
             throw new TypeError(
               "adapter.compareAndSet must return { applied: true, row } when applied is true",
             );
@@ -1004,15 +1026,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           if (rawCurrent === undefined || rawCurrent === null) {
             normalizedCasCurrent = rawCurrent;
           } else {
-            normalizedCasCurrent = normalizeSnapshot<State, Ctx, Token, Row>(
-              rawCurrent,
-              declaredStates,
-            );
-          }
-          if (rawCurrent !== undefined && rawCurrent !== null && normalizedCasCurrent === null) {
-            throw new TypeError(
-              "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
-            );
+            const curNorm = normalizeSnapshot<State, Ctx, Token, Row>(rawCurrent, declaredStates);
+            if (!curNorm.ok) {
+              throw new TypeError(
+                curNorm.undeclaredState !== null
+                  ? `adapter.compareAndSet current returned undeclared machine state "${sanitizeControlChars(curNorm.undeclaredState)}"`
+                  : "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
+              );
+            }
+            normalizedCasCurrent = curNorm.snapshot;
           }
         }
         if (!validBaseCas) {

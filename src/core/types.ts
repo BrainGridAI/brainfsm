@@ -77,6 +77,7 @@ type NonBuiltinCorrelationShape = {
   readonly [Symbol.toPrimitive]?: never;
   readonly [Symbol.match]?: never;
   readonly [Symbol.hasInstance]?: never;
+  readonly toFixed?: never;
 };
 
 export type CorrelationObject =

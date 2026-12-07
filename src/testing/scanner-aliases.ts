@@ -1592,6 +1592,50 @@ export function collectDefineMachineAliases(
     }
   }
 
+  // Refuse mutating properties on `require("...")` calls or imported/required local or machine module bindings
+  // (e.g. `require("./self.cjs").correlateRun = ...` or `const a = require("./a.cjs"); a.correlateRun = ...`)
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok || typeIndices.has(i)) continue;
+    if (
+      tok.text === "require" &&
+      tokens[i + 1]?.text === "(" &&
+      tokens[i + 2]?.kind === "str" &&
+      tokens[i + 3]?.text === ")"
+    ) {
+      let afterCall = i + 4;
+      if (tokens[i - 1]?.text === "(" && tokens[afterCall]?.text === ")") afterCall++;
+      if (
+        (tokens[afterCall]?.text === "." || tokens[afterCall]?.text === "?.") &&
+        tokens[afterCall + 1]?.kind === "id" &&
+        tokens[afterCall + 2]?.text === "=" &&
+        tokens[afterCall + 3]?.text !== "="
+      ) {
+        pushEvasion("mutating property on require(...) module object refused");
+      } else if (tokens[afterCall]?.text === "[") {
+        const closeB = findMatchingIndex(tokens, afterCall, "[", "]");
+        if (closeB !== -1 && tokens[closeB + 1]?.text === "=" && tokens[closeB + 2]?.text !== "=") {
+          pushEvasion("mutating computed property on require(...) module object refused");
+        }
+      }
+    } else if (
+      tok.kind === "id" &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?." &&
+      (namespaceNames.has(tok.text) ||
+        starNamespaceNames.has(tok.text) ||
+        defaultImportNames.has(tok.text)) &&
+      (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
+      tokens[i + 2]?.kind === "id" &&
+      tokens[i + 3]?.text === "=" &&
+      tokens[i + 4]?.text !== "="
+    ) {
+      pushEvasion(
+        `mutating property "${tokens[i + 2]?.text}" on imported module binding "${tok.text}" refused`,
+      );
+    }
+  }
+
   return {
     directNames,
     namespaceNames,

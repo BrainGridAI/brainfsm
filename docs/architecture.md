@@ -17,7 +17,7 @@ At `defineMachine` boot time, `brainfsm` compiles the state graph once into flat
 
 1. States in `Object.keys(config.transitions)` map to contiguous indices `0 .. S - 1` via a private null-prototype dictionary (`Object.create(null)`).
 2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a private null-prototype dictionary (`Object.create(null)`).
-3. Three flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits, `cells` for guarded branch lists, and `failCells` for pre-allocated failure singletons) store compiled dispatch entries for cell `(sIdx * E + eIdx)`, merging state-local `transitions[state][event]` rules ahead of expanded `shared` rules.
+3. Three flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits, `cells` for guarded branch lists, and `failCells` for pre-allocated failure singletons) store compiled dispatch entries for cell `(sIdx * E + eIdx)`, installing state-local `transitions[state][event]` rules and expanding `shared` rules while throwing `InvalidMachineDefinitionError` on any duplicate `(state, event)` overlap.
 4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, effects }` at boot.
 5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons in `failCells` at boot, empty cells pre-allocate frozen `NO_TRANSITION` `TransitionFailure` singletons in `failCells` at boot, and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
 

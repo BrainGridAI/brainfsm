@@ -48,11 +48,12 @@ export function analyzeMachine<M extends AnyMachine>(
   const nameVal = verified.name;
   const { declaredStates, internal } = verified;
   const allowSet = new Set<string>();
-  if (options?.allowUnreachable !== undefined) {
-    if (!Array.isArray(options.allowUnreachable)) {
+  const rawAllowUnreachable = options?.allowUnreachable;
+  if (rawAllowUnreachable !== undefined) {
+    if (!Array.isArray(rawAllowUnreachable)) {
       throw new InvalidMachineDefinitionError(nameVal, "allowUnreachable must be an array");
     }
-    for (const allowed of options.allowUnreachable) {
+    for (const allowed of rawAllowUnreachable) {
       if (!declaredStates.has(allowed)) {
         throw new InvalidMachineDefinitionError(
           nameVal,
@@ -81,8 +82,8 @@ export function analyzeMachine<M extends AnyMachine>(
   // 1. Forward BFS from initial
   const reachableSet = new Set<string>([initialVal]);
   const forwardQueue: string[] = [initialVal];
-  while (forwardQueue.length > 0) {
-    const current = forwardQueue.shift();
+  for (let qHead = 0; qHead < forwardQueue.length; qHead++) {
+    const current = forwardQueue[qHead];
     if (current === undefined) continue;
     const edges = outgoing.get(current) ?? [];
     for (const edge of edges) {
@@ -111,8 +112,8 @@ export function analyzeMachine<M extends AnyMachine>(
   if (terminalCopy.length > 0) {
     const coReachable = new Set<string>(terminalCopy);
     const revQueue: string[] = [...terminalCopy];
-    while (revQueue.length > 0) {
-      const target = revQueue.shift();
+    for (let rHead = 0; rHead < revQueue.length; rHead++) {
+      const target = revQueue[rHead];
       if (target === undefined) continue;
       const preds = reverse.get(target) ?? [];
       for (const pred of preds) {

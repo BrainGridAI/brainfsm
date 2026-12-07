@@ -502,6 +502,10 @@ function scanCorrelatedMachinesInSourceInternal(
       return scanLexedCorrelatedMachines(file, source, lexWithJsx, knownMachineSpecifiers);
     }
     if (lexNoJsx.ok && !lexWithJsx.ok) {
+      const withJsxErr = lexWithJsx.error ?? "";
+      if (!withJsxErr.includes("JSX")) {
+        return scanLexedCorrelatedMachines(file, source, lexWithJsx, knownMachineSpecifiers);
+      }
       return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers, true);
     }
     if (lexNoJsx.code === lexWithJsx.code) {
@@ -680,6 +684,7 @@ function scanLexedCorrelatedMachines(
   } = getCompiledParityPatterns(directAlt, nsAlt);
 
   for (const span of lexed.spans) {
+    // Unconditional pre-`hasMachineImport` check so symbol forgery is caught even without importing brainfsm
     if (span.kind === "string" || span.kind === "template") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
@@ -727,17 +732,11 @@ function scanLexedCorrelatedMachines(
     } else if (span.kind === "string" || span.kind === "template") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
-      if (rawSlice.includes("brainfsm.internal") || decodedSlice.includes("brainfsm.internal")) {
-        offences.push({
-          file,
-          machineName: "<symbol-forgery>",
-          reason: 'forging internal machine symbol "brainfsm.internal" is refused',
-        });
-        break;
-      }
       if (
         stringMachineConfigPattern.test(rawSlice) ||
-        stringMachineConfigPattern.test(decodedSlice)
+        stringMachineConfigPattern.test(decodedSlice) ||
+        (checkCommentsForHiddenMachine &&
+          (suspiciousSpanPattern.test(rawSlice) || suspiciousSpanPattern.test(decodedSlice)))
       ) {
         offences.push({
           file,
@@ -754,7 +753,9 @@ function scanLexedCorrelatedMachines(
       const decodedSlice = decodeCodePointEscapes(rawSlice);
       if (
         stringMachineConfigPattern.test(rawSlice) ||
-        stringMachineConfigPattern.test(decodedSlice)
+        stringMachineConfigPattern.test(decodedSlice) ||
+        suspiciousSpanPattern.test(rawSlice) ||
+        suspiciousSpanPattern.test(decodedSlice)
       ) {
         offences.push({
           file,
@@ -958,6 +959,8 @@ function scanLexedCorrelatedMachines(
         (tok.text === "get" ||
           tok.text === "apply" ||
           tok.text === "construct" ||
+          tok.text === "ownKeys" ||
+          tok.text === "setPrototypeOf" ||
           tok.text === "getOwnPropertyDescriptor" ||
           tok.text === "getOwnPropertyDescriptors") &&
         !typeIndices.has(i) &&
@@ -973,8 +976,11 @@ function scanLexedCorrelatedMachines(
         const isPropDescOnObject =
           (tok.text === "getOwnPropertyDescriptor" || tok.text === "getOwnPropertyDescriptors") &&
           (baseName === "Object" || isReflectOrGlobal);
+        const isSetProtoOnObject =
+          tok.text === "setPrototypeOf" && (baseName === "Object" || isReflectOrGlobal);
         if (
           (isPropDescOnObject && !propDescDeclIndices.has(i - 4)) ||
+          isSetProtoOnObject ||
           (!isPropDescOnObject &&
             (baseName === "Reflect" || aliases.globalContainerAliases.has(baseName)))
         ) {
@@ -984,6 +990,32 @@ function scanLexedCorrelatedMachines(
             reason: `aliasing or passing reflection method "${baseName}.${tok.text}" refused in correlation-audited source`,
           });
           continue;
+        }
+      }
+
+      if (tok.text === "Proxy" && !typeIndices.has(i) && tokens[i + 1]?.text === "(") {
+        const closeProxy = findMatchingIndex(tokens, i + 1, "(", ")");
+        if (closeProxy !== -1) {
+          for (let k = i + 2; k < closeProxy; k++) {
+            const kt = tokens[k];
+            if (
+              (kt?.kind === "id" &&
+                (aliases.directNames.has(kt.text) ||
+                  aliases.namespaceNames.has(kt.text) ||
+                  aliases.starNamespaceNames.has(kt.text) ||
+                  GLOBAL_CONTAINER_ROOTS.has(kt.text) ||
+                  aliases.globalContainerAliases.has(kt.text))) ||
+              (kt?.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(kt.text))
+            ) {
+              offences.push({
+                file,
+                machineName: "<dynamic-evasion>",
+                reason:
+                  "wrapping brainfsm or global container in Proxy refused in correlation-audited source",
+              });
+              break;
+            }
+          }
         }
       }
 
@@ -2433,8 +2465,59 @@ export async function scanCorrelatedMachines(
     ownPkgRootReal !== null && rootReal.startsWith(`${ownPkgRootReal}${sep}.context`);
   {
     let pkgSearchDir = rootReal;
-    for (let hop = 0; hop < 6; hop++) {
+    for (let hop = 0; hop < 32; hop++) {
       if (isScratchInsideOwnPkg && pkgSearchDir === ownPkgRootReal) break;
+      const wsPatterns: string[] = [];
+      const addWsPattern = (rawPat: unknown): void => {
+        if (typeof rawPat !== "string") return;
+        const trimmed = rawPat
+          .trim()
+          .split("\\")
+          .join("/")
+          .replace(/^\.\//, "")
+          .replace(/^\/+|\/+$/g, "");
+        if (trimmed.length > 0 && !trimmed.startsWith("!")) {
+          wsPatterns.push(trimmed);
+        }
+      };
+
+      // 1. Check `pnpm-workspace.yaml` (`packages:` list)
+      try {
+        const pnpmWsRaw = await readFile(join(pkgSearchDir, "pnpm-workspace.yaml"), "utf8");
+        let inPackages = false;
+        for (const rawLine of pnpmWsRaw.split(/\r?\n/)) {
+          const noComment = rawLine.replace(/\s+#.*$/, "");
+          if (/^packages\s*:/.test(noComment)) {
+            inPackages = true;
+            continue;
+          }
+          if (/^[A-Za-z0-9_-]+\s*:/.test(noComment)) {
+            inPackages = false;
+            continue;
+          }
+          if (inPackages) {
+            const itemMatch = /^\s*-\s*(.+?)\s*$/.exec(noComment);
+            if (itemMatch?.[1]) {
+              const unquoted = itemMatch[1].replace(/^(['"])(.*)\1$/, "$2");
+              addWsPattern(unquoted);
+            }
+          }
+        }
+      } catch {
+        // no pnpm-workspace.yaml at this level
+      }
+
+      // 2. Check `lerna.json` (`packages` array)
+      try {
+        const lernaRaw = await readFile(join(pkgSearchDir, "lerna.json"), "utf8");
+        const lernaJson = JSON.parse(lernaRaw) as { packages?: unknown };
+        if (Array.isArray(lernaJson.packages)) {
+          for (const w of lernaJson.packages) addWsPattern(w);
+        }
+      } catch {
+        // no lerna.json at this level
+      }
+
       try {
         const pkgText = await readFile(join(pkgSearchDir, "package.json"), "utf8");
         const pkgJson = JSON.parse(pkgText) as {
@@ -2450,71 +2533,16 @@ export async function scanCorrelatedMachines(
           peerDependencies?: Record<string, unknown>;
           optionalDependencies?: Record<string, unknown>;
         };
-        const wsPatterns: string[] = [];
         if (Array.isArray(pkgJson.workspaces)) {
-          for (const w of pkgJson.workspaces) {
-            if (typeof w === "string" && w.trim().length > 0 && !w.trim().startsWith("!")) {
-              wsPatterns.push(w.trim());
-            }
-          }
+          for (const w of pkgJson.workspaces) addWsPattern(w);
         } else if (
           pkgJson.workspaces !== null &&
           typeof pkgJson.workspaces === "object" &&
           Array.isArray((pkgJson.workspaces as { packages?: unknown }).packages)
         ) {
           for (const w of (pkgJson.workspaces as { packages: unknown[] }).packages) {
-            if (typeof w === "string" && w.trim().length > 0 && !w.trim().startsWith("!")) {
-              wsPatterns.push(w.trim());
-            }
+            addWsPattern(w);
           }
-        }
-        if (wsPatterns.length > 0) {
-          const walkWorkspaceDir = async (
-            curDir: string,
-            relPrefix: string,
-            depth: number,
-          ): Promise<void> => {
-            if (depth > 4) return;
-            if (relPrefix.length > 0) {
-              const matchedWs = wsPatterns.some((pat) => {
-                const cleanWsPat = pat
-                  .split("\\")
-                  .join("/")
-                  .replace(/^\.\//, "")
-                  .replace(/^\/+|\/+$/g, "");
-                return cleanWsPat.includes("*") || cleanWsPat.includes("?")
-                  ? matchPathGlob(relPrefix, cleanWsPat)
-                  : relPrefix === cleanWsPat;
-              });
-              if (matchedWs) {
-                try {
-                  const wsPkgRaw = await readFile(join(curDir, "package.json"), "utf8");
-                  const wsPkg = JSON.parse(wsPkgRaw) as { name?: unknown };
-                  if (typeof wsPkg.name === "string" && wsPkg.name.length > 0) {
-                    localWorkspaceDepNames.add(wsPkg.name);
-                  }
-                } catch {
-                  // ignore workspace entry without readable package.json
-                }
-              }
-            }
-            const entries = await readdir(curDir, { withFileTypes: true }).catch(() => null);
-            if (!entries) return;
-            for (const entry of entries) {
-              if (!entry.isDirectory()) continue;
-              if (
-                entry.name === "node_modules" ||
-                entry.name === ".git" ||
-                entry.name === "dist" ||
-                entry.name.startsWith(".")
-              ) {
-                continue;
-              }
-              const nextRel = relPrefix.length > 0 ? `${relPrefix}/${entry.name}` : entry.name;
-              await walkWorkspaceDir(join(curDir, entry.name), nextRel, depth + 1);
-            }
-          };
-          await walkWorkspaceDir(pkgSearchDir, "", 0);
         }
         if (
           typeof pkgJson.name === "string" &&
@@ -2584,8 +2612,72 @@ export async function scanCorrelatedMachines(
       } catch {
         // continue walking up
       }
+
+      if (wsPatterns.length > 0) {
+        const canPrefixReachPattern = (relPrefix: string, pat: string): boolean => {
+          const relSegs = relPrefix.split("/");
+          const patSegs = pat.split("/");
+          for (let s = 0; s < relSegs.length; s++) {
+            const pSeg = patSegs[s];
+            if (pSeg === undefined) return false;
+            if (pSeg === "**") return true;
+            const rSeg = relSegs[s] ?? "";
+            if (pSeg.includes("*") || pSeg.includes("?")) {
+              if (!matchPathGlob(rSeg, pSeg)) return false;
+            } else if (rSeg !== pSeg) {
+              return false;
+            }
+          }
+          return true;
+        };
+        const walkWorkspaceDir = async (
+          curDir: string,
+          relPrefix: string,
+          depth: number,
+        ): Promise<void> => {
+          if (depth > 16) return;
+          if (relPrefix.length > 0) {
+            const matchedWs = wsPatterns.some((cleanWsPat) =>
+              cleanWsPat.includes("*") || cleanWsPat.includes("?")
+                ? matchPathGlob(relPrefix, cleanWsPat)
+                : relPrefix === cleanWsPat,
+            );
+            if (matchedWs) {
+              try {
+                const wsPkgRaw = await readFile(join(curDir, "package.json"), "utf8");
+                const wsPkg = JSON.parse(wsPkgRaw) as { name?: unknown };
+                if (typeof wsPkg.name === "string" && wsPkg.name.length > 0) {
+                  localWorkspaceDepNames.add(wsPkg.name);
+                }
+              } catch {
+                // ignore workspace entry without readable package.json
+              }
+            }
+          }
+          const entries = await readdir(curDir, { withFileTypes: true }).catch(() => null);
+          if (!entries) return;
+          for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            if (
+              entry.name === "node_modules" ||
+              entry.name === ".git" ||
+              entry.name === "dist" ||
+              entry.name.startsWith(".")
+            ) {
+              continue;
+            }
+            const nextRel = relPrefix.length > 0 ? `${relPrefix}/${entry.name}` : entry.name;
+            if (!wsPatterns.some((pat) => canPrefixReachPattern(nextRel, pat))) {
+              continue;
+            }
+            await walkWorkspaceDir(join(curDir, entry.name), nextRel, depth + 1);
+          }
+        };
+        await walkWorkspaceDir(pkgSearchDir, "", 0);
+      }
+
       const parent = dirname(pkgSearchDir);
-      if (parent === pkgSearchDir) break;
+      if (parent === pkgSearchDir || dirname(parent) === parent) break;
       pkgSearchDir = parent;
     }
   }

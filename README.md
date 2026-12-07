@@ -64,7 +64,7 @@ Hand-rolled status columns and basic FSM tables allow non-terminal states that c
 
 During incident triage, transition logs without entity IDs (`runId`, `workspaceId`) cannot be traced, while logging raw ORM rows can trigger throwing lazy getters or let row columns overwrite envelope keys such as `organizationId`, `userId`, or `requestId`.
 
-`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors) in `safeCorrelate`, and reserves runner `error` and `effect` log fields in `createRunner` and `assertCorrelatedMachines`. `safeCorrelate` keeps up to `32` own data properties (`K4`) via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and `assertCorrelatedMachines` verifies static member-access projections across every machine file in CI.
+`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors) in `safeCorrelate`, and reserves runner `error` and `effect` log fields in `createRunner` and `assertCorrelatedMachines`. `safeCorrelate` keeps up to `32` own data properties (`K4`) on plain or null-prototype objects via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and `assertCorrelatedMachines` verifies static member-access projections across every machine file in CI.
 
 ## 60-Second Quickstart
 
