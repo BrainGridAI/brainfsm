@@ -131,14 +131,23 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     }
   });
 
-  it("preserves Object.prototype on output under __proto__ keys and swallows cross-realm rejected Promises", async () => {
+  it("strips __proto__ and Object.prototype keys so Object.prototype methods stay intact and swallows cross-realm rejected Promises", async () => {
     const protoRes = safeCorrelate(
-      () => JSON.parse('{"__proto__":"safe-tag","rowId":"r-9"}') as Record<string, unknown>,
+      () =>
+        JSON.parse(
+          '{"__proto__":"safe-tag","toString":"shadow","valueOf":9,"constructor":"bad","hasOwnProperty":true,"rowId":"r-9"}',
+        ) as Record<string, unknown>,
       inputCtx,
     );
     expect(Object.getPrototypeOf(protoRes)).toBe(Object.prototype);
     expect(typeof protoRes.hasOwnProperty).toBe("function");
-    expect(Object.getOwnPropertyDescriptor(protoRes, "__proto__")?.value).toBe("safe-tag");
+    expect(typeof protoRes.toString).toBe("function");
+    expect(typeof protoRes.valueOf).toBe("function");
+    expect(Object.getOwnPropertyDescriptor(protoRes, "__proto__")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(protoRes, "toString")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(protoRes, "valueOf")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(protoRes, "constructor")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(protoRes, "hasOwnProperty")).toBeUndefined();
     expect(protoRes.rowId).toBe("r-9");
 
     const { runInNewContext } = await import("node:vm");

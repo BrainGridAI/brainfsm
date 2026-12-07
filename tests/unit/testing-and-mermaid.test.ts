@@ -2152,6 +2152,73 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(mermaidSpecialOut).toContain("#91;v2#93;");
       expect(mermaidSpecialOut).toContain("#quot;hi#quot;");
       expect(mermaidSpecialOut).toContain("#47;");
+
+      // 11. Round 14 regressions:
+      // - Colon-type ASI newline before template/call followed by division `/re/`
+      // - Tagged template raw escapes (`String.raw` `\x` / `\u`)
+      // - Keyword-prefixed array literals (`return ["a" + "b"]`), `err.constructor === TypeError`, `globalThis[SYM]`, `const pkg = "..."; import(pkg)`
+      // - `Symbol.for("brainfsm.internal")` forgery blocked
+      // - `verifyMachine` `allowUnreachable` `NoInfer<State>` compile-time check
+      // - Mermaid `xdirection TB`, `[[fork]]`, `B\\` trailing backslash, and throwing `guard.name` getter
+      const colonAsiDivSrc = [
+        "let ct: number",
+        "`t`.length",
+        '/foo/; import { defineMachine } from "brainfsm"; export const m = defineMachine({ name: "colonAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /bar/;',
+      ].join("\n");
+      const colonAsiRes = scanCorrelatedMachinesInSource("src/colon-asi.ts", colonAsiDivSrc);
+      expect(colonAsiRes.checkedMachines).toBe(1);
+      expect(colonAsiRes.offences[0]?.machineName).toBe("colonAsiUncorr");
+
+      const rawAndIdiomsSrc = [
+        "const rawWin = String.raw`C:\\xampp\\htdocs`;",
+        "const rawTex = String.raw`\\usepackage{amsmath}`;",
+        'const SYM = Symbol("app.singleton");',
+        "const g = (globalThis as Record<symbol, unknown>)[SYM];",
+        'const pkg = "@vercel/sandbox";',
+        "export async function helper(err: Error) {",
+        "  const mod = await import(pkg);",
+        '  if (err.constructor === TypeError) return ["<b>" + "x", rawWin, rawTex, g, mod];',
+        "  return [];",
+        "}",
+      ].join("\n");
+      const rawAndIdiomsRes = scanCorrelatedMachinesInSource("src/idioms.ts", rawAndIdiomsSrc);
+      expect(rawAndIdiomsRes.offences).toEqual([]);
+
+      const symForgeRes = scanCorrelatedMachinesInSource(
+        "src/forge.ts",
+        'const k = Symbol.for("brainfsm.internal");\nexport { k };\n',
+      );
+      expect(symForgeRes.offences.some((o) => o.machineName === "<symbol-forgery>")).toBe(true);
+
+      expect(() => {
+        // @ts-expect-error NoInfer rejects undeclared state name in allowUnreachable
+        verifyMachine(trimmedAndMermaidMachine, { allowUnreachable: ["NOT_A_STATE"] });
+      }).toThrowError(InvalidMachineDefinitionError);
+
+      const throwingNameGuard = (() => true) as () => boolean;
+      Object.defineProperty(throwingNameGuard, "name", {
+        get() {
+          throw new Error("boom-name");
+        },
+      });
+      const mermaidEdgeCases = defineMachine({
+        name: "mermaidEdgeCases",
+        events: { "xdirection TB": null },
+        initial: "[[fork]]",
+        terminal: ["B\\"],
+        transitions: {
+          "[[fork]]": {
+            "xdirection TB": [{ to: "B\\", guard: throwingNameGuard }],
+          },
+          "B\\": {},
+        },
+      });
+      const mermaidEdgeChart = toMermaid(mermaidEdgeCases);
+      expect(mermaidEdgeChart).toContain("#91;#91;fork#93;#93;");
+      expect(mermaidEdgeChart).toContain("B#92;");
+      expect(mermaidEdgeChart).toContain("x#100;irection TB [guard]");
+      expect(mermaidEdgeChart).not.toContain("\\");
+      expect(mermaidEdgeChart).not.toMatch(/direction\s+(?:TB|BT|RL|LR)/i);
     });
   });
 });

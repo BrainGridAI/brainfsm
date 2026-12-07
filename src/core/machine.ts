@@ -1,24 +1,29 @@
 import { GuardBlockedError, InvalidMachineDefinitionError, NoTransitionError } from "./errors.js";
-import {
-  type ContextMarker,
-  type EventsRecord,
-  INTERNAL_SYMBOL,
-  type InternalEdgeDescriptor,
-  type InternalEvaluation,
-  type Machine,
-  type MachineConfig,
-  type MachineInternal,
-  type PayloadMarker,
-  type TransitionBranch,
-  type TransitionFailure,
-  type TransitionResult,
-  type TransitionSuccess,
+import type {
+  ContextMarker,
+  EventsRecord,
+  InternalEdgeDescriptor,
+  InternalEvaluation,
+  Machine,
+  MachineConfig,
+  MachineInternal,
+  PayloadMarker,
+  TransitionBranch,
+  TransitionFailure,
+  TransitionResult,
+  TransitionSuccess,
 } from "./types.js";
 
 const freeze = Object.freeze;
+const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const EMPTY_FROZEN: readonly never[] = freeze([]);
 const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
+const gReg = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
+if (!gReg[INTERNAL_SYMBOL]) {
+  Object.defineProperty(gReg, INTERNAL_SYMBOL, { value: new WeakSet() });
+}
+const REGISTRY = gReg[INTERNAL_SYMBOL] as WeakSet<object>;
 
 export function context<Ctx>(): ContextMarker<Ctx> {
   return CONTEXT_MARKER as ContextMarker<Ctx>;
@@ -95,8 +100,7 @@ export function defineMachine<
     throw unknownState("initial", initialState);
   }
 
-  const terminalList: Terminal[] = [];
-  const terminalLookup: Record<string, true | undefined> = Object.create(null);
+  const terminalSet = new Set<string>();
   const rawTerminal = config.terminal;
   if (rawTerminal !== undefined) {
     if (!Array.isArray(rawTerminal)) throw fail("invalid terminal");
@@ -104,10 +108,7 @@ export function defineMachine<
       if (typeof term !== "string" || stateLookup[term] === undefined) {
         throw unknownState("terminal", term);
       }
-      if (terminalLookup[term] === undefined) {
-        terminalLookup[term] = true;
-        terminalList.push(term as Terminal);
-      }
+      terminalSet.add(term);
     }
   }
 
@@ -134,10 +135,11 @@ export function defineMachine<
     const eIdx = eventLookup[eventName];
     if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
     if (rawBranches === undefined) return;
-    if (terminalLookup[fromState]) {
+    if (terminalSet.has(fromState)) {
       throw fail(`terminal "${fromState}" has "${eventName}"`);
     }
-    if (!Array.isArray(rawBranches) || !rawBranches.length) {
+    const branchSnap = Array.isArray(rawBranches) ? Array.from(rawBranches) : [];
+    if (!branchSnap.length) {
       throw fail(`empty "${fromState}"."${eventName}"`);
     }
     const cellIdx = sIdx * E + eIdx;
@@ -145,13 +147,13 @@ export function defineMachine<
       throw fail(`duplicate "${fromState}"."${eventName}"`);
     }
 
-    const compiledBranches = Array.from(rawBranches, (rawBranch, branchIndex) => {
+    const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
       const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
       const b = rawBranch as TransitionBranch<State, Event, Ctx, unknown, Effect> | undefined;
-      const toState = isObj(b) ? b.to : undefined;
-      if (!isObj(b) || typeof toState !== "string" || stateLookup[toState] === undefined) {
-        throw unknownState(`target on ${loc}`, toState);
+      if (!isObj(b) || typeof b.to !== "string" || stateLookup[b.to] === undefined) {
+        throw unknownState(`target on ${loc}`, isObj(b) ? b.to : undefined);
       }
+      const toState = b.to;
       const rawGuard = b.guard;
       if (rawGuard !== undefined && typeof rawGuard !== "function") {
         throw fail(`invalid guard on ${loc}`);
@@ -159,9 +161,8 @@ export function defineMachine<
       const rawEffects = b.effects;
       let effectsList: Effect[] = [];
       if (rawEffects !== undefined) {
-        if (!Array.isArray(rawEffects)) throw fail(`invalid effects on ${loc}`);
-        const snap = [...rawEffects];
-        if (!snap.every((ef) => typeof ef === "string")) {
+        const snap = Array.isArray(rawEffects) ? Array.from(rawEffects) : null;
+        if (!snap?.every((ef) => typeof ef === "string")) {
           throw fail(`invalid effects on ${loc}`);
         }
         effectsList = snap as Effect[];
@@ -208,7 +209,7 @@ export function defineMachine<
     const stateMap = rawTransitions[sName];
     if (!isObj(stateMap)) throw fail(`invalid state "${sName}"`);
     for (const evName of Object.keys(stateMap)) {
-      install(sName, sIdx, evName, (stateMap as Record<string, unknown>)[evName], false);
+      install(sName, sIdx, evName, stateMap[evName], false);
     }
   });
 
@@ -216,22 +217,15 @@ export function defineMachine<
   if (rawShared !== undefined) {
     if (!Array.isArray(rawShared)) throw fail("invalid shared");
     for (const block of rawShared) {
-      const rawFrom = isObj(block) ? block.from : undefined;
-      const rawOn = isObj(block) ? block.on : undefined;
-      if (!isObj(block) || !Array.isArray(rawFrom) || !rawFrom.length || !isObj(rawOn)) {
+      if (!isObj(block) || !Array.isArray(block.from) || !block.from.length || !isObj(block.on)) {
         throw fail("invalid shared");
       }
+      const rawOn = block.on;
       const sharedEvents = Object.keys(rawOn);
-      for (const f of rawFrom) {
+      for (const f of block.from) {
         if (typeof f !== "string" || stateLookup[f] === undefined) throw unknownState("shared", f);
         for (const evName of sharedEvents) {
-          install(
-            f,
-            stateLookup[f] as number,
-            evName,
-            (rawOn as Record<string, unknown>)[evName],
-            true,
-          );
+          install(f, stateLookup[f] as number, evName, rawOn[evName], true);
         }
       }
     }
@@ -250,7 +244,6 @@ export function defineMachine<
 
   freeze(stateLookup);
   freeze(eventLookup);
-  freeze(terminalLookup);
 
   const transitionFast = <Ev extends Event>(
     state: State,
@@ -272,12 +265,11 @@ export function defineMachine<
       return noTransitionSingletons[cellIdx] as TransitionFailure<State, Ev>;
     }
     const input = freeze({ ctx, event, payload: payloadVal });
-    for (let i = 0; i < branches.length; i++) {
-      const b = branches[i];
-      if (!b) continue;
-      if (b.guard === null) return b.result as TransitionSuccess<State, Ev, Effect>;
+    for (const b of branches) {
+      const guardFn = b.guard;
+      if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
       try {
-        const ok: unknown = b.guard(input);
+        const ok: unknown = guardFn(input);
         if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
         if (ok !== false) {
           if (Object.prototype.toString.call(ok) === "[object Promise]") {
@@ -333,7 +325,7 @@ export function defineMachine<
     name,
     initial: initialState,
     states: freeze(stateList),
-    terminal: freeze(terminalList),
+    terminal: freeze([...terminalSet] as Terminal[]),
     events: freeze(eventList),
     transition: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
       transitionFast(s, e, ctx, p)) as Machine<
@@ -362,9 +354,11 @@ export function defineMachine<
       EventsMap
     >["can"],
     validEvents,
-    isTerminal: (s): s is Terminal => typeof s === "string" && terminalLookup[s] === true,
+    isTerminal: (s): s is Terminal => terminalSet.has(s),
   };
 
   Object.defineProperty(machine, INTERNAL_SYMBOL, { value: internal });
-  return freeze(machine);
+  const frozen = freeze(machine);
+  REGISTRY.add(frozen);
+  return frozen;
 }

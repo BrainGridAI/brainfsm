@@ -116,6 +116,7 @@ export const EXPRESSION_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
   "type",
   "export",
   "import",
+  "from",
   "default",
 ]);
 
@@ -125,7 +126,7 @@ export function isForbiddenUrlModuleSpecifier(spec: string): boolean {
 
 export function isForbiddenSourceImportSpecifier(spec: string): boolean {
   return (
-    /(?:^|[\\/])__tests__(?:$|[\\/])/.test(spec) ||
+    /(?:^|[\\/])__(?:tests|evals)__(?:$|[\\/])/.test(spec) ||
     /\.(?:test|spec)(?:\.[cm]?[jt]sx?)?$/i.test(spec) ||
     /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(spec)
   );

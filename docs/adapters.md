@@ -39,7 +39,7 @@ Status-only CAS (`WHERE id = $1 AND status = $2`) works for acyclic machines wit
 - Worker B transitions `STREAMING -> PAUSED -> STREAMING`, advancing `version` to `6`.
 - A status-only `WHERE status = 'STREAMING'` write from Worker A still matches and clobbers Worker B's columns.
 
-Include a monotonic integer `version` column (`SET status = $3, version = version + 1 WHERE tenant_id = $1 AND id = $2 AND status = $4 AND version = $5`) on every mutable entity table, and map `token: row.version` in `LoadedSnapshot`.
+Include a monotonic integer `version INTEGER NOT NULL DEFAULT 0` column (`SET status = $3, version = version + 1 WHERE tenant_id = $1 AND id = $2 AND status = $4 AND version = $5`) on every mutable entity table, and map `token: row.version` in `LoadedSnapshot`. When adding `version` to an existing production table, backfill `UPDATE ... SET version = 0 WHERE version IS NULL` before applying `NOT NULL` so `WHERE version = $5` never fails on `NULL = 0`. Always return the updated row from a single atomic `UPDATE ... RETURNING *` statement (such as `tx.$queryRaw` in Prisma) rather than a separate `UPDATE` followed by `SELECT`, which under `READ COMMITTED` isolation can observe a later writer's row.
 
 ## Pattern 2: Lease and Turn-Fence Checks (`isOwned`)
 

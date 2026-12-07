@@ -645,7 +645,9 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       });
       expect(casCalls).toBe(1);
       expect(effectCalls).toBe(0);
-      expect(logger.warns.filter((w) => w.message.includes("NoTransition"))).toHaveLength(0);
+      expect(logger.warns.map((w) => w.message)).toEqual([
+        '[planningSession] Ownership lost on "TURN_COMPLETED"',
+      ]);
 
       // Reset session to STREAMING with fence 7 so dispatchOrThrow exercises the mid-flight rotation path too
       db.prepare("UPDATE sessions SET status = 'STREAMING', turn_fence = 7 WHERE id = 's1'").run();
@@ -1684,7 +1686,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(logger.warns.length - warnCountBeforeHostileThen).toBe(1);
       expect(fired).toEqual([]);
 
-      // 4. Async deferEffects that invokes fn() synchronously before returning a Promise is also rejected and disarmed
+      // 4. Async deferEffects that invokes fn() synchronously before returning a Promise is rejected BEFORE CAS (0 DB calls, 0 effects)
       await expect(
         runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
           deferEffects: (async (fn: () => Promise<void>) => {
@@ -1697,7 +1699,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       await new Promise((resolve) => setImmediate(resolve));
       expect(fired).toEqual([]);
 
-      // 5. Synchronous fn()-then-throw deferEffects fires 0 effects and 0 commit logs
+      // 5. Synchronous fn()-then-throw deferEffects logs warn delta === 1 and fires 0 effects and 0 commit logs
+      const warnBeforeSyncThrow = logger.warns.length;
       await expect(
         runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
           deferEffects: (fn) => {
@@ -1706,7 +1709,22 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           },
         }),
       ).rejects.toThrow("sync-call-then-throw");
+      expect(logger.warns.length - warnBeforeSyncThrow).toBe(1);
       await Promise.resolve();
+      await Promise.resolve();
+      expect(fired).toEqual([]);
+
+      // 6. Synchronous fn() followed by returning hostileThenable disarms fn() and logs warn delta === 1
+      const warnBeforeFnThenHostile = logger.warns.length;
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: ((fn: () => Promise<void>) => {
+            void fn();
+            return hostileThenable;
+          }) as unknown as (fn: () => Promise<void>) => void,
+        }),
+      ).rejects.toThrow("hostile-then-getter");
+      expect(logger.warns.length - warnBeforeFnThenHostile).toBe(1);
       await Promise.resolve();
       expect(fired).toEqual([]);
       expect(
@@ -1784,6 +1802,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         transitions: {
           A: { WITH_PAYLOAD: [{ to: "B" }] },
           B: {},
+          "BOGUS\nFORGED_LOG_LINE": {},
         },
         correlate: (c) => ({ rowId: c.id }),
       });
@@ -1932,7 +1951,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(committedMeta?.rowId).toBe("clean-id FORGED_META_LINE");
       expect(Object.getPrototypeOf(committedMeta)).toBe(Object.prototype);
       expect(typeof committedMeta?.hasOwnProperty).toBe("function");
-      expect(Object.getOwnPropertyDescriptor(committedMeta, "__proto__")?.value).toBe("proto-tag");
+      expect(Object.getOwnPropertyDescriptor(committedMeta, "__proto__")).toBeUndefined();
       expect(mutLogs.errors[0]?.meta?.rowId).toBe("clean-id FORGED_META_LINE");
       expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\n");
       expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\r");
@@ -2083,24 +2102,23 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           }),
         },
       } as unknown as typeof payloadFreeMachine;
-      const forgedEvalRunner = createRunner(forgedEvalMachine, {
-        adapter: {
-          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
-          compareAndSet: async () => {
-            forgedWrites += 1;
-            return { applied: true as const, row: {} };
+      expect(() =>
+        createRunner(forgedEvalMachine, {
+          adapter: {
+            load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+            compareAndSet: async () => {
+              forgedWrites += 1;
+              return { applied: true as const, row: {} };
+            },
           },
-        },
-        effects: {
-          OBSERVE: () => {},
-        },
-      });
-      await expect(forgedEvalRunner.dispatch("k", "PING")).rejects.toThrowError(
-        InvalidRunnerConfigError,
-      );
+          effects: {
+            OBSERVE: () => {},
+          },
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
       expect(forgedWrites).toBe(0);
 
-      // Forged `evaluate` returning mismatched `from` or unknown failure `reason` fails closed with InvalidRunnerConfigError
+      // Forged clones carrying Symbol.for("brainfsm.internal") are rejected at createRunner boot via MACHINE_REGISTRY
       const forgedFromMachine = {
         ...payloadFreeMachine,
         [forgedInternalSym]: {
@@ -2110,19 +2128,18 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           }),
         },
       } as unknown as typeof payloadFreeMachine;
-      const forgedFromRunner = createRunner(forgedFromMachine, {
-        adapter: {
-          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
-          compareAndSet: async () => {
-            forgedWrites += 1;
-            return { applied: true as const, row: {} };
+      expect(() =>
+        createRunner(forgedFromMachine, {
+          adapter: {
+            load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+            compareAndSet: async () => {
+              forgedWrites += 1;
+              return { applied: true as const, row: {} };
+            },
           },
-        },
-        effects: { OBSERVE: () => {} },
-      });
-      await expect(forgedFromRunner.dispatch("k", "PING")).rejects.toThrowError(
-        InvalidRunnerConfigError,
-      );
+          effects: { OBSERVE: () => {} },
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
       expect(forgedWrites).toBe(0);
 
       const forgedReasonMachine = {
@@ -2134,16 +2151,49 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           }),
         },
       } as unknown as typeof payloadFreeMachine;
-      const forgedReasonRunner = createRunner(forgedReasonMachine, {
+      expect(() =>
+        createRunner(forgedReasonMachine, {
+          adapter: {
+            load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+            compareAndSet: async () => ({ applied: false as const }),
+          },
+          effects: { OBSERVE: () => {} },
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
+
+      // Undeclared DB state string or snapshot missing `"row"` fails closed as TypeError ("Adapter failed")
+      const badSnapRunner = createRunner(payloadFreeMachine, {
         adapter: {
-          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          load: async (k: string) =>
+            k === "undeclared"
+              ? ({ state: "GARBAGE_STATE", ctx: {}, row: {} } as never)
+              : ({ state: "A", ctx: {} } as never),
           compareAndSet: async () => ({ applied: false as const }),
         },
         effects: { OBSERVE: () => {} },
       });
-      await expect(forgedReasonRunner.dispatchOrThrow("k", "PING")).rejects.toThrowError(
-        InvalidRunnerConfigError,
-      );
+      await expect(badSnapRunner.dispatch("undeclared", "PING")).rejects.toThrowError(TypeError);
+      await expect(badSnapRunner.dispatch("missing-row", "PING")).rejects.toThrowError(TypeError);
+
+      // deferEffects invoking `run()` inline AND returning a separate rejected Promise rejects with InvalidRunnerConfigError and logs a warning
+      const hostileDeferLogs = createSpyLogger();
+      const hostileDeferRunner = createRunner(payloadFreeMachine, {
+        logger: hostileDeferLogs,
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => ({ applied: true as const, row: {} }),
+        },
+        effects: { OBSERVE: () => {} },
+      });
+      await expect(
+        hostileDeferRunner.dispatch("k", "PING", {
+          deferEffects: (run) => {
+            void run();
+            return Promise.reject(new Error("alien-thenable")) as unknown as undefined;
+          },
+        }),
+      ).rejects.toThrowError(InvalidRunnerConfigError);
+      expect(hostileDeferLogs.warns.length).toBeGreaterThanOrEqual(1);
 
       // Attempt >= 2 NO_TRANSITION logs at `info` (not `warn`), throwing `isOwned` logs `warn` before rethrowing,
       // stateful `snapshot.state` getter is read once, and accessor getters on `effects` are never invoked

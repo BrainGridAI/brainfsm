@@ -39,38 +39,40 @@ const s = (v: unknown): string => {
 
 export class BrainFsmError<Code extends BrainFsmErrorCode = BrainFsmErrorCode> extends Error {
   declare readonly code: Code;
-  constructor(code: Code, name: string, message: string, cause?: unknown, scope?: unknown) {
+  constructor(code: Code, message: unknown, scope?: unknown, cause?: unknown) {
     const m = scope !== undefined ? s(scope) : undefined;
-    super(
-      m !== undefined ? `[${m}] ${message}` : message,
-      cause !== undefined ? { cause } : undefined,
-    );
+    const msg = s(message);
+    super(m !== undefined ? `[${m}] ${msg}` : msg, cause !== undefined ? { cause } : undefined);
     this.code = code;
-    this.name = `${name}Error`;
+    this.name =
+      new.target === BrainFsmError
+        ? "BrainFsmError"
+        : `${code
+            .replace(/N_FAILED$/, "N")
+            .split("_")
+            .map((w) => (w[0] ?? "") + w.slice(1).toLowerCase())
+            .join("")}Error`;
+    // Assigned here when `scope` is passed so subclasses can type `declare readonly machineName: string`.
     if (m !== undefined) (this as { machineName?: string }).machineName = m;
   }
 }
 
 export class InvalidMachineDefinitionError extends BrainFsmError<"INVALID_MACHINE_DEFINITION"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   constructor(machineName: string, detail: string) {
-    super(
-      "INVALID_MACHINE_DEFINITION",
-      "InvalidMachineDefinition",
-      s(detail),
-      undefined,
-      machineName,
-    );
+    super("INVALID_MACHINE_DEFINITION", detail, machineName);
   }
 }
 
 export class InvalidRunnerConfigError extends BrainFsmError<"INVALID_RUNNER_CONFIG"> {
   constructor(detail: string) {
-    super("INVALID_RUNNER_CONFIG", "InvalidRunnerConfig", s(detail));
+    super("INVALID_RUNNER_CONFIG", detail);
   }
 }
 
 export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly from: string;
   declare readonly event: string;
@@ -86,9 +88,7 @@ export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
     const list = Array.isArray(validEvents) ? validEvents.map(s) : [];
     super(
       "NO_TRANSITION",
-      "NoTransition",
       `No transition from "${f}" on "${ev}" (valid: ${list.join(", ") || "none"})`,
-      undefined,
       machineName,
     );
     this.from = f;
@@ -98,13 +98,14 @@ export class NoTransitionError extends BrainFsmError<"NO_TRANSITION"> {
 }
 
 export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly from: string;
   declare readonly event: string;
   constructor(machineName: string, from: string, event: string, cause?: unknown) {
     const f = s(from);
     const ev = s(event);
-    super("GUARD_BLOCKED", "GuardBlocked", `Guard blocked "${ev}" from "${f}"`, cause, machineName);
+    super("GUARD_BLOCKED", `Guard blocked "${ev}" from "${f}"`, machineName, cause);
     this.from = f;
     this.event = ev;
   }
@@ -113,12 +114,13 @@ export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
 export class RunnerAttemptError<
   Code extends "ENTITY_NOT_FOUND" | "TRANSITION_CONFLICT" | "OWNERSHIP_LOST",
 > extends BrainFsmError<Code> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly event: string;
   declare readonly attempts: number;
-  constructor(code: Code, name: string, machineName: string, event: string, attempts = 1) {
+  constructor(code: Code, machineName: string, event: string, attempts = 1) {
     const ev = s(event);
-    super(code, name, `${code} on "${ev}" after ${attempts} attempt(s)`, undefined, machineName);
+    super(code, `${code} on "${ev}" after ${attempts} attempt(s)`, machineName);
     this.event = ev;
     this.attempts = attempts;
   }
@@ -126,32 +128,31 @@ export class RunnerAttemptError<
 
 export class EntityNotFoundError extends RunnerAttemptError<"ENTITY_NOT_FOUND"> {
   constructor(machineName: string, event: string, attempts = 1) {
-    super("ENTITY_NOT_FOUND", "EntityNotFound", machineName, event, attempts);
+    super("ENTITY_NOT_FOUND", machineName, event, attempts);
   }
 }
 
 export class TransitionConflictError extends RunnerAttemptError<"TRANSITION_CONFLICT"> {
   constructor(machineName: string, event: string, attempts = 1) {
-    super("TRANSITION_CONFLICT", "TransitionConflict", machineName, event, attempts);
+    super("TRANSITION_CONFLICT", machineName, event, attempts);
   }
 }
 
 export class OwnershipLostError extends RunnerAttemptError<"OWNERSHIP_LOST"> {
   constructor(machineName: string, event: string, attempts = 1) {
-    super("OWNERSHIP_LOST", "OwnershipLost", machineName, event, attempts);
+    super("OWNERSHIP_LOST", machineName, event, attempts);
   }
 }
 
 export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS_FAILED"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly result: Result;
   declare readonly errors: readonly EffectFailureRecord[];
   constructor(machineName: string, result: Result, errors: readonly EffectFailureRecord[] = []) {
     super(
       "EFFECTS_FAILED",
-      "EffectsFailed",
       `Committed, post-commit effect(s) failed: ${errors.map((e) => s(e.effect)).join(", ")}`,
-      undefined,
       machineName,
     );
     this.result = result;
@@ -160,14 +161,13 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
 }
 
 export class MachineVerificationError extends BrainFsmError<"MACHINE_VERIFICATION_FAILED"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly violations: readonly GraphViolationRecord[];
   constructor(machineName: string, violations: readonly GraphViolationRecord[]) {
     super(
       "MACHINE_VERIFICATION_FAILED",
-      "MachineVerification",
       violations.map((v) => s(v.message)).join("; "),
-      undefined,
       machineName,
     );
     this.violations = violations;
@@ -179,7 +179,6 @@ export class MachineCorrelationError extends BrainFsmError<"MACHINE_CORRELATION_
   constructor(offences: readonly CorrelationOffenceRecord[]) {
     super(
       "MACHINE_CORRELATION_FAILED",
-      "MachineCorrelation",
       offences.map((o) => `${s(o.file)} [${s(o.machineName)}]: ${s(o.reason)}`).join("; "),
     );
     this.offences = offences;

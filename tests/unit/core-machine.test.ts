@@ -945,5 +945,42 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+
+    // Custom [Symbol.iterator] yielding 0 branches throws InvalidMachineDefinitionError, and guards run with `this === undefined`
+    const zeroYieldBranches = [{ to: "B" as const }];
+    Object.defineProperty(zeroYieldBranches, Symbol.iterator, {
+      value: function* () {},
+    });
+    expect(() =>
+      defineMachine({
+        name: "zeroIterBranches",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: zeroYieldBranches }, B: {} },
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+
+    let observedGuardThis: unknown = "unset";
+    const unboundGuardMachine = defineMachine({
+      name: "unboundGuard",
+      events: { GO: null },
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            {
+              to: "B",
+              guard: function () {
+                observedGuardThis = this;
+                return true;
+              },
+            },
+          ],
+        },
+        B: {},
+      },
+    });
+    expect(unboundGuardMachine.transition("A", "GO", {}).ok).toBe(true);
+    expect(observedGuardThis).toBeUndefined();
   });
 });

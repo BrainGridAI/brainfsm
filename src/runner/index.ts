@@ -9,19 +9,18 @@ import {
   OwnershipLostError,
   TransitionConflictError,
 } from "../core/errors.js";
-import {
-  type AnyMachine,
-  type EventPayload,
-  INTERNAL_SYMBOL,
-  type IntersectEventPayloads,
-  type MachineCtx,
-  type MachineEffect,
-  type MachineEvent,
-  type MachineEventsMap,
-  type MachineInternal,
-  type MachineState,
-  type PayloadMarker,
+import type {
+  AnyMachine,
+  EventPayload,
+  IntersectEventPayloads,
+  MachineCtx,
+  MachineEffect,
+  MachineEvent,
+  MachineEventsMap,
+  MachineState,
+  PayloadMarker,
 } from "../core/types.js";
+import { unwrapDefinedMachine } from "../core/verify-internal.js";
 
 export {
   BrainFsmError,
@@ -238,7 +237,8 @@ function safeStr(v: unknown): string {
   }
 }
 
-function catchPromise(v: unknown): void {
+/** Silences unhandled rejections when a synchronous callback (such as `isOwned`) accidentally returns a native Promise. */
+function silencePromise(v: unknown): void {
   if (
     v !== null &&
     typeof v === "object" &&
@@ -261,7 +261,8 @@ function formatErr(err: unknown): string {
   }
 }
 
-function swallowThenableRejection(value: unknown): void {
+/** Silences rejections on arbitrary Promises or custom thenables returned by external `FsmLogger` sinks. */
+function silenceThenable(value: unknown): void {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return;
   }
@@ -277,28 +278,35 @@ function swallowThenableRejection(value: unknown): void {
 
 function normalizeSnapshot<State extends string, Ctx, Token, Row>(
   value: unknown,
+  declaredStates: ReadonlySet<string>,
 ): LoadedSnapshot<State, Ctx, Token, Row> | null {
-  if (value === null || typeof value !== "object" || Array.isArray(value) || !("ctx" in value)) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    !("ctx" in value) ||
+    !("row" in value)
+  ) {
     return null;
   }
   const raw = value as Record<string, unknown>;
   const snapState = raw.state;
-  if (typeof snapState !== "string") return null;
+  if (typeof snapState !== "string" || !declaredStates.has(snapState)) return null;
   const snapCtx = raw.ctx as Ctx;
   const snapRow = raw.row as Row;
   if ("token" in raw) {
-    return {
+    return freeze({
       state: snapState as State,
       ctx: snapCtx,
       token: raw.token as Token,
       row: snapRow,
-    };
+    });
   }
-  return {
+  return freeze({
     state: snapState as State,
     ctx: snapCtx,
     row: snapRow,
-  };
+  });
 }
 
 /**
@@ -333,22 +341,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   type Effect = MachineEffect<M>;
   type EventsMap = MachineEventsMap<M>;
 
-  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
-    | MachineInternal<State, Event, Ctx, Effect>
-    | undefined;
-  if (
-    !machine ||
-    typeof machine.name !== "string" ||
-    !Array.isArray(machine.states) ||
-    !Array.isArray(machine.events) ||
-    !Array.isArray(machine.terminal) ||
-    !internal ||
-    typeof internal.evaluate !== "function" ||
-    typeof internal.hasPayload !== "function" ||
-    !Array.isArray(internal.edges)
-  ) {
-    throw new InvalidRunnerConfigError("machine must be created with defineMachine");
-  }
+  const verified = unwrapDefinedMachine(
+    machine,
+    () => new InvalidRunnerConfigError("machine must be created with defineMachine"),
+  );
+  const { name: machineName, declaredStates, internal } = verified;
 
   if (
     !config ||
@@ -375,47 +372,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     string,
     EffectHandler<State, Event, Ctx, Key, Row, EventsMap> | undefined
   > = Object.create(null);
-
-  if (
-    !(machine.states as readonly unknown[]).every((s) => typeof s === "string") ||
-    !(machine.events as readonly unknown[]).every((e) => typeof e === "string")
-  ) {
-    throw new InvalidRunnerConfigError("machine must be created with defineMachine");
-  }
-  const declaredStates = new Set<string>(machine.states);
-  const declaredEvents = new Set<string>(machine.events);
-  if (
-    typeof machine.initial !== "string" ||
-    !declaredStates.has(machine.initial) ||
-    !machine.terminal.every((t) => typeof t === "string" && declaredStates.has(t))
-  ) {
-    throw new InvalidRunnerConfigError("machine must be created with defineMachine");
-  }
+  const validEdgeTriples = new Set<string>();
 
   for (const edge of internal.edges) {
-    if (
-      !edge ||
-      typeof edge.from !== "string" ||
-      typeof edge.to !== "string" ||
-      typeof edge.event !== "string" ||
-      !declaredStates.has(edge.from) ||
-      !declaredStates.has(edge.to) ||
-      !declaredEvents.has(edge.event) ||
-      typeof edge.branchIndex !== "number" ||
-      !Number.isInteger(edge.branchIndex) ||
-      edge.branchIndex < 0 ||
-      typeof edge.shared !== "boolean" ||
-      !Array.isArray(edge.effects)
-    ) {
-      throw new InvalidRunnerConfigError("machine must be created with defineMachine");
-    }
+    validEdgeTriples.add(`${edge.from}\0${edge.event}\0${edge.to}`);
     for (const ef of edge.effects) {
-      if (typeof ef !== "string") {
-        throw new InvalidRunnerConfigError("machine must be created with defineMachine");
-      }
       const candidate = lookupEffectHandler(rawEffects, ef);
       if (typeof candidate !== "function") {
-        throw new InvalidRunnerConfigError(`[${machine.name}] missing effect handler for "${ef}"`);
+        throw new InvalidRunnerConfigError(`[${machineName}] missing effect handler for "${ef}"`);
       }
       handlerTable[ef] = candidate as EffectHandler<State, Event, Ctx, Key, Row, EventsMap>;
     }
@@ -442,7 +406,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
     try {
       const maybePromise = logger[level](cleanMessage, cleanMeta) as unknown;
-      swallowThenableRejection(maybePromise);
+      silenceThenable(maybePromise);
     } catch {
       // Never allow a throwing or async-rejecting log sink to abort CAS retries or committed effects.
     }
@@ -457,12 +421,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     if (!ownedFn) return true;
     try {
       const ownedRes = ownedFn(snap) as unknown;
-      catchPromise(ownedRes);
+      silencePromise(ownedRes);
       return ownedRes === true;
     } catch (err) {
       logCorrelated(
         "warn",
-        `[${machine.name}] Ownership check threw on "${safeStr(event)}"`,
+        `[${machineName}] Ownership check threw on "${safeStr(event)}"`,
         snap.ctx,
         {
           from: snap.state,
@@ -484,7 +448,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     if (!logger) return;
     safeLog(level, message, {
       ...corr,
-      machineName: machine.name,
+      machineName,
       ...fields,
     });
   };
@@ -549,10 +513,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (loaded === null || loaded === undefined) {
         return null;
       }
-      const normalized = normalizeSnapshot<State, Ctx, Token, Row>(loaded);
+      const normalized = normalizeSnapshot<State, Ctx, Token, Row>(loaded, declaredStates);
       if (normalized === null) {
         throw new TypeError(
-          "adapter.load must return an object snapshot with string state, null, or undefined",
+          "adapter.load must return an object snapshot with declared string state, ctx, and row, null, or undefined",
         );
       }
       return normalized;
@@ -666,24 +630,24 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
       // State machine invariant for synchronous deferEffects(runPostCommit) registration:
       // 1. Synchronous calls to runPostCommit() inside deferEffects() yield one microtask until
-      //    registrationDone flips true, so if deferEffects() throws or returns an unissued
-      //    thenable, onDeferRegFailure() sets abortedRegistration = true BEFORE effects start.
+      //    registrationDone flips true, so if deferEffects() synchronously throws or returns an
+      //    unissued thenable, onDeferRegFailure() sets abortedRegistration = true BEFORE the
+      //    microtask resumes and before any commit log or effect handler executes.
       // 2. issuedDeferredPromises tracks promises returned by runPostCommit() itself so
       //    `deferEffects: (fn) => fn()` is accepted while `async (fn) => ...` is rejected.
       // 3. alreadyRan guarantees committed log + effect handlers execute at most once.
       let alreadyRan = false;
       let abortedRegistration = false;
       let registrationDone = false;
-      let effectsStarted = false;
       const issuedDeferredPromises = new Set<Promise<void>>();
 
       const onDeferRegFailure = (deferErr: unknown): void => {
-        if (abortedRegistration || effectsStarted) return;
+        if (abortedRegistration) return;
         abortedRegistration = true;
         alreadyRan = true;
         logWithCorrelation(
           "warn",
-          `[${machine.name}] deferEffects registration failed after CAS write`,
+          `[${machineName}] deferEffects registration failed after CAS write`,
           committedCorr,
           {
             from: committedFrom,
@@ -703,7 +667,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             }
             if (abortedRegistration || alreadyRan) return;
             alreadyRan = true;
-            effectsStarted = true;
             emitCommittedLog();
             const failures = await runHandlers();
             if (failures.length > 0) {
@@ -711,7 +674,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
                 ...immediateResult,
                 effectErrors: freeze(failures),
               });
-              throw new EffectsFailedError(machine.name, failedResult, failures);
+              throw new EffectsFailedError(machineName, failedResult, failures);
             }
           })();
           deferredPromise.catch(() => {});
@@ -867,16 +830,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       if (
         evalRes.from !== snapshot.state ||
         !declaredStates.has(evalRes.to) ||
+        !validEdgeTriples.has(`${evalRes.from}\0${event}\0${evalRes.to}`) ||
         !Array.isArray(evalRes.effects) ||
         !evalRes.effects.every((ef) => typeof ef === "string" && handlerTable[ef] !== undefined)
       ) {
         throw new InvalidRunnerConfigError("machine must be created with defineMachine");
       }
 
-      let casRes: CasWriteResult<State, Ctx, Token, Row>;
+      let casApplied = false;
+      let casRow: Row = undefined as Row;
       let normalizedCasCurrent: LoadedSnapshot<State, Ctx, Token, Row> | null | undefined;
       try {
-        casRes = await adapter.compareAndSet({
+        const casRes = await adapter.compareAndSet({
           key,
           from: evalRes.from,
           to: evalRes.to,
@@ -888,29 +853,35 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           row: snapshot.row,
           attempt,
         });
-        const validBaseCas =
-          casRes !== null && typeof casRes === "object" && typeof casRes.applied === "boolean";
-        if (validBaseCas && casRes.applied === false) {
-          if (casRes.current === undefined || casRes.current === null) {
-            normalizedCasCurrent = casRes.current;
+        const appliedVal = casRes !== null && typeof casRes === "object" ? casRes.applied : null;
+        const validBaseCas = typeof appliedVal === "boolean";
+        if (validBaseCas && appliedVal === true) {
+          casApplied = true;
+          casRow = (casRes as { readonly row: Row }).row;
+        } else if (validBaseCas && appliedVal === false) {
+          const rawCurrent = (casRes as { readonly current?: unknown }).current;
+          if (rawCurrent === undefined || rawCurrent === null) {
+            normalizedCasCurrent = rawCurrent;
           } else {
-            normalizedCasCurrent = normalizeSnapshot<State, Ctx, Token, Row>(casRes.current);
+            normalizedCasCurrent = normalizeSnapshot<State, Ctx, Token, Row>(
+              rawCurrent,
+              declaredStates,
+            );
+          }
+          if (rawCurrent !== undefined && rawCurrent !== null && normalizedCasCurrent === null) {
+            throw new TypeError(
+              "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
+            );
           }
         }
-        if (
-          !validBaseCas ||
-          (casRes.applied === false &&
-            casRes.current !== undefined &&
-            casRes.current !== null &&
-            normalizedCasCurrent === null)
-        ) {
+        if (!validBaseCas) {
           throw new TypeError(
             "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
           );
         }
       } catch (err) {
-        safeLog("error", `[${machine.name}] Adapter failed`, {
-          machineName: machine.name,
+        safeLog("error", `[${machineName}] Adapter failed`, {
+          machineName,
           from: evalRes.from,
           to: evalRes.to,
           event,
@@ -920,13 +891,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         throw err;
       }
 
-      if (casRes.applied === true) {
+      if (casApplied) {
         const outcome = await executeCommittedTransition({
           key,
           event,
           payloadVal,
           committedCtx: snapshot.ctx,
-          committedRow: casRes.row,
+          committedRow: casRow,
           committedFrom: evalRes.from,
           committedTo: evalRes.to,
           committedEffects: evalRes.effects,

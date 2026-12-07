@@ -3,21 +3,18 @@ import {
   InvalidMachineDefinitionError,
   MachineVerificationError,
 } from "../core/errors.js";
-import {
-  type AnyMachine,
-  INTERNAL_SYMBOL,
-  type InternalEdgeDescriptor,
-  type MachineCtx,
-  type MachineEffect,
-  type MachineEvent,
-  type MachineInternal,
-  type MachineState,
+import type {
+  AnyMachine,
+  InternalEdgeDescriptor,
+  MachineEvent,
+  MachineState,
 } from "../core/types.js";
+import { unwrapDefinedMachine } from "../core/verify-internal.js";
 
 const freeze = Object.freeze;
 
 export interface VerifyMachineOptions<State extends string> {
-  readonly allowUnreachable?: readonly State[] | undefined;
+  readonly allowUnreachable?: readonly NoInfer<State>[] | undefined;
 }
 
 export type GraphViolation = GraphViolationRecord;
@@ -34,56 +31,21 @@ export function analyzeMachine<M extends AnyMachine>(
   options?: VerifyMachineOptions<MachineState<M>>,
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
   type State = MachineState<M>;
-  type Event = MachineEvent<M>;
-  type Ctx = MachineCtx<M>;
-  type Effect = MachineEffect<M>;
 
-  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
-    | MachineInternal<State, Event, Ctx, Effect>
-    | undefined;
-  if (
-    !machine ||
-    typeof machine.name !== "string" ||
-    typeof machine.initial !== "string" ||
-    !Array.isArray(machine.states) ||
-    !Array.isArray(machine.terminal) ||
-    !Array.isArray(machine.events) ||
-    !internal ||
-    typeof internal.evaluate !== "function" ||
-    typeof internal.hasPayload !== "function" ||
-    !Array.isArray(internal.edges)
-  ) {
-    throw new InvalidMachineDefinitionError(
-      String(machine?.name ?? "<invalid>"),
-      "analyzeMachine requires a machine created by defineMachine",
-    );
-  }
-
-  const statesCopy = [...machine.states];
-  const terminalCopy = [...machine.terminal];
-  const eventsCopy = [...machine.events];
-  const initialVal = machine.initial;
-  const nameVal = machine.name;
-  if (
-    !(statesCopy as readonly unknown[]).every((s) => typeof s === "string") ||
-    !(eventsCopy as readonly unknown[]).every((e) => typeof e === "string")
-  ) {
-    throw new InvalidMachineDefinitionError(
-      nameVal,
-      "analyzeMachine requires a machine created by defineMachine",
-    );
-  }
-  const declaredStates = new Set<string>(statesCopy);
-  const declaredEvents = new Set<string>(eventsCopy);
-  if (
-    !declaredStates.has(initialVal) ||
-    !terminalCopy.every((t) => typeof t === "string" && declaredStates.has(t))
-  ) {
-    throw new InvalidMachineDefinitionError(
-      nameVal,
-      "analyzeMachine requires a machine created by defineMachine",
-    );
-  }
+  const verified = unwrapDefinedMachine(
+    machine,
+    (machineName) =>
+      new InvalidMachineDefinitionError(
+        machineName,
+        "analyzeMachine requires a machine created by defineMachine",
+      ),
+  );
+  const statesCopy = verified.states;
+  const terminalCopy = verified.terminal;
+  const eventsCopy = verified.events;
+  const initialVal = verified.initial;
+  const nameVal = verified.name;
+  const { declaredStates, internal } = verified;
   const allowSet = new Set<string>();
   if (options?.allowUnreachable !== undefined) {
     if (!Array.isArray(options.allowUnreachable)) {
@@ -111,26 +73,6 @@ export function analyzeMachine<M extends AnyMachine>(
 
   const edgesCopy = [...internal.edges];
   for (const edge of edgesCopy) {
-    if (
-      !edge ||
-      typeof edge.from !== "string" ||
-      typeof edge.to !== "string" ||
-      typeof edge.event !== "string" ||
-      !declaredStates.has(edge.from) ||
-      !declaredStates.has(edge.to) ||
-      !declaredEvents.has(edge.event) ||
-      typeof edge.branchIndex !== "number" ||
-      !Number.isInteger(edge.branchIndex) ||
-      edge.branchIndex < 0 ||
-      typeof edge.shared !== "boolean" ||
-      !Array.isArray(edge.effects) ||
-      !edge.effects.every((ef: unknown) => typeof ef === "string")
-    ) {
-      throw new InvalidMachineDefinitionError(
-        nameVal,
-        "analyzeMachine requires a machine created by defineMachine",
-      );
-    }
     outgoing.get(edge.from)?.push(edge);
     reverse.get(edge.to)?.push(edge.from);
   }

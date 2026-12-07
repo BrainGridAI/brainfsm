@@ -12,6 +12,7 @@ import {
 } from "./scanner-projection.js";
 import {
   decodeCodePointEscapes,
+  EXPRESSION_PREFIX_KEYWORDS,
   escapeRegExp,
   FORBIDDEN_DYNAMIC_EXEC_IDS,
   FORBIDDEN_PROCESS_PROPS,
@@ -169,13 +170,40 @@ function inspectConfigObjectTokens(
   return { machineName, correlateRef, errorReason };
 }
 
-function isSimpleSymbolKey(tokens: readonly CodeToken[], openB: number, closeB: number): boolean {
-  return (
+function isSimpleSymbolKey(
+  tokens: readonly CodeToken[],
+  openB: number,
+  closeB: number,
+  safeSymbolConstNames: ReadonlySet<string>,
+): boolean {
+  if (
+    closeB === openB + 2 &&
+    tokens[openB + 1]?.kind === "id" &&
+    safeSymbolConstNames.has(tokens[openB + 1]?.text ?? "")
+  ) {
+    return true;
+  }
+  if (
     closeB === openB + 4 &&
     tokens[openB + 1]?.text === "Symbol" &&
     tokens[openB + 2]?.text === "." &&
     tokens[openB + 3]?.kind === "id"
-  );
+  ) {
+    return true;
+  }
+  if (
+    closeB === openB + 7 &&
+    tokens[openB + 1]?.text === "Symbol" &&
+    tokens[openB + 2]?.text === "." &&
+    tokens[openB + 3]?.text === "for" &&
+    tokens[openB + 4]?.text === "(" &&
+    tokens[openB + 5]?.kind === "str" &&
+    tokens[openB + 5]?.text !== "brainfsm.internal" &&
+    tokens[openB + 6]?.text === ")"
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isSimpleNumericIndex(
@@ -440,6 +468,14 @@ export function scanCorrelatedMachinesInSourceInternal(
     } else if (span.kind === "string" || span.kind === "template") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
+      if (rawSlice.includes("brainfsm.internal") || decodedSlice.includes("brainfsm.internal")) {
+        offences.push({
+          file,
+          machineName: "<symbol-forgery>",
+          reason: 'forging internal machine symbol "brainfsm.internal" is refused',
+        });
+        break;
+      }
       if (
         stringMachineConfigPattern.test(rawSlice) ||
         stringMachineConfigPattern.test(decodedSlice)
@@ -454,10 +490,71 @@ export function scanCorrelatedMachinesInSourceInternal(
     }
   }
 
+  // Pre-collect single-declaration, unshadowed `const SYM = Symbol(...)` / `Symbol.for("<safe>")` bindings
+  const symCandidates = new Set<string>();
+  const symDeclCount = new Map<string, number>();
+  const symReassigned = new Set<string>();
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok?.kind !== "id" || typeIndices.has(i)) continue;
+    const prev = tokens[i - 1]?.text;
+    if (prev === "." || prev === "?.") continue;
+    if (
+      prev === "const" ||
+      prev === "let" ||
+      prev === "var" ||
+      prev === "function" ||
+      prev === "class" ||
+      prev === "catch"
+    ) {
+      symDeclCount.set(tok.text, (symDeclCount.get(tok.text) ?? 0) + 1);
+      if (prev === "const") {
+        let eqIdx = i + 1;
+        if (tokens[eqIdx]?.text === ":") {
+          while (eqIdx < tokens.length && typeIndices.has(eqIdx)) eqIdx++;
+        }
+        if (tokens[eqIdx]?.text === "=" && tokens[eqIdx + 1]?.text === "Symbol") {
+          if (tokens[eqIdx + 2]?.text === "(") {
+            const closeSym = findMatchingIndex(tokens, eqIdx + 2, "(", ")");
+            if (closeSym !== -1) symCandidates.add(tok.text);
+          } else if (
+            tokens[eqIdx + 2]?.text === "." &&
+            tokens[eqIdx + 3]?.text === "for" &&
+            tokens[eqIdx + 4]?.text === "(" &&
+            tokens[eqIdx + 5]?.kind === "str" &&
+            tokens[eqIdx + 5]?.text !== "brainfsm.internal" &&
+            tokens[eqIdx + 6]?.text === ")"
+          ) {
+            symCandidates.add(tok.text);
+          }
+        }
+      }
+    } else if (prev === "(" || prev === "," || prev === "...") {
+      const next = tokens[i + 1]?.text;
+      if (next === ":" || next === "?" || next === "=") {
+        symDeclCount.set(tok.text, (symDeclCount.get(tok.text) ?? 0) + 1);
+      }
+    } else if (
+      (tokens[i + 1]?.text === "=" && tokens[i + 2]?.text !== "=") ||
+      tokens[i + 1]?.text === "++" ||
+      tokens[i + 1]?.text === "--" ||
+      prev === "++" ||
+      prev === "--"
+    ) {
+      symReassigned.add(tok.text);
+    }
+  }
+  const safeSymbolConstNames = new Set<string>();
+  for (const id of symCandidates) {
+    if ((symDeclCount.get(id) ?? 0) === 1 && !symReassigned.has(id)) {
+      safeSymbolConstNames.add(id);
+    }
+  }
+
   const projections = parseExportedProjections(tokens);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
   for (const [, pInfo] of projections) {
-    if (pInfo.bodySpan !== null) {
+    if (pInfo.valid && pInfo.bodySpan !== null) {
       correlationBodyRanges.push(pInfo.bodySpan);
     }
   }
@@ -489,7 +586,7 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
-      // `Function` constructor/reference outside TypeScript type position (allow `{ Function: ... }` key and `v instanceof Function`)
+      // `Function` constructor/reference outside TypeScript type position (allow `{ Function: ... }` key, `v instanceof Function`, and `proto === Function.prototype` / `proto !== Function.prototype`)
       if (tok.text === "Function" && !typeIndices.has(i)) {
         const prev = tokens[i - 1]?.text;
         const nextAfterFn = tokens[i + 1]?.text;
@@ -499,7 +596,16 @@ export function scanCorrelatedMachinesInSourceInternal(
           nextAfterFn !== "." &&
           nextAfterFn !== "?." &&
           nextAfterFn !== "[";
-        if (!isObjPropKey && !isInstanceofCheck) {
+        const isPrototypeEqCheck =
+          prev === "=" &&
+          (tokens[i - 2]?.text === "=" || tokens[i - 2]?.text === "!") &&
+          nextAfterFn === "." &&
+          tokens[i + 2]?.text === "prototype" &&
+          tokens[i + 3]?.text !== "." &&
+          tokens[i + 3]?.text !== "?." &&
+          tokens[i + 3]?.text !== "[" &&
+          tokens[i + 3]?.text !== "(";
+        if (!isObjPropKey && !isInstanceofCheck && !isPrototypeEqCheck) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
@@ -645,7 +751,45 @@ export function scanCorrelatedMachinesInSourceInternal(
         }
       }
 
-      // `.constructor` / `?.constructor` reflection (allow harmless `.constructor.name` and direct value-type equality checks like `v.constructor === Object`)
+      // `Symbol.for(...)` forgery / dynamic key check and computed `Symbol[...]` prohibition
+      if (
+        tok.text === "Symbol" &&
+        !typeIndices.has(i) &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?."
+      ) {
+        if (tokens[i + 1]?.text === "[" || tokens[i + 1]?.text === "?.[") {
+          offences.push({
+            file,
+            machineName: "<symbol-forgery>",
+            reason: "computed bracket access on Symbol refused in correlation-audited source",
+          });
+          continue;
+        }
+        if (
+          (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
+          tokens[i + 2]?.text === "for"
+        ) {
+          const openFor = tokens[i + 3]?.text === "(" ? i + 3 : -1;
+          const closeFor = openFor !== -1 ? findMatchingIndex(tokens, openFor, "(", ")") : -1;
+          const argTok = openFor !== -1 ? tokens[openFor + 1] : undefined;
+          if (
+            closeFor !== openFor + 2 ||
+            argTok?.kind !== "str" ||
+            argTok.text === "brainfsm.internal"
+          ) {
+            offences.push({
+              file,
+              machineName: "<symbol-forgery>",
+              reason:
+                "dynamic or reserved Symbol.for(...) call refused in correlation-audited source",
+            });
+            continue;
+          }
+        }
+      }
+
+      // `.constructor` / `?.constructor` reflection (allow harmless `.constructor.name` and direct value-type equality checks like `v.constructor === Object` or `err.constructor === TypeError`)
       if (
         tok.text === "constructor" &&
         !typeIndices.has(i) &&
@@ -669,13 +813,9 @@ export function scanCorrelatedMachinesInSourceInternal(
           tokens[i - 2]?.text !== "constructor" &&
           eqRhsTok?.kind === "id" &&
           (eqRhsTok.text === "Object" ||
-            eqRhsTok.text === "Array" ||
-            eqRhsTok.text === "RegExp" ||
-            eqRhsTok.text === "Date" ||
-            eqRhsTok.text === "Error" ||
-            eqRhsTok.text === "Map" ||
-            eqRhsTok.text === "Set" ||
-            eqRhsTok.text === "Uint8Array") &&
+            (!GLOBAL_CONTAINER_ROOTS.has(eqRhsTok.text) &&
+              !aliases.globalContainerAliases.has(eqRhsTok.text) &&
+              eqRhsTok.text !== "Function")) &&
           afterEqRhs !== "(" &&
           afterEqRhs !== "." &&
           afterEqRhs !== "?." &&
@@ -753,7 +893,7 @@ export function scanCorrelatedMachinesInSourceInternal(
       const prev = tokens[i - 1];
       const isComputedPropertyAccess =
         prev !== undefined &&
-        (prev.kind === "id" ||
+        ((prev.kind === "id" && !EXPRESSION_PREFIX_KEYWORDS.has(prev.text)) ||
           prev.kind === "num" ||
           prev.kind === "str" ||
           prev.text === ")" ||
@@ -771,7 +911,10 @@ export function scanCorrelatedMachinesInSourceInternal(
           });
           continue;
         }
-        if (isSimpleNumericIndex(tokens, i, closeB) || isSimpleSymbolKey(tokens, i, closeB)) {
+        if (
+          isSimpleNumericIndex(tokens, i, closeB) ||
+          isSimpleSymbolKey(tokens, i, closeB, safeSymbolConstNames)
+        ) {
           continue;
         }
         const afterClose = tokens[closeB + 1]?.text;
@@ -1040,7 +1183,12 @@ const DEFAULT_INCLUDE_EXTENSIONS: readonly string[] = [
   ".mjs",
   ".cjs",
 ];
-const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "__tests__"]);
+const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set([
+  "node_modules",
+  ".git",
+  "__tests__",
+  "__evals__",
+]);
 
 const MAX_PACKAGE_WRAPPER_PROBE_FILES = 64;
 

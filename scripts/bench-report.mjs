@@ -461,7 +461,7 @@ const xstateStatelessPerf = runSyncBench(
     }
     return snap.value === "COMPLETED";
   },
-  3_000,
+  25_000,
   10_000,
   5,
 );
@@ -476,7 +476,7 @@ const xstateActorPerf = runSyncBench(
     actor.stop();
     return val === "COMPLETED";
   },
-  3_000,
+  25_000,
   10_000,
   5,
 );
@@ -490,7 +490,7 @@ const robotPerf = runSyncBench(
     svc.send("SYNTH_OK");
     return svc.machine.current === "COMPLETED";
   },
-  10_000,
+  25_000,
   30_000,
   5,
 );
@@ -503,13 +503,13 @@ const zagPerf = runSyncBench(
     const s5 = findTransition(zagResearchMachine, s4, "SYNTH_OK")?.transitions?.target;
     return s5 === "COMPLETED";
   },
-  10_000,
+  25_000,
   80_000,
   5,
 );
 const xstateStorePerf = runSyncBench(
   () => evaluateXStateStoreLifecycle() === "COMPLETED",
-  10_000,
+  25_000,
   20_000,
   5,
 );
@@ -523,7 +523,7 @@ const tfsmPerf = runSyncBench(
     fsm.syncDispatch("SYNTH_OK");
     return fsm.getState() === "COMPLETED";
   },
-  15_000,
+  25_000,
   80_000,
   5,
 );
@@ -536,7 +536,7 @@ const tsPatternPerf = runSyncBench(
     const r5 = evaluateTsPattern(r4.to, "SYNTH_OK", benchCtx);
     return r5.ok && r5.to === "COMPLETED";
   },
-  15_000,
+  25_000,
   80_000,
   5,
 );

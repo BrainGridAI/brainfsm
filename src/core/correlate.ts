@@ -62,7 +62,7 @@ export function safeCorrelate<Ctx>(
 
   for (const k of keys) {
     if (kept >= MAX_CORRELATION_KEYS) break;
-    if (PROTECTED_SET.has(k)) continue;
+    if (k in out || PROTECTED_SET.has(k)) continue;
 
     let d: PropertyDescriptor | undefined;
     try {
@@ -73,19 +73,13 @@ export function safeCorrelate<Ctx>(
     if (!d || !("value" in d)) continue;
 
     const v = d.value;
-    if (k === "__proto__" && v === null) continue;
     if (
       v === null ||
       typeof v === "string" ||
       typeof v === "boolean" ||
       (typeof v === "number" && Number.isFinite(v))
     ) {
-      Object.defineProperty(out, k, {
-        value: v,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+      out[k] = v;
       kept++;
     }
   }

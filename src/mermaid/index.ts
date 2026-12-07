@@ -1,13 +1,6 @@
 import { InvalidMachineDefinitionError } from "../core/errors.js";
-import {
-  type AnyMachine,
-  INTERNAL_SYMBOL,
-  type MachineCtx,
-  type MachineEffect,
-  type MachineEvent,
-  type MachineInternal,
-  type MachineState,
-} from "../core/types.js";
+import type { AnyMachine, MachineEffect, MachineEvent, MachineState } from "../core/types.js";
+import { unwrapDefinedMachine } from "../core/verify-internal.js";
 
 const freeze = Object.freeze;
 
@@ -38,7 +31,13 @@ export interface MermaidOptions {
 
 function sanitizeGuardLabel(guard: ((input: never) => boolean) | null): string | null {
   if (guard === null) return null;
-  const trimmed = typeof guard.name === "string" ? guard.name.trim() : "";
+  let trimmed = "";
+  try {
+    const rawName: unknown = guard.name;
+    trimmed = typeof rawName === "string" ? rawName.trim() : "";
+  } catch {
+    return "guard";
+  }
   if (trimmed.length === 0 || trimmed === "guard") {
     return "guard";
   }
@@ -48,40 +47,47 @@ function sanitizeGuardLabel(guard: ((input: never) => boolean) | null): string |
   return trimmed;
 }
 
+function escapeDirectionKeyword(text: string): string {
+  return text.replace(
+    /direction(?=\s+(?:tb|bt|rl|lr))/gi,
+    (m) => `${m[0] === "D" ? "#68;" : "#100;"}${m.slice(1)}`,
+  );
+}
+
 function escapeMermaidQuotedLabel(value: string): string {
   if (value.length === 0) return "#32;";
-  return value.replace(/%%|[#";<>]|[\r\n\u2028\u2029]+/g, (match) => {
+  const escaped = value.replace(/%%|[#"\\;<>[\]]|[\r\n\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "#") return "#35;";
     if (match === '"') return "#quot;";
+    if (match === "\\") return "#92;";
+    if (match === ";") return "#59;";
+    if (match === "<") return "#60;";
+    if (match === ">") return "#62;";
+    if (match === "[") return "#91;";
+    if (match === "]") return "#93;";
+    return " ";
+  });
+  return escapeDirectionKeyword(escaped);
+}
+
+function sanitizeInlineSegment(value: string): string {
+  const escaped = value.replace(/%%|-->|[#"\\:;<>[\]/]|[\r\n\u2028\u2029]+/g, (match) => {
+    if (match === "%%") return "#37;#37;";
+    if (match === "-->") return "--#62;";
+    if (match === "#") return "#35;";
+    if (match === '"') return "#quot;";
+    if (match === "\\") return "#92;";
+    if (match === "[") return "#91;";
+    if (match === "]") return "#93;";
+    if (match === "/") return "#47;";
+    if (match === ":") return "#58;";
     if (match === ";") return "#59;";
     if (match === "<") return "#60;";
     if (match === ">") return "#62;";
     return " ";
   });
-}
-
-function sanitizeInlineSegment(value: string): string {
-  return value
-    .replace(/%%|-->|[#":;<>[\]/]|[\r\n\u2028\u2029]+/g, (match) => {
-      if (match === "%%") return "#37;#37;";
-      if (match === "-->") return "--#62;";
-      if (match === "#") return "#35;";
-      if (match === '"') return "#quot;";
-      if (match === "[") return "#91;";
-      if (match === "]") return "#93;";
-      if (match === "/") return "#47;";
-      if (match === ":") return "#58;";
-      if (match === ";") return "#59;";
-      if (match === "<") return "#60;";
-      if (match === ">") return "#62;";
-      return " ";
-    })
-    .replace(
-      /\bdirection(?=\s+(?:tb|bt|rl|lr)\b)/gi,
-      (m) => `${m[0] === "D" ? "#68;" : "#100;"}${m.slice(1)}`,
-    )
-    .trim();
+  return escapeDirectionKeyword(escaped).trim();
 }
 
 export function inspectGraph<M extends AnyMachine>(
@@ -89,76 +95,19 @@ export function inspectGraph<M extends AnyMachine>(
 ): GraphSnapshot<MachineState<M>, MachineEvent<M>, MachineEffect<M>> {
   type State = MachineState<M>;
   type Event = MachineEvent<M>;
-  type Ctx = MachineCtx<M>;
   type Effect = MachineEffect<M>;
 
-  const internal = (machine as unknown as Record<symbol, unknown> | null)?.[INTERNAL_SYMBOL] as
-    | MachineInternal<State, Event, Ctx, Effect>
-    | undefined;
-  if (
-    !machine ||
-    typeof machine.name !== "string" ||
-    typeof machine.initial !== "string" ||
-    !Array.isArray(machine.states) ||
-    !Array.isArray(machine.terminal) ||
-    !Array.isArray(machine.events) ||
-    !internal ||
-    typeof internal.evaluate !== "function" ||
-    typeof internal.hasPayload !== "function" ||
-    !Array.isArray(internal.edges)
-  ) {
-    throw new InvalidMachineDefinitionError(
-      String(machine?.name ?? "<invalid>"),
-      "inspectGraph requires a machine created by defineMachine",
-    );
-  }
-
-  const statesCopy = freeze([...machine.states]);
-  const terminalCopy = freeze([...machine.terminal]);
-  const eventsCopy = freeze([...machine.events]);
-  if (
-    !(statesCopy as readonly unknown[]).every((s) => typeof s === "string") ||
-    !(eventsCopy as readonly unknown[]).every((e) => typeof e === "string")
-  ) {
-    throw new InvalidMachineDefinitionError(
-      machine.name,
-      "inspectGraph requires a machine created by defineMachine",
-    );
-  }
-  const declaredStates = new Set<string>(statesCopy);
-  const declaredEvents = new Set<string>(eventsCopy);
-  if (
-    !declaredStates.has(machine.initial) ||
-    !terminalCopy.every((t) => typeof t === "string" && declaredStates.has(t))
-  ) {
-    throw new InvalidMachineDefinitionError(
-      machine.name,
-      "inspectGraph requires a machine created by defineMachine",
-    );
-  }
-
-  const edges: GraphEdge<State, Event, Effect>[] = internal.edges.map((edge) => {
-    if (
-      !edge ||
-      typeof edge.from !== "string" ||
-      typeof edge.to !== "string" ||
-      typeof edge.event !== "string" ||
-      !declaredStates.has(edge.from) ||
-      !declaredStates.has(edge.to) ||
-      !declaredEvents.has(edge.event) ||
-      typeof edge.branchIndex !== "number" ||
-      !Number.isInteger(edge.branchIndex) ||
-      edge.branchIndex < 0 ||
-      typeof edge.shared !== "boolean" ||
-      !Array.isArray(edge.effects) ||
-      !edge.effects.every((ef: unknown) => typeof ef === "string")
-    ) {
-      throw new InvalidMachineDefinitionError(
-        machine.name,
+  const verified = unwrapDefinedMachine(
+    machine,
+    (machineName) =>
+      new InvalidMachineDefinitionError(
+        machineName,
         "inspectGraph requires a machine created by defineMachine",
-      );
-    }
-    return freeze({
+      ),
+  );
+
+  const edges: GraphEdge<State, Event, Effect>[] = verified.internal.edges.map((edge) =>
+    freeze({
       from: edge.from as State,
       to: edge.to as State,
       event: edge.event as Event,
@@ -166,15 +115,15 @@ export function inspectGraph<M extends AnyMachine>(
       guardName: sanitizeGuardLabel(edge.guard),
       effects: freeze([...(edge.effects as readonly Effect[])]),
       shared: edge.shared,
-    });
-  });
+    }),
+  );
 
   return freeze({
-    name: machine.name,
-    initial: machine.initial as State,
-    states: statesCopy as readonly State[],
-    terminal: terminalCopy as readonly State[],
-    events: eventsCopy as readonly Event[],
+    name: verified.name,
+    initial: verified.initial,
+    states: verified.states,
+    terminal: verified.terminal,
+    events: verified.events,
     edges: freeze(edges),
   });
 }

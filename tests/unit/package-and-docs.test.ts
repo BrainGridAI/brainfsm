@@ -974,6 +974,14 @@ export function startEsmWorker(m: typeof CjsMachineType) {
       );
       const diags = ts.getPreEmitDiagnostics(prog);
       expect(diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual([]);
+
+      const rawPkg = JSON.parse(
+        readFileSync(join(process.cwd(), "package.json"), "utf8"),
+      ) as Record<string, unknown>;
+      const tv = (rawPkg.typesVersions as Record<string, Record<string, string[]>>)["*"];
+      expect(tv?.runner).toEqual(["./dist/runner/index.d.mts", "./dist/runner/index.d.cts"]);
+      expect(tv?.testing).toEqual(["./dist/testing/index.d.mts", "./dist/testing/index.d.cts"]);
+      expect(tv?.mermaid).toEqual(["./dist/mermaid/index.d.mts", "./dist/mermaid/index.d.cts"]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

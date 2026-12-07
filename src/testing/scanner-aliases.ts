@@ -142,10 +142,87 @@ export function collectDefineMachineAliases(
     return false;
   };
 
+  // Pre-collect single-declaration, unshadowed, non-reassigned `const <id> = "<literal>"` bindings
+  const constStringCandidates = new Map<string, string>();
+  const bindingDeclCount = new Map<string, number>();
+  const reassignedIds = new Set<string>();
   for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i]?.text;
+    const tok = tokens[i];
+    if (tok?.kind !== "id" || typeIndices.has(i)) continue;
+    const prev = tokens[i - 1]?.text;
+    if (prev === "." || prev === "?.") continue;
+    if (
+      prev === "const" ||
+      prev === "let" ||
+      prev === "var" ||
+      prev === "function" ||
+      prev === "class" ||
+      prev === "catch"
+    ) {
+      bindingDeclCount.set(tok.text, (bindingDeclCount.get(tok.text) ?? 0) + 1);
+      if (prev === "const") {
+        let eqIdx = i + 1;
+        if (tokens[eqIdx]?.text === ":") {
+          while (eqIdx < tokens.length && typeIndices.has(eqIdx)) eqIdx++;
+        }
+        if (tokens[eqIdx]?.text === "=" && tokens[eqIdx + 1]?.kind === "str") {
+          const afterStr = tokens[eqIdx + 2]?.text;
+          if (
+            afterStr === undefined ||
+            afterStr === ";" ||
+            afterStr === "," ||
+            afterStr === "as" ||
+            afterStr === "satisfies" ||
+            typeIndices.has(eqIdx + 2)
+          ) {
+            constStringCandidates.set(tok.text, tokens[eqIdx + 1]?.text ?? "");
+          }
+        }
+      }
+    } else if (prev === "(" || prev === "," || prev === "...") {
+      const next = tokens[i + 1]?.text;
+      if (next === ":" || next === "?" || next === "=") {
+        bindingDeclCount.set(tok.text, (bindingDeclCount.get(tok.text) ?? 0) + 1);
+      } else if (next === "," || next === ")") {
+        let p = i + 1;
+        while (p < tokens.length && tokens[p]?.text !== ")") {
+          if (tokens[p]?.text === "(") {
+            const subClose = findMatchingIndex(tokens, p, "(", ")");
+            if (subClose === -1) break;
+            p = subClose + 1;
+          } else {
+            p++;
+          }
+        }
+        const afterClose = tokens[p + 1]?.text;
+        if (afterClose === "=>" || afterClose === "{" || afterClose === ":") {
+          bindingDeclCount.set(tok.text, (bindingDeclCount.get(tok.text) ?? 0) + 1);
+        }
+      }
+    } else if (
+      (tokens[i + 1]?.text === "=" && tokens[i + 2]?.text !== "=") ||
+      tokens[i + 1]?.text === "++" ||
+      tokens[i + 1]?.text === "--" ||
+      prev === "++" ||
+      prev === "--"
+    ) {
+      reassignedIds.add(tok.text);
+    }
+  }
+  const constStringLiterals = new Map<string, string>();
+  for (const [id, lit] of constStringCandidates) {
+    if ((bindingDeclCount.get(id) ?? 0) === 1 && !reassignedIds.has(id)) {
+      constStringLiterals.set(id, lit);
+    }
+  }
 
-    if (t === "function" && !typeIndices.has(i)) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]?.kind !== "id") continue;
+    const t = tokens[i]?.text;
+    const prevDotTok = tokens[i - 1]?.text;
+    const afterDotMember = prevDotTok === "." || prevDotTok === "?.";
+
+    if (t === "function" && !afterDotMember && !typeIndices.has(i)) {
       let fnNameIdx = i + 1;
       if (tokens[fnNameIdx]?.text === "*") fnNameIdx++;
       if (tokens[fnNameIdx]?.kind === "id") {
@@ -154,7 +231,7 @@ export function collectDefineMachineAliases(
     }
 
     // Detect ESM re-exports and TypeScript `export import x = require(...)`
-    if (t === "export") {
+    if (t === "export" && !afterDotMember) {
       let idx = i + 1;
       const isExportType = tokens[idx]?.text === "type";
       if (isExportType && tokens[idx + 1]?.text === "{") {
@@ -231,7 +308,12 @@ export function collectDefineMachineAliases(
     }
 
     // Track `import ... from "<spec>"` (and `import type` ignored)
-    if (t === "import" && tokens[i + 1]?.text !== "(" && tokens[i + 1]?.text !== ".") {
+    if (
+      t === "import" &&
+      !afterDotMember &&
+      tokens[i + 1]?.text !== "(" &&
+      tokens[i + 1]?.text !== "."
+    ) {
       let idx = i + 1;
       if (tokens[idx]?.text === "type" && tokens[idx + 1]?.text !== "from") {
         // Record all identifiers in `import type ... from "..."` so `import type { defineMachine }` is accounted
@@ -433,15 +515,22 @@ export function collectDefineMachineAliases(
     }
 
     // Dynamic `import(...)`
-    if (t === "import" && tokens[i + 1]?.text === "(" && !typeIndices.has(i)) {
+    if (t === "import" && !afterDotMember && tokens[i + 1]?.text === "(" && !typeIndices.has(i)) {
       const closeP = findMatchingIndex(tokens, i + 1, "(", ")");
       if (closeP === -1) {
         pushEvasion("malformed dynamic import(...) refused");
       } else {
-        // Allow optional second options argument ONLY if first argument is a plain string literal (or explicit JSON import attribute `{ with: { type: "json" } }`)
+        // Allow optional second options argument ONLY if first argument is a plain string literal, an unshadowed `const` string literal binding, or explicit JSON import attribute `{ with: { type: "json" } }`
         const argTok = tokens[i + 2];
         const afterArg = tokens[i + 3]?.text;
-        const isPlainLiteralSpec = argTok?.kind === "str" && (closeP === i + 3 || afterArg === ",");
+        const resolvedSpec =
+          argTok?.kind === "str"
+            ? argTok.text
+            : argTok?.kind === "id"
+              ? constStringLiterals.get(argTok.text)
+              : undefined;
+        const isPlainLiteralSpec =
+          resolvedSpec !== undefined && (closeP === i + 3 || afterArg === ",");
         let hasJsonTypeAttribute = false;
         for (let k = i + 2; k < closeP - 3; k++) {
           if (
@@ -467,7 +556,7 @@ export function collectDefineMachineAliases(
         if (!isPlainLiteralSpec && !hasJsonTypeAttribute) {
           pushEvasion("dynamic or concatenated import(...) specifier refused");
         } else if (isPlainLiteralSpec) {
-          const spec = argTok?.text ?? "";
+          const spec = resolvedSpec;
           recordSpecifier(spec, "dynamic import(...)");
           if (isKnownMachineSpecifier(spec)) {
             const prevAwait = tokens[i - 1]?.text === "await";

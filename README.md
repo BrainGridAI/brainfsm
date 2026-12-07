@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,177` B tree-shaken gzip (`3,039` B bundled ESM closure, `3,058` B raw `dist/` closure, `<= 3,072` B budget), `13.02` ns/op (`76.8M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
+- **Core Guarantees**: `0` runtime dependencies, `2,268` B tree-shaken gzip (`3,065` B bundled ESM closure, `3,038` B raw `dist/` closure, `<= 3,072` B budget), `13.51` ns/op (`74.0M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -22,7 +22,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 Most JavaScript state machine libraries model UI actors inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
 
-Across the `20` reference state machines in `tests/fixtures/production-machines.ts`, five failure modes show up whenever in-memory FSMs or `switch` statements drive database rows:
+Five failure modes show up whenever in-memory FSMs or `switch` statements drive database rows (each pinned by the `20` reference machines in `tests/fixtures/production-machines.ts`):
 
 ### 1. Pre-CAS Phantom Logs and Duplicate Side Effects
 
@@ -139,7 +139,8 @@ export const researchRunMachine = defineMachine({
 
 ```ts
 const canCancel = researchRunMachine.can(run.status, "CANCEL", run);
-const nextActions = researchRunMachine.validEvents(run.status); // frozen readonly tuple
+const allDeclaredEvents = researchRunMachine.validEvents(run.status); // O(1) pre-frozen tuple
+const guardPassingEvents = researchRunMachine.validEvents(run.status, run); // evaluates parameterless guards against run
 ```
 
 ### 3. Execute atomic CAS transitions in your backend (`brainfsm/runner`)
@@ -185,6 +186,8 @@ await assertCorrelatedMachines({ rootDir: "src/machines" });
 const diagram = toMermaid(researchRunMachine);
 ```
 
+Named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
+
 ## Architecture and Measured Benchmarks
 
 ### Flat `S * E` Dispatch Table
@@ -210,22 +213,22 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.02`** | **`76,813,922`** | **`1.0x` (baseline)** | **`2,177`** | **`3,039`** |
-| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `30.32` | `32,977,221` | `2.3x` | `1,232` | `1,207` |
-| `@zag-js/core` (`findTransition`) | `1.49.0` | `103.03` | `9,705,843` | `7.9x` | `747` | `16,456` |
-| `ts-pattern` (`match([state, event])`) | `5.9.2` | `228.80` | `4,370,629` | `17.6x` | `1,816` | `2,680` |
-| `robot3` (`interpret + send`) | `1.4.0` | `467.18` | `2,140,525` | `35.9x` | `1,024` | `1,259` |
-| `@xstate/store` (`createStore + send`) | `4.3.0` | `477.68` | `2,093,446` | `36.7x` | `2,994` | `4,373` |
-| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,176.99` | `459,350` | `167.2x` | `11,921` | `15,018` |
-| `xstate` v5 (stateless `transition`) | `5.33.5` | `5,410.46` | `184,827` | `415.5x` | `12,058` | `15,018` |
-| `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `12,010.08` | `83,263` | `922.4x` | `0` | `0` |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.51`** | **`74,032,945`** | **`1.0x` (baseline)** | **`2,268`** | **`3,065`** |
+| `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `82.69` | `12,093,423` | `6.1x` | `1,232` | `1,207` |
+| `@zag-js/core` (`findTransition`) | `1.49.0` | `104.18` | `9,598,944` | `7.7x` | `747` | `16,456` |
+| `ts-pattern` (`match([state, event])`) | `5.9.2` | `228.93` | `4,368,203` | `16.9x` | `1,816` | `2,680` |
+| `@xstate/store` (`createStore + send`) | `4.3.0` | `462.51` | `2,162,113` | `34.2x` | `2,994` | `4,373` |
+| `robot3` (`interpret + send`) | `1.4.0` | `477.48` | `2,094,332` | `35.3x` | `1,024` | `1,259` |
+| `xstate` v5 (`createActor` + snapshot) | `5.33.5` | `2,033.11` | `491,858` | `150.5x` | `11,921` | `15,018` |
+| `xstate` v5 (stateless `transition`) | `5.33.5` | `5,475.97` | `182,616` | `405.3x` | `12,058` | `15,018` |
+| `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `13,032.69` | `76,730` | `964.7x` | `0` | `0` |
 
-*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after V8 TurboFan warmup). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,058` B gzipped against the `<= 3,072` B `K1` budget).
+*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,038` B gzipped against the `<= 3,072` B `K1` budget).
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
-- **`brainfsm` guarded `SYNTH_FAILED` transition**: `38.41` ns/op (`26,037,992` ops/sec).
-- **`brainfsm` `validEvents("RUNNING")` lookup**: `9.67` ns/op (`103,461,619` ops/sec, returns pre-frozen tuple).
+- **`brainfsm` guarded `SYNTH_FAILED` transition**: `40.51` ns/op (`24,683,989` ops/sec).
+- **`brainfsm` `validEvents("RUNNING")` lookup**: `12.50` ns/op (`80,002,688` ops/sec, returns pre-frozen tuple).
 
 Reproduce locally at any time:
 
@@ -237,17 +240,17 @@ pnpm bench                 # Vitest v5 bench.compare statistical comparison
 
 ### Why Single-Thread V8 Beats Rust N-API FFI and `worker_threads`
 
-Many teams ask whether state evaluation should move to a Rust N-API native addon or a Node `worker_threads` pool:
+Should state evaluation move to a Rust N-API native addon or a Node `worker_threads` pool?
 
-1. **Pure V8 table lookup costs `~13.0` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
-2. **Cross-thread IPC costs `~12,010` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`922x` slower** than evaluating the transition inline on the calling V8 thread.
+1. **Pure V8 table lookup costs `~13.5` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+2. **Cross-thread IPC costs `~13,033` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`965x` slower** than evaluating the transition inline on the calling V8 thread.
 3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Concurrency correctness comes from atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`), not OS mutexes inside Node memory.
 
 ## Persistence Adapters
 
-`brainfsm` ships zero SQL or ORM code. Your app implements `BrainFsmAdapter` (`load` and `compareAndSet`, typically `25 to 40` lines once per entity) using your existing driver. Every recipe below is extracted and compiled under `tsc --strict` in CI. See [docs/adapters.md](./docs/adapters.md) for deeper transaction patterns.
+`brainfsm` ships zero SQL or ORM code. Your app implements `BrainFsmAdapter` (`load` and `compareAndSet`, typically `25 to 40` lines once per entity) using your existing driver. Add a `version INTEGER NOT NULL DEFAULT 0` column on mutable entity tables (backfill `UPDATE ... SET version = 0 WHERE version IS NULL` before adding `NOT NULL` on existing tables). Every recipe below is extracted and compiled under `tsc --strict` in CI. See [docs/adapters.md](./docs/adapters.md) for deeper transaction patterns.
 
-### 1. Prisma (`$transaction` + `updateMany` CAS + `deferEffects`)
+### 1. Prisma (`$transaction` + Atomic `UPDATE ... RETURNING` CAS + `deferEffects`)
 
 ```ts snippet="adapter-prisma"
 import { context, defineMachine } from "brainfsm";
@@ -264,17 +267,8 @@ interface RunRow {
 interface PrismaTx {
   researchRun: {
     findFirst(args: { where: { id: string; tenantId: string } }): Promise<RunRow | null>;
-    updateMany(args: {
-      where: {
-        id: string;
-        tenantId: string;
-        status: RunRow["status"];
-        version: number;
-        leaseToken: number;
-      };
-      data: { status: RunRow["status"]; version: { increment: 1 } };
-    }): Promise<{ count: number }>;
   };
+  $queryRaw<T = unknown>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
 }
 
 interface PrismaClientLike extends PrismaTx {
@@ -311,22 +305,18 @@ export function makePrismaAdapter(
       return row ? { state: row.status, ctx: row, token: row.version, row } : null;
     },
     async compareAndSet({ key, from, to, token, row }) {
-      const { count } = await db.researchRun.updateMany({
-        where: {
-          id: key.id,
-          tenantId: key.tenantId,
-          status: from,
-          version: token ?? 0,
-          leaseToken: row.leaseToken,
-        },
-        data: { status: to, version: { increment: 1 } },
-      });
-      if (count === 0) return { applied: false };
-      const updated = await db.researchRun.findFirst({
-        where: { id: key.id, tenantId: key.tenantId },
-      });
-      if (!updated) return { applied: false, current: null };
-      return { applied: true, row: updated };
+      const updatedRows = await db.$queryRaw<RunRow[]>`
+        UPDATE research_runs
+        SET status = ${to}, version = version + 1
+        WHERE id = ${key.id}
+          AND tenant_id = ${key.tenantId}
+          AND status = ${from}
+          AND version = ${token ?? 0}
+          AND lease_token = ${row.leaseToken}
+        RETURNING id, tenant_id AS "tenantId", status, version, lease_token AS "leaseToken"
+      `;
+      const updated = updatedRows[0];
+      return updated ? { applied: true, row: updated } : { applied: false };
     },
   };
 }

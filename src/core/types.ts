@@ -130,6 +130,7 @@ export interface MachineBase<
   readonly events: readonly Event[];
   validEvents(state: State, ctx?: Ctx | undefined): readonly Event[];
   isTerminal(state: State): state is Terminal;
+  /** Phantom type carrier; never set at runtime. Preserves MachineState/MachineEvent/etc. extractors across ESM and CJS boundaries. */
   readonly __machineTypes?:
     | {
         readonly state: State;
@@ -187,8 +188,6 @@ export type MachineTerminal<M> =
 export type MachineEventsMap<M> =
   // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
   M extends MachineBase<any, any, any, any, any, infer EM> ? EM : never;
-
-export const INTERNAL_SYMBOL: unique symbol = Symbol.for("brainfsm.internal") as never;
 
 export interface InternalEdgeDescriptor {
   readonly from: string;
