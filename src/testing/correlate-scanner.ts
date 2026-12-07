@@ -64,6 +64,12 @@ const ALWAYS_FORBIDDEN_RUNTIME_IDS = new Set([
   "runInNewContext",
   "runInContext",
   "compileFunction",
+  "getOwnPropertyDescriptor",
+  "getOwnPropertyDescriptors",
+  "getPrototypeOf",
+  "setPrototypeOf",
+  "__lookupGetter__",
+  "__defineGetter__",
 ]);
 
 const FORBIDDEN_REFLECTION_STRINGS = new Set([
@@ -86,6 +92,12 @@ const FORBIDDEN_REFLECTION_STRINGS = new Set([
   "runInContext",
   "compileFunction",
   "require",
+  "getOwnPropertyDescriptor",
+  "getOwnPropertyDescriptors",
+  "getPrototypeOf",
+  "setPrototypeOf",
+  "__lookupGetter__",
+  "__defineGetter__",
 ]);
 
 const FORBIDDEN_PROCESS_PROPS = new Set([
@@ -95,6 +107,43 @@ const FORBIDDEN_PROCESS_PROPS = new Set([
   "getBuiltinModule",
   "mainModule",
 ]);
+
+const EXPRESSION_PREFIX_KEYWORDS = new Set([
+  "const",
+  "let",
+  "var",
+  "return",
+  "throw",
+  "yield",
+  "await",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "in",
+  "of",
+  "case",
+  "else",
+  "do",
+  "extends",
+  "implements",
+  "keyof",
+  "readonly",
+  "infer",
+  "unique",
+  "asserts",
+  "is",
+  "as",
+  "satisfies",
+  "type",
+  "export",
+  "import",
+  "default",
+]);
+
+function isForbiddenUrlModuleSpecifier(spec: string): boolean {
+  return /^(?:data|file|https?|blob):/i.test(spec);
+}
 
 function isForbiddenSourceImportSpecifier(spec: string): boolean {
   return (
@@ -113,20 +162,7 @@ function isDirectBrainfsmModuleSpecifier(spec: string): boolean {
 }
 
 function isPotentialMachineModuleSpecifier(spec: string): boolean {
-  if (spec.startsWith("node:")) return false;
-  if (spec === "brainfsm" || spec.startsWith("brainfsm/") || spec.includes("brainfsm")) {
-    return true;
-  }
-  if (/(?:^|[/@~#._-])fsm(?:$|[/@._-])/i.test(spec)) {
-    return true;
-  }
-  return (
-    spec.startsWith(".") ||
-    spec.startsWith("/") ||
-    spec.startsWith("@/") ||
-    spec.startsWith("~/") ||
-    spec.startsWith("#")
-  );
+  return !spec.startsWith("node:") && !isForbiddenUrlModuleSpecifier(spec);
 }
 
 function tokenizeCleanCode(code: string, stringLiterals: ReadonlyMap<number, string>): CodeToken[] {
@@ -1085,6 +1121,7 @@ interface AliasCollection {
   readonly accountedStringIndices: Set<number>;
   readonly moduleCallOffences: readonly string[];
   readonly relativeModuleSpecifiers: readonly string[];
+  readonly bareModuleSpecifiers: readonly string[];
 }
 
 function isFunctionTypeAnnotationPosition(tokens: readonly CodeToken[], idx: number): boolean {
@@ -1162,11 +1199,20 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
   const accountedModuleSpecStrings = new Set<number>();
   const moduleCallOffences: string[] = [];
   const relativeSpecs = new Set<string>();
+  const bareSpecs = new Set<string>();
 
   const recordModuleSpec = (specIdx: number, spec: string): void => {
     accountedModuleSpecStrings.add(specIdx);
+    if (isForbiddenUrlModuleSpecifier(spec)) {
+      moduleCallOffences.push(
+        `URL scheme module specifier "${spec}" refused by correlation scanner`,
+      );
+      return;
+    }
     if (spec.startsWith(".") || spec.startsWith("/")) {
       relativeSpecs.add(spec);
+    } else if (!spec.startsWith("node:") && spec !== "brainfsm" && !spec.startsWith("brainfsm/")) {
+      bareSpecs.add(spec);
     }
     if (FORBIDDEN_LOADER_MODULES.has(spec)) {
       moduleCallOffences.push(
@@ -1865,13 +1911,226 @@ function collectDefineMachineAliases(tokens: readonly CodeToken[]): AliasCollect
     accountedStringIndices: accountedStrings,
     moduleCallOffences,
     relativeModuleSpecifiers: [...relativeSpecs],
+    bareModuleSpecifiers: [...bareSpecs],
   };
+}
+
+function collectTypeTokenIndices(
+  tokens: readonly CodeToken[],
+  paramSpans: ReadonlyArray<[number, number]>,
+): Set<number> {
+  const typeIndices = new Set<number>();
+  const n = tokens.length;
+
+  for (let i = 0; i < n; i++) {
+    const t = tokens[i]?.text;
+
+    // `type Foo<...> = <TypeExpr>;`
+    if (t === "type" && tokens[i + 1]?.kind === "id") {
+      const eqIdx = skipBalancedAngleBrackets(tokens, i + 2);
+      if (tokens[eqIdx]?.text === "=") {
+        let bd = 0;
+        let pd = 0;
+        let kd = 0;
+        for (let k = eqIdx + 1; k < n; k++) {
+          const kt = tokens[k]?.text ?? "";
+          if (bd === 0 && pd === 0 && kd === 0) {
+            if (kt === ";") break;
+            if (
+              tokens[k]?.kind === "id" &&
+              TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+              tokens[k - 1]?.text !== "." &&
+              tokens[k - 1]?.text !== ":" &&
+              tokens[k - 1]?.text !== "|" &&
+              tokens[k - 1]?.text !== "&"
+            ) {
+              break;
+            }
+          }
+          if (kt === "{") bd++;
+          else if (kt === "}") bd = Math.max(0, bd - 1);
+          else if (kt === "(") pd++;
+          else if (kt === ")") pd = Math.max(0, pd - 1);
+          else if (kt === "[") kd++;
+          else if (kt === "]") kd = Math.max(0, kd - 1);
+          typeIndices.add(k);
+        }
+      }
+      continue;
+    }
+
+    // `interface Foo { ... }`
+    if (t === "interface" && tokens[i + 1]?.kind === "id") {
+      let openBrace = i + 2;
+      while (openBrace < n && tokens[openBrace]?.text !== "{") openBrace++;
+      if (openBrace < n) {
+        const closeBrace = findMatchingIndex(tokens, openBrace, "{", "}");
+        if (closeBrace !== -1) {
+          for (let k = i; k <= closeBrace; k++) typeIndices.add(k);
+          i = closeBrace;
+          continue;
+        }
+      }
+    }
+
+    // `const/let/var x: <Type> =`
+    if (t === "const" || t === "let" || t === "var") {
+      let colonIdx = -1;
+      if (tokens[i + 1]?.kind === "id" && tokens[i + 2]?.text === ":") {
+        colonIdx = i + 2;
+      } else if (tokens[i + 1]?.text === "{" || tokens[i + 1]?.text === "[") {
+        const closer = tokens[i + 1]?.text === "{" ? "}" : "]";
+        const closePat = findMatchingIndex(tokens, i + 1, tokens[i + 1]?.text ?? "{", closer);
+        if (closePat !== -1 && tokens[closePat + 1]?.text === ":") {
+          colonIdx = closePat + 1;
+        }
+      }
+      if (colonIdx !== -1) {
+        let bd = 0;
+        let pd = 0;
+        let kd = 0;
+        for (let k = colonIdx + 1; k < n; k++) {
+          const kt = tokens[k]?.text ?? "";
+          if (bd === 0 && pd === 0 && kd === 0 && (kt === "=" || kt === ";")) break;
+          if (kt === "{") bd++;
+          else if (kt === "}") bd = Math.max(0, bd - 1);
+          else if (kt === "(") pd++;
+          else if (kt === ")") pd = Math.max(0, pd - 1);
+          else if (kt === "[") kd++;
+          else if (kt === "]") kd = Math.max(0, kd - 1);
+          typeIndices.add(k);
+        }
+      }
+    }
+
+    // `as <Type>` / `satisfies <Type>`
+    if ((t === "as" || t === "satisfies") && tokens[i + 1]?.text !== "const") {
+      let bd = 0;
+      let pd = 0;
+      let kd = 0;
+      for (let k = i + 1; k < n; k++) {
+        const kt = tokens[k]?.text ?? "";
+        if (
+          bd === 0 &&
+          pd === 0 &&
+          kd === 0 &&
+          (kt === "," ||
+            kt === ";" ||
+            kt === ")" ||
+            kt === "]" ||
+            kt === "}" ||
+            kt === "=" ||
+            kt === "?" ||
+            kt === "||" ||
+            kt === "&&" ||
+            kt === "??")
+        ) {
+          break;
+        }
+        if (kt === "{") bd++;
+        else if (kt === "}") bd = Math.max(0, bd - 1);
+        else if (kt === "(") pd++;
+        else if (kt === ")") pd = Math.max(0, pd - 1);
+        else if (kt === "[") kd++;
+        else if (kt === "]") kd = Math.max(0, kd - 1);
+        typeIndices.add(k);
+      }
+    }
+
+    // Generic `<...>` type arguments `Foo<Bar["id"]>`
+    if (tokens[i]?.kind === "id" && tokens[i + 1]?.text === "<") {
+      const afterAngle = skipBalancedAngleBrackets(tokens, i + 1);
+      if (afterAngle > i + 1) {
+        const followText = tokens[afterAngle]?.text ?? "";
+        let validGeneric =
+          followText === "(" ||
+          followText === "[" ||
+          followText === "," ||
+          followText === ";" ||
+          followText === ")" ||
+          followText === ">" ||
+          followText === "=" ||
+          followText === "|" ||
+          followText === "&" ||
+          followText === "{";
+        if (validGeneric) {
+          for (let k = i + 2; k < afterAngle - 1; k++) {
+            const kt = tokens[k]?.text;
+            if (kt === ";" || kt === "&&" || kt === "||") {
+              validGeneric = false;
+              break;
+            }
+          }
+        }
+        if (validGeneric) {
+          for (let k = i + 1; k < afterAngle; k++) typeIndices.add(k);
+        }
+      }
+    }
+  }
+
+  // Parameter and return type annotations
+  for (const [openP, closeP] of paramSpans) {
+    let bd = 0;
+    let pd = 0;
+    let kd = 0;
+    let ad = 0;
+    let inParamType = false;
+    for (let k = openP + 1; k < closeP; k++) {
+      const kt = tokens[k]?.text ?? "";
+      if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+        if (!inParamType && kt === ":") {
+          inParamType = true;
+          continue;
+        }
+        if (inParamType && (kt === "," || kt === "=")) {
+          inParamType = false;
+          continue;
+        }
+      }
+      if (kt === "{") bd++;
+      else if (kt === "}") bd = Math.max(0, bd - 1);
+      else if (kt === "(") pd++;
+      else if (kt === ")") pd = Math.max(0, pd - 1);
+      else if (kt === "[") kd++;
+      else if (kt === "]") kd = Math.max(0, kd - 1);
+      else if (inParamType && kt === "<") ad++;
+      else if (inParamType && kt === ">" && ad > 0) ad--;
+      if (inParamType) typeIndices.add(k);
+    }
+
+    if (tokens[closeP + 1]?.text === ":") {
+      let rbd = 0;
+      let rpd = 0;
+      let rkd = 0;
+      for (let k = closeP + 2; k < n; k++) {
+        const kt = tokens[k]?.text ?? "";
+        if (rbd === 0 && rpd === 0 && rkd === 0) {
+          if (kt === "=>" || kt === ";") break;
+          if (kt === "{" && k > closeP + 2) {
+            const prevRet = tokens[k - 1]?.text;
+            if (prevRet !== "|" && prevRet !== "&" && prevRet !== ":") break;
+          }
+        }
+        if (kt === "{") rbd++;
+        else if (kt === "}") rbd = Math.max(0, rbd - 1);
+        else if (kt === "(") rpd++;
+        else if (kt === ")") rpd = Math.max(0, rpd - 1);
+        else if (kt === "[") rkd++;
+        else if (kt === "]") rkd = Math.max(0, rkd - 1);
+        typeIndices.add(k);
+      }
+    }
+  }
+
+  return typeIndices;
 }
 
 interface SourceScanInternalResult {
   readonly checkedMachines: number;
   readonly offences: readonly CorrelationOffenceRecord[];
   readonly relativeModuleSpecifiers: readonly string[];
+  readonly bareModuleSpecifiers: readonly string[];
 }
 
 function scanCorrelatedMachinesInSourceInternal(
@@ -1893,6 +2152,7 @@ function scanCorrelatedMachinesInSourceInternal(
         }),
       ],
       relativeModuleSpecifiers: [],
+      bareModuleSpecifiers: [],
     };
   }
 
@@ -1904,6 +2164,7 @@ function scanCorrelatedMachinesInSourceInternal(
     accountedStringIndices,
     moduleCallOffences,
     relativeModuleSpecifiers,
+    bareModuleSpecifiers,
   } = collectDefineMachineAliases(tokens);
 
   // Fail-closed parity check across ALL non-comment spans (regex, jsx-text, string, template)
@@ -1981,6 +2242,7 @@ function scanCorrelatedMachinesInSourceInternal(
               }),
             ],
             relativeModuleSpecifiers,
+            bareModuleSpecifiers,
           };
         }
         if (
@@ -2001,6 +2263,7 @@ function scanCorrelatedMachinesInSourceInternal(
               }),
             ],
             relativeModuleSpecifiers,
+            bareModuleSpecifiers,
           };
         }
       }
@@ -2020,6 +2283,7 @@ function scanCorrelatedMachinesInSourceInternal(
                 }),
               ],
               relativeModuleSpecifiers,
+              bareModuleSpecifiers,
             };
           }
         }
@@ -2041,6 +2305,7 @@ function scanCorrelatedMachinesInSourceInternal(
             }),
           ],
           relativeModuleSpecifiers,
+          bareModuleSpecifiers,
         };
       }
     }
@@ -2048,6 +2313,7 @@ function scanCorrelatedMachinesInSourceInternal(
 
   const projections = parseExportedProjections(tokens);
   const paramSpans = collectParamListSpans(tokens, lex.code);
+  const typeIndices = collectTypeTokenIndices(tokens, paramSpans);
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
   const accountedMachineConfigBraces = new Set<number>();
@@ -2427,10 +2693,141 @@ function scanCorrelatedMachinesInSourceInternal(
     }
   }
 
+  // Reject non-numeric runtime computed property indexing `expr[...]` / `expr?.[...]` and computed destructuring `{ [k]: ... }`
+  const findMatchingOpenBackward = (closeIdx: number, openCh: string, closeCh: string): number => {
+    let depth = 0;
+    for (let k = closeIdx; k >= 0; k--) {
+      const t = tokens[k]?.text;
+      if (t === closeCh) depth++;
+      else if (t === openCh) {
+        depth--;
+        if (depth === 0) return k;
+      }
+    }
+    return -1;
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]?.text !== "[" || typeIndices.has(i)) continue;
+
+    // Empty `[]` is always a TypeScript array type `T[]`
+    if (tokens[i + 1]?.text === "]") continue;
+
+    // Single numeric literal index `arr[0]` or `Symbol.<ident>` index
+    const isNumericIndex = tokens[i + 1]?.kind === "num" && tokens[i + 2]?.text === "]";
+    const isSymbolIndex =
+      tokens[i + 1]?.text === "Symbol" &&
+      tokens[i + 2]?.text === "." &&
+      tokens[i + 3]?.kind === "id" &&
+      tokens[i + 4]?.text === "]";
+
+    const prevTok = tokens[i - 1];
+    if (prevTok?.text === "?.") {
+      if (!isNumericIndex && !isSymbolIndex) {
+        offences.push(
+          freeze({
+            file,
+            machineName: "<computed-callee>",
+            reason:
+              "dynamic optional-chained computed property access refused by correlation scanner",
+          }),
+        );
+      }
+      continue;
+    }
+
+    let isIndexingExpr = false;
+    if (prevTok?.kind === "str" || prevTok?.kind === "num" || prevTok?.text === "]") {
+      isIndexingExpr = true;
+    } else if (prevTok?.kind === "id" && !EXPRESSION_PREFIX_KEYWORDS.has(prevTok.text)) {
+      isIndexingExpr = true;
+    } else if (prevTok?.text === ")") {
+      const openP = findMatchingOpenBackward(i - 1, "(", ")");
+      const beforeOpenP = openP > 0 ? tokens[openP - 1]?.text : undefined;
+      if (
+        beforeOpenP !== "if" &&
+        beforeOpenP !== "for" &&
+        beforeOpenP !== "while" &&
+        beforeOpenP !== "with" &&
+        beforeOpenP !== "catch"
+      ) {
+        isIndexingExpr = true;
+      }
+    } else if (prevTok?.text === "}") {
+      const openB = findMatchingOpenBackward(i - 1, "{", "}");
+      const beforeOpenB = openB > 0 ? tokens[openB - 1]?.text : undefined;
+      if (
+        beforeOpenB === "(" ||
+        beforeOpenB === "=" ||
+        beforeOpenB === "," ||
+        beforeOpenB === "[" ||
+        beforeOpenB === "return" ||
+        beforeOpenB === "?" ||
+        beforeOpenB === "||" ||
+        beforeOpenB === "&&" ||
+        beforeOpenB === "??"
+      ) {
+        isIndexingExpr = true;
+      }
+    }
+
+    if (isIndexingExpr && !isNumericIndex && !isSymbolIndex) {
+      offences.push(
+        freeze({
+          file,
+          machineName: "<computed-callee>",
+          reason:
+            "dynamic computed property access refused by correlation scanner (use static dot access)",
+        }),
+      );
+      continue;
+    }
+
+    // Computed destructuring `{ [k]: x } = ...` or parameter `function f({ [k]: x })`
+    if (prevTok?.text === "{" || prevTok?.text === ",") {
+      let bd = 0;
+      let enclosingBrace = -1;
+      for (let k = i - 1; k >= 0; k--) {
+        const t = tokens[k]?.text;
+        if (t === "}") bd++;
+        else if (t === "{") {
+          if (bd === 0) {
+            enclosingBrace = k;
+            break;
+          }
+          bd--;
+        }
+      }
+      if (enclosingBrace !== -1) {
+        const closeEnclosing = findMatchingIndex(tokens, enclosingBrace, "{", "}");
+        const isDestructAssign =
+          closeEnclosing !== -1 &&
+          (tokens[closeEnclosing + 1]?.text === "=" || tokens[closeEnclosing + 1]?.text === ":");
+        let inParamDestruct = false;
+        for (const [openP, closeP] of paramSpans) {
+          if (enclosingBrace > openP && enclosingBrace < closeP) {
+            inParamDestruct = true;
+            break;
+          }
+        }
+        if (isDestructAssign || inParamDestruct) {
+          offences.push(
+            freeze({
+              file,
+              machineName: "<computed-callee>",
+              reason: "computed destructuring key refused by correlation scanner",
+            }),
+          );
+        }
+      }
+    }
+  }
+
   return {
     checkedMachines,
     offences: freeze(offences),
     relativeModuleSpecifiers,
+    bareModuleSpecifiers,
   };
 }
 
@@ -2603,6 +3000,56 @@ export async function scanCorrelatedMachines(
   const allOffences: CorrelationOffenceRecord[] = [...symlinkOffences];
   const scannedRealPaths = new Set<string>();
   const externalSpecQueue: Array<{ readonly fromFile: string; readonly spec: string }> = [];
+  const barePackageQueue = new Set<string>();
+
+  const isOwnBrainfsmLibraryFile = async (realFile: string): Promise<boolean> => {
+    let dir = dirname(realFile);
+    for (let depth = 0; depth < 4; depth++) {
+      try {
+        const pkgRaw = await readFile(join(dir, "package.json"), "utf8");
+        const pkg = JSON.parse(pkgRaw) as { readonly name?: unknown };
+        if (pkg.name === "brainfsm") {
+          let hasOwnScanner = false;
+          try {
+            const stDist = await stat(join(dir, "dist", "testing", "correlate-scanner.mjs"));
+            hasOwnScanner = stDist.isFile();
+          } catch {
+            try {
+              const stSrc = await stat(join(dir, "src", "testing", "correlate-scanner.ts"));
+              hasOwnScanner = stSrc.isFile();
+            } catch {
+              hasOwnScanner = false;
+            }
+          }
+          if (!hasOwnScanner) return false;
+          const relToPkg = relative(dir, realFile).split(sep).join("/");
+          return relToPkg.startsWith("src/") || relToPkg.startsWith("dist/");
+        }
+        return false;
+      } catch {
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+    return false;
+  };
+
+  const collectMapLeafStrings = (val: unknown, out: Set<string>): void => {
+    if (typeof val === "string") {
+      out.add(val);
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) collectMapLeafStrings(item, out);
+      return;
+    }
+    if (val !== null && typeof val === "object") {
+      for (const v of Object.values(val as Record<string, unknown>)) {
+        collectMapLeafStrings(v, out);
+      }
+    }
+  };
 
   for (const filePath of candidateFiles) {
     scannedRealPaths.add(await realpath(filePath));
@@ -2615,6 +3062,7 @@ export async function scanCorrelatedMachines(
       checkedMachines: count,
       offences,
       relativeModuleSpecifiers,
+      bareModuleSpecifiers,
     } = scanCorrelatedMachinesInSourceInternal(relPosix, content);
     checkedMachines += count;
     for (const offence of offences) {
@@ -2623,9 +3071,188 @@ export async function scanCorrelatedMachines(
     for (const spec of relativeModuleSpecifiers) {
       externalSpecQueue.push({ fromFile: filePath, spec });
     }
+    for (const bareSpec of bareModuleSpecifiers) {
+      barePackageQueue.add(bareSpec);
+    }
   }
 
-  // Also scan any reachable relative-imported JS/TS files outside candidateFiles (e.g. ../outside or excluded helpers)
+  // Resolve Node `#...` package.json subpath imports first
+  for (const bareSpec of Array.from(barePackageQueue)) {
+    if (!bareSpec.startsWith("#")) continue;
+    barePackageQueue.delete(bareSpec);
+    let searchDir = rootReal;
+    for (let up = 0; up < 8; up++) {
+      try {
+        const pkgJsonRaw = await readFile(join(searchDir, "package.json"), "utf8");
+        const pkgJson = JSON.parse(pkgJsonRaw) as {
+          readonly imports?: Record<string, unknown>;
+        };
+        if (pkgJson.imports && typeof pkgJson.imports === "object") {
+          const targets = new Set<string>();
+          if (bareSpec in pkgJson.imports) {
+            collectMapLeafStrings(pkgJson.imports[bareSpec], targets);
+          } else {
+            for (const [pat, targetVal] of Object.entries(pkgJson.imports)) {
+              const starIdx = pat.indexOf("*");
+              if (starIdx !== -1) {
+                const prefix = pat.slice(0, starIdx);
+                const suffix = pat.slice(starIdx + 1);
+                if (bareSpec.startsWith(prefix) && bareSpec.endsWith(suffix)) {
+                  const mid = bareSpec.slice(prefix.length, bareSpec.length - suffix.length);
+                  const rawLeaves = new Set<string>();
+                  collectMapLeafStrings(targetVal, rawLeaves);
+                  for (const leaf of rawLeaves) {
+                    targets.add(leaf.replaceAll("*", mid));
+                  }
+                }
+              }
+            }
+          }
+          for (const target of targets) {
+            if (target.startsWith(".") || target.startsWith("/")) {
+              externalSpecQueue.push({
+                fromFile: join(searchDir, "__imports__.js"),
+                spec: target,
+              });
+            } else if (!target.startsWith("node:")) {
+              barePackageQueue.add(target);
+            }
+          }
+        }
+        break;
+      } catch {
+        const parent = dirname(searchDir);
+        if (parent === searchDir) break;
+        searchDir = parent;
+      }
+    }
+  }
+
+  // Inspect bare package imports in node_modules for wrapper shims re-exporting brainfsm
+  for (const bareSpec of barePackageQueue) {
+    const parts = bareSpec.split("/");
+    const pkgName = bareSpec.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] ?? "");
+    const subpath = bareSpec.startsWith("@") ? parts.slice(2).join("/") : parts.slice(1).join("/");
+    if (!pkgName) continue;
+    let searchDir = rootReal;
+    for (let up = 0; up < 8; up++) {
+      const nmPkgDir = join(searchDir, "node_modules", pkgName);
+      try {
+        const st = await stat(nmPkgDir);
+        if (st.isDirectory()) {
+          const realNmPkg = await realpath(nmPkgDir);
+          if (
+            (await isOwnBrainfsmLibraryFile(join(realNmPkg, "dist", "index.mjs"))) ||
+            (await isOwnBrainfsmLibraryFile(join(realNmPkg, "src", "index.ts")))
+          ) {
+            break;
+          }
+          const entrySpecs = new Set<string>();
+          if (subpath) {
+            entrySpecs.add(`./${subpath}`);
+          }
+          try {
+            const pkgJsonRaw = await readFile(join(realNmPkg, "package.json"), "utf8");
+            const pkgJson = JSON.parse(pkgJsonRaw) as {
+              readonly main?: unknown;
+              readonly module?: unknown;
+              readonly exports?: unknown;
+            };
+            if (pkgJson.exports !== undefined) {
+              if (
+                subpath &&
+                typeof pkgJson.exports === "object" &&
+                pkgJson.exports !== null &&
+                `./${subpath}` in (pkgJson.exports as Record<string, unknown>)
+              ) {
+                collectMapLeafStrings(
+                  (pkgJson.exports as Record<string, unknown>)[`./${subpath}`],
+                  entrySpecs,
+                );
+              } else if (!subpath) {
+                if (
+                  typeof pkgJson.exports === "object" &&
+                  pkgJson.exports !== null &&
+                  "." in (pkgJson.exports as Record<string, unknown>)
+                ) {
+                  collectMapLeafStrings(
+                    (pkgJson.exports as Record<string, unknown>)["."],
+                    entrySpecs,
+                  );
+                } else {
+                  collectMapLeafStrings(pkgJson.exports, entrySpecs);
+                }
+              }
+            }
+            if (!subpath) {
+              if (typeof pkgJson.module === "string") entrySpecs.add(pkgJson.module);
+              if (typeof pkgJson.main === "string") entrySpecs.add(pkgJson.main);
+            }
+          } catch {
+            // Ad-hoc node_modules/<pkg> folder without package.json
+          }
+          if (entrySpecs.size === 0) {
+            entrySpecs.add("./index");
+          }
+
+          const pkgProbeQueue: Array<{ readonly fromFile: string; readonly spec: string }> = [];
+          for (const entryRel of entrySpecs) {
+            if (entryRel.startsWith(".") || !entryRel.includes(":")) {
+              pkgProbeQueue.push({
+                fromFile: join(realNmPkg, "__probe__.js"),
+                spec: entryRel.startsWith(".") ? entryRel : `./${entryRel}`,
+              });
+            }
+          }
+          const visitedNmFiles = new Set<string>();
+          while (pkgProbeQueue.length > 0 && visitedNmFiles.size < 16) {
+            const probeItem = pkgProbeQueue.shift();
+            if (!probeItem) break;
+            const probeStem = resolve(dirname(probeItem.fromFile), probeItem.spec);
+            for (const ext of RESOLVE_EXTENSIONS) {
+              const cand = `${probeStem}${ext}`;
+              if (!/\.[cm]?[jt]sx?$/i.test(cand) || /\.d\.[cm]?ts$/i.test(cand)) continue;
+              try {
+                const cst = await stat(cand);
+                if (!cst.isFile()) continue;
+                const realCand = await realpath(cand);
+                if (visitedNmFiles.has(realCand) || (await isOwnBrainfsmLibraryFile(realCand))) {
+                  break;
+                }
+                visitedNmFiles.add(realCand);
+                const candSrc = await readFile(cand, "utf8");
+                if (/\b(?:brainfsm|defineMachine)\b/.test(candSrc)) {
+                  const relLabel = relative(rootDir, cand).split(sep).join("/");
+                  const extScan = scanCorrelatedMachinesInSourceInternal(relLabel, candSrc);
+                  for (const offence of extScan.offences) {
+                    allOffences.push(offence);
+                  }
+                }
+                for (const m of candSrc.matchAll(
+                  /(?:from|import|require)\s*\(?\s*["'](\.\.?\/[^"']+)["']/g,
+                )) {
+                  if (m[1]) {
+                    pkgProbeQueue.push({ fromFile: cand, spec: m[1] });
+                  }
+                }
+                break;
+              } catch {
+                // Continue extension search
+              }
+            }
+          }
+          break;
+        }
+      } catch {
+        // Walk up
+      }
+      const parent = dirname(searchDir);
+      if (parent === searchDir) break;
+      searchDir = parent;
+    }
+  }
+
+  // Also scan any reachable relative-imported JS/TS files outside candidateFiles (excluding brainfsm's own src/dist)
   while (externalSpecQueue.length > 0) {
     const item = externalSpecQueue.shift();
     if (!item) break;
@@ -2648,8 +3275,8 @@ export async function scanCorrelatedMachines(
           const realCandidate = await realpath(candidate);
           matched = true;
           if (
-            (realCandidate === rootReal || realCandidate.startsWith(rootReal + sep)) &&
-            !scannedRealPaths.has(realCandidate)
+            !scannedRealPaths.has(realCandidate) &&
+            !(await isOwnBrainfsmLibraryFile(realCandidate))
           ) {
             scannedRealPaths.add(realCandidate);
             const relLabel = relative(rootDir, candidate).split(sep).join("/");

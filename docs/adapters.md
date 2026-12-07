@@ -80,7 +80,7 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 
 When one business operation transitions two related rows inside one SQL transaction (for example, `publishAttempt` `DEPLOY_TRIGGERED -> READY` and `workspace` `PUBLISHING -> BUILDING`), neither machine's `"Transition committed"` log nor post-commit effects may fire until the outer transaction commits.
 
-Scope `afterCommit` inside each transaction attempt (clearing it on transaction retries) and run every deferred callback after `COMMIT` settles so one machine's effect error never skips another committed machine's effects:
+Scope `afterCommit` inside each transaction attempt (clearing it on transaction retries) and invoke each captured `run` thunk only after `COMMIT` settles (never before commit) so neither commit logs nor effects run on an uncommitted or rolled-back transaction, and one machine's effect error never skips another committed machine's effects:
 
 ```ts
 const committedCallbacks = await db.transaction(async (tx) => {

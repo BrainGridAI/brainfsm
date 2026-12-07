@@ -1277,12 +1277,82 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           `import { helper } from "./__tests__/helper.js";
            export const x = helper;`,
         ],
+        [
+          "aliasedPackageNamespaceComputedSplitConfig",
+          `import * as lib from "state-lib";
+           const base = { name: "m", events: { GO: null } };
+           const cfg = Object.assign(base, { initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, terminal: ["B"] });
+           const make = lib["define" + "Machine"];
+           export const m = make(cfg);`,
+        ],
+        [
+          "aliasedPackageDefaultComputedSplitConfig",
+          `import lib from "state-lib";
+           const base = { name: "m", events: { GO: null } };
+           const cfg = Object.assign(base, { initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, terminal: ["B"] });
+           export const m = lib["define" + "Machine"](cfg);`,
+        ],
+        [
+          "computedConstructorAtObImportEvasion",
+          `const F = (() => {})["con" + "structor"];
+           const lib = await F(atob("cmV0dXJuIGltcG9ydCgnYnJhaW5mc20nKQ=="))();
+           const base = { name: "m", events: { GO: null } };
+           const cfg = Object.assign(base, { initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, terminal: ["B"] });
+           export const m = lib["define" + "Machine"](cfg);`,
+        ],
+        [
+          "prototypeDescriptorReflectionEvasion",
+          `const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => {}), "con" + "structor");
+           void d;`,
+        ],
+        [
+          "dataUrlModuleImportEvasion",
+          `import * as lib from "data:text/javascript,export%20const%20x=1";
+           void lib;`,
+        ],
       ] as const) {
         expect(
           scanCorrelatedMachinesInSource(`${label}.ts`, src).offences.length,
           `Expected offence for ${label}`,
         ).toBeGreaterThan(0);
       }
+
+      // Indexed access types, numeric array indices, Symbol.<ident>, and process.env.FLAG pass cleanly
+      const validIndexedTypesAndNumeric = scanCorrelatedMachinesInSource(
+        "valid-indexed-types.ts",
+        `import { defineMachine } from "brainfsm";
+         interface Ctx { id: string; tags: readonly string[] }
+         type RowId = Ctx["id"];
+         const firstTag = (items: Ctx["tags"]): RowId | undefined => items[0];
+         const iterKey = { [Symbol.iterator]: function* () { yield 1; } };
+         const flag = process.env.FEATURE_FLAG;
+         export const corr = (c: Ctx) => ({ rowId: c.id });
+         export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+         void firstTag; void iterKey; void flag;`,
+      );
+      expect(validIndexedTypesAndNumeric).toEqual({ checkedMachines: 1, offences: [] });
+
+      // Wrapper packages in node_modules and #imports aliases re-exporting defineMachine under another name fail closed
+      const wrapperPkgDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "wrapper-consumer",
+          type: "module",
+          imports: { "#shim": "../outside-shim.mjs" },
+        }),
+        "node_modules/my-fsm-shim/package.json": JSON.stringify({
+          name: "my-fsm-shim",
+          type: "module",
+          exports: { ".": { import: "./esm/entry.mjs" } },
+        }),
+        "node_modules/my-fsm-shim/esm/entry.mjs": `export { defineMachine as buildMachine } from "brainfsm";`,
+        "src/app.ts": `import { buildMachine } from "my-fsm-shim";
+          const a = { name: "m", events: { GO: null } };
+          const b = { initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } };
+          export const m = buildMachine(Object.assign({}, a, b));`,
+      });
+      await expect(assertCorrelatedMachines({ rootDir: wrapperPkgDir })).rejects.toThrowError(
+        MachineCorrelationError,
+      );
 
       // Unknown allowUnreachable state is rejected
       const simple = defineMachine({
