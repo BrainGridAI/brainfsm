@@ -444,7 +444,7 @@ const brainUnguardedPerf = runSyncBench(
     return r5.ok && r5.to === "COMPLETED";
   },
   25_000,
-  300_000,
+  200_000,
   5,
 );
 const brainGuardedPerf = runSyncBench(

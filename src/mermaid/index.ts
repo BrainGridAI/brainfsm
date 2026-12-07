@@ -159,25 +159,26 @@ export function inspectGraph<M extends AnyMachine>(
 
 export function toMermaid<M extends AnyMachine>(machine: M, options?: MermaidOptions): string {
   const graph = inspectGraph(machine);
+  let dir: "TB" | "LR" | undefined;
   if (options !== undefined) {
     if (options === null || typeof options !== "object") {
       throw new InvalidMachineDefinitionError(graph.name, "toMermaid options must be an object");
     }
-    if (
-      options.direction !== undefined &&
-      options.direction !== "TB" &&
-      options.direction !== "LR"
-    ) {
-      throw new InvalidMachineDefinitionError(
-        graph.name,
-        `toMermaid direction must be "TB" or "LR" (received "${String(options.direction)}")`,
-      );
+    const rawDir: unknown = options.direction;
+    if (rawDir !== undefined) {
+      if (rawDir !== "TB" && rawDir !== "LR") {
+        throw new InvalidMachineDefinitionError(
+          graph.name,
+          `toMermaid direction must be "TB" or "LR" (received "${String(rawDir)}")`,
+        );
+      }
+      dir = rawDir;
     }
   }
   const lines: string[] = ["stateDiagram-v2"];
 
-  if (options?.direction === "TB" || options?.direction === "LR") {
-    lines.push(`    direction ${options.direction}`);
+  if (dir !== undefined) {
+    lines.push(`    direction ${dir}`);
   }
 
   const stateAlias = new Map<string, string>();

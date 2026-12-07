@@ -105,7 +105,7 @@ export const researchRunMachine = defineMachine({
     PROVIDERS_STARTED: null,
     ALL_PROVIDERS_DONE: null,
     SYNTH_OK: null,
-    SYNTH_FAILED: payload<{ errorCode: string }>(),
+    SYNTH_FAILED: null,
     CANCEL: null,
   },
   initial: "DRAFT",
@@ -827,7 +827,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`13.45`** | `2,033.68` to `5,490.96` | `477.58` | `101.08` | `470.41` | `71.59` | `227.58` | `1,000,000+` (network step) |
 | **3. Tree-shaken gzip** | **`2,308` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
-| **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
+| **4. Runtime dependencies** | **`0`** | `0` | `0` | `2` (`@zag-js/*`) | `0` (optional `xstate` peer) | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
 | **7. Ordered branch guards** | **Yes (`TransitionBranch[]`)** | Yes | Yes (`guard()`) | Guard map strings | Manual `if` in reducers | No built-in multi-branch fallback | Manual `.when()` chains | Manual `if` in code |

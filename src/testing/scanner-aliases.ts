@@ -1235,16 +1235,16 @@ export function collectDefineMachineAliases(
               afterProp === "as" ||
               afterProp === "satisfies";
             if (propEnd) {
-              if (
-                namespaceNames.has(rhsTok.text) &&
-                propName === "defineMachine" &&
-                !directNames.has(lhs)
-              ) {
-                directNames.add(lhs);
+              if (propName === "defineMachine") {
+                if (!directNames.has(lhs)) {
+                  directNames.add(lhs);
+                  changed = true;
+                }
                 declarationIndices.add(i);
-                declarationIndices.add(rhs);
+                if (namespaceNames.has(rhsTok.text)) {
+                  declarationIndices.add(rhs);
+                }
                 declarationIndices.add(rhs + 2);
-                changed = true;
                 continue;
               }
               if (propName === "default") {
@@ -1320,7 +1320,9 @@ export function collectDefineMachineAliases(
         let isDirectBrainfsmDestructSource = false;
         let markRhsAsDeclared = false;
         const isGlobalSource =
-          tokens[rhs]?.kind === "id" && globalContainerAliases.has(tokens[rhs]?.text ?? "");
+          tokens[rhs]?.kind === "id" &&
+          tokens[rhs + 1]?.text !== "(" &&
+          globalContainerAliases.has(tokens[rhs]?.text ?? "");
         if (tokens[rhs]?.kind === "id" && namespaceNames.has(tokens[rhs]?.text ?? "")) {
           isNsSource = true;
           isDirectBrainfsmDestructSource = directBrainfsmNamespaceNames.has(
@@ -1377,7 +1379,44 @@ export function collectDefineMachineAliases(
             }
           }
         }
-        if (!isNsSource) continue;
+        if (!isNsSource) {
+          // Even when the RHS is an untracked DI object (`const { defineMachine: dm } = fsm`),
+          // track `defineMachine` destructuring so downstream `dm({...})` calls are audited
+          for (let k = i + 1; k < closeBrace; k++) {
+            const tok = tokens[k];
+            if (!tok || typeIndices.has(k) || tok.text === ",") continue;
+            if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
+              const nextText = tokens[k + 1]?.text;
+              if (isDeclDestruct && tokens[i - 2]?.text === "export") {
+                pushEvasion("exporting destructured defineMachine alias refused");
+                break;
+              }
+              if (
+                nextText === ":" &&
+                tokens[k + 2]?.kind === "id" &&
+                !typeIndices.has(k + 2) &&
+                (tokens[k + 3]?.text === "," || tokens[k + 3]?.text === "}")
+              ) {
+                const target = tokens[k + 2]?.text ?? "";
+                if (!directNames.has(target)) {
+                  directNames.add(target);
+                  changed = true;
+                }
+                declarationIndices.add(k);
+                declarationIndices.add(k + 2);
+                k += 2;
+              } else if (tok.kind === "id" && (nextText === "," || nextText === "}")) {
+                declarationIndices.add(k);
+              } else {
+                pushEvasion(
+                  "complex or defaulted destructuring of defineMachine from object binding refused",
+                );
+                break;
+              }
+            }
+          }
+          continue;
+        }
 
         const isExportedDestruct = isDeclDestruct && tokens[i - 2]?.text === "export";
         if (!isDeclDestruct || isExportedDestruct) {
@@ -1509,12 +1548,14 @@ export function collectDefineMachineAliases(
         }
 
         for (let p = i + 1; p < closeParen; p++) {
-          if (tokens[p]?.text !== "{") continue;
+          if (tokens[p]?.text !== "{" || typeIndices.has(p) || tokens[p - 1]?.text === ":") {
+            continue;
+          }
           const pClose = findMatchingIndex(tokens, p, "{", "}");
           if (pClose === -1 || pClose > closeParen) break;
           for (let k = p + 1; k < pClose; k++) {
             const tok = tokens[k];
-            if (!tok || tok.text === ",") continue;
+            if (!tok || typeIndices.has(k) || tok.text === ",") continue;
             if (
               (tok.kind === "id" || tok.kind === "str") &&
               (tok.text === "constructor" || tok.text === "__proto__")
@@ -1523,18 +1564,25 @@ export function collectDefineMachineAliases(
               break;
             }
             if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
-              if (tokens[k + 1]?.text === ":" && tokens[k + 2]?.kind === "id") {
+              if (
+                tokens[k + 1]?.text === ":" &&
+                tokens[k + 2]?.kind === "id" &&
+                !typeIndices.has(k + 2)
+              ) {
                 const target = tokens[k + 2]?.text ?? "";
                 if (!directNames.has(target)) {
                   directNames.add(target);
                   changed = true;
                 }
+                declarationIndices.add(k);
+                declarationIndices.add(k + 2);
                 k += 2;
               } else if (tok.kind === "id") {
                 if (!directNames.has("defineMachine")) {
                   directNames.add("defineMachine");
                   changed = true;
                 }
+                declarationIndices.add(k);
               }
             }
           }

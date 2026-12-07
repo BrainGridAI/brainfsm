@@ -483,6 +483,72 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           }),
         ).toThrowError(InvalidRunnerConfigError);
       }
+
+      // Upper boundary K2 = 16 is accepted cleanly
+      const maxK2Runner = createRunner(runMachine, {
+        maxAttempts: 16,
+        adapter: dummyAdapter as never,
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {},
+        },
+      });
+      expect(typeof maxK2Runner.dispatch).toBe("function");
+    });
+
+    it("reuses non-null current snapshot on attempt 1 conflict without calling load again and commits on attempt 2", async () => {
+      const store = createSqliteRunStore();
+      store.seed("kernos", "r-reuse", "QUEUED", 0);
+      let loadCount = 0;
+      let cancelCount = 0;
+      let firstCas = true;
+
+      const runner = createRunner(runMachine, {
+        maxAttempts: 2,
+        adapter: {
+          async load(key: TenantKey) {
+            loadCount += 1;
+            const row = store.readRow(key);
+            return row ? store.toSnapshot(row) : null;
+          },
+          async compareAndSet({ key, from, to, token }) {
+            if (firstCas) {
+              firstCas = false;
+              store.forceTransition(key.tenantId, key.id, "DISPATCHING");
+              const latest = store.readRow(key);
+              return {
+                applied: false,
+                current: latest ? store.toSnapshot(latest) : null,
+              };
+            }
+            if (store.casUpdate(key, from, to, token ?? -1)) {
+              const updated = store.readRow(key);
+              if (updated) return { applied: true, row: updated };
+            }
+            return { applied: false };
+          },
+        },
+        effects: {
+          START_PROVIDERS: () => {},
+          NOTIFY_OWNER: () => {},
+          CANCEL_PROVIDERS: () => {
+            cancelCount += 1;
+          },
+        },
+      });
+
+      const res = await runner.dispatch({ tenantId: "kernos", id: "r-reuse" }, "STOP_REQUESTED");
+      expect(res).toMatchObject({
+        ok: true,
+        from: "DISPATCHING",
+        to: "STOPPING",
+        effects: ["CANCEL_PROVIDERS"],
+        effectErrors: [],
+        attempts: 2,
+      });
+      expect(loadCount).toBe(1);
+      expect(cancelCount).toBe(1);
     });
   });
 

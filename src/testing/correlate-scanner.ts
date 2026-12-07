@@ -854,6 +854,30 @@ function scanLexedCorrelatedMachines(
     return matched !== undefined && tokIdx <= matched[1];
   };
 
+  // Track local aliases to `Object.getOwnPropertyDescriptor` / `Reflect.getOwnPropertyDescriptor`
+  // (e.g. esbuild CJS `var __getOwnPropDesc = Object.getOwnPropertyDescriptor;`)
+  const propDescAliases = new Set<string>();
+  const propDescDeclIndices = new Set<number>();
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (
+      tok?.kind === "id" &&
+      (tok.text === "getOwnPropertyDescriptor" || tok.text === "getOwnPropertyDescriptors") &&
+      !typeIndices.has(i) &&
+      (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+      tokens[i - 2]?.kind === "id" &&
+      (tokens[i - 2]?.text === "Object" ||
+        GLOBAL_CONTAINER_ROOTS.has(tokens[i - 2]?.text ?? "") ||
+        aliases.globalContainerAliases.has(tokens[i - 2]?.text ?? "")) &&
+      tokens[i - 3]?.text === "=" &&
+      tokens[i - 4]?.kind === "id" &&
+      tokens[i + 1]?.text !== "("
+    ) {
+      propDescAliases.add(tokens[i - 4]?.text ?? "");
+      propDescDeclIndices.add(i - 4);
+    }
+  }
+
   // Runtime reflection / dynamic code execution guard
   const flaggedCallOpenParens = new Set<number>();
   for (let i = 0; i < tokens.length; i++) {
@@ -926,6 +950,57 @@ function scanLexedCorrelatedMachines(
           });
           continue;
         }
+      }
+
+      // Refuse uninvoked aliasing/passing of `Reflect.apply`, `Reflect.construct`, `Reflect.get`,
+      // or `Object/Reflect.getOwnPropertyDescriptor(s)` (except simple `var x = Object.getOwnPropertyDescriptor` tracked in `propDescAliases`)
+      if (
+        (tok.text === "get" ||
+          tok.text === "apply" ||
+          tok.text === "construct" ||
+          tok.text === "getOwnPropertyDescriptor" ||
+          tok.text === "getOwnPropertyDescriptors") &&
+        !typeIndices.has(i) &&
+        tokens[i + 1]?.text !== "(" &&
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+        tokens[i - 2]?.kind === "id"
+      ) {
+        const baseName = tokens[i - 2]?.text ?? "";
+        const isReflectOrGlobal =
+          baseName === "Reflect" ||
+          GLOBAL_CONTAINER_ROOTS.has(baseName) ||
+          aliases.globalContainerAliases.has(baseName);
+        const isPropDescOnObject =
+          (tok.text === "getOwnPropertyDescriptor" || tok.text === "getOwnPropertyDescriptors") &&
+          (baseName === "Object" || isReflectOrGlobal);
+        if (
+          (isPropDescOnObject && !propDescDeclIndices.has(i - 4)) ||
+          (!isPropDescOnObject &&
+            (baseName === "Reflect" || aliases.globalContainerAliases.has(baseName)))
+        ) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: `aliasing or passing reflection method "${baseName}.${tok.text}" refused in correlation-audited source`,
+          });
+          continue;
+        }
+      }
+
+      if (
+        propDescAliases.has(tok.text) &&
+        !typeIndices.has(i) &&
+        !propDescDeclIndices.has(i) &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        tokens[i + 1]?.text !== "("
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason: `aliasing or passing property-descriptor helper "${tok.text}" refused in correlation-audited source`,
+        });
+        continue;
       }
 
       // `Function` constructor/reference outside TypeScript type position (allow `{ Function: ... }` key, `v instanceof Function`, and `proto === Function.prototype` / `proto !== Function.prototype`)
@@ -1059,7 +1134,11 @@ function scanLexedCorrelatedMachines(
               let pd = 0;
               let bd = 0;
               let kd = 0;
-              let suspiciousGet = hasMachineImport && objBase.text === "Reflect";
+              const afterGet = tokens[closeGet + 1]?.text;
+              let suspiciousGet =
+                (hasMachineImport && objBase.text === "Reflect") ||
+                afterGet === "(" ||
+                (afterGet === "?." && tokens[closeGet + 2]?.text === "(");
               for (let k = i + 2; k < closeGet; k++) {
                 const kt = tokens[k];
                 if (!kt) continue;
@@ -1429,7 +1508,8 @@ function scanLexedCorrelatedMachines(
       if (
         (tok.text === "getPrototypeOf" ||
           tok.text === "getOwnPropertyDescriptor" ||
-          tok.text === "getOwnPropertyDescriptors") &&
+          tok.text === "getOwnPropertyDescriptors" ||
+          propDescAliases.has(tok.text)) &&
         !typeIndices.has(i) &&
         tokens[i + 1]?.text === "("
       ) {
@@ -1437,11 +1517,18 @@ function scanLexedCorrelatedMachines(
         if (closeRefl !== -1) {
           const afterClose1 = tokens[closeRefl + 1]?.text ?? "";
           const afterClose2 = tokens[closeRefl + 2]?.text ?? "";
+          const afterClose3 = tokens[closeRefl + 3]?.text ?? "";
           const isPlainProtoEqualityCheck =
             tok.text === "getPrototypeOf" &&
             ((afterClose1 === "=" && afterClose2 === "=") ||
               (afterClose1 === "!" && afterClose2 === "="));
-          let suspiciousRefl = tok.text === "getPrototypeOf" && !isPlainProtoEqualityCheck;
+          const isChainedDescriptorCall =
+            (afterClose1 === "." || afterClose1 === "?.") &&
+            (afterClose2 === "value" || afterClose2 === "get") &&
+            (afterClose3 === "(" || (afterClose3 === "?." && tokens[closeRefl + 4]?.text === "("));
+          let suspiciousRefl =
+            (tok.text === "getPrototypeOf" && !isPlainProtoEqualityCheck) ||
+            isChainedDescriptorCall;
           for (let k = i + 2; k < closeRefl; k++) {
             const kt = tokens[k];
             if (!kt) continue;
@@ -1684,14 +1771,27 @@ function scanLexedCorrelatedMachines(
       }
     } else if (
       tok.text === "defineMachine" &&
-      (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
-      tokens[i - 2]?.text === ")"
+      !accountedCallNameIndices.has(i) &&
+      (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
     ) {
       const chainedParen = findCallOpenParen(i + 1);
+      if (typeIndices.has(i) && chainedParen === -1) {
+        accountedCallNameIndices.add(i);
+        continue;
+      }
       if (chainedParen !== -1) {
         callNameIdx = i;
         openParen = chainedParen;
         accountedCallNameIndices.add(i);
+      } else if (!aliases.declarationTokenIndices.has(i)) {
+        offences.push({
+          file,
+          machineName: "<unaccounted-reference>",
+          reason:
+            'unaccounted member reference ".defineMachine" (call receiver.defineMachine({...}) directly)',
+        });
+        accountedCallNameIndices.add(i);
+        continue;
       }
     }
 
@@ -1777,7 +1877,15 @@ function scanLexedCorrelatedMachines(
       continue;
     }
 
-    if (isProjectionNameShadowed(tokens, paramSpans, inspection.correlateRef, proj.declIdx)) {
+    if (
+      isProjectionNameShadowed(
+        tokens,
+        paramSpans,
+        inspection.correlateRef,
+        proj.declIdx,
+        typeIndices,
+      )
+    ) {
       offences.push({
         file,
         machineName: inspection.machineName,
@@ -2335,12 +2443,79 @@ export async function scanCorrelatedMachines(
           module?: unknown;
           browser?: unknown;
           exports?: unknown;
+          workspaces?: unknown;
           imports?: Record<string, unknown>;
           dependencies?: Record<string, unknown>;
           devDependencies?: Record<string, unknown>;
           peerDependencies?: Record<string, unknown>;
           optionalDependencies?: Record<string, unknown>;
         };
+        const wsPatterns: string[] = [];
+        if (Array.isArray(pkgJson.workspaces)) {
+          for (const w of pkgJson.workspaces) {
+            if (typeof w === "string" && w.trim().length > 0 && !w.trim().startsWith("!")) {
+              wsPatterns.push(w.trim());
+            }
+          }
+        } else if (
+          pkgJson.workspaces !== null &&
+          typeof pkgJson.workspaces === "object" &&
+          Array.isArray((pkgJson.workspaces as { packages?: unknown }).packages)
+        ) {
+          for (const w of (pkgJson.workspaces as { packages: unknown[] }).packages) {
+            if (typeof w === "string" && w.trim().length > 0 && !w.trim().startsWith("!")) {
+              wsPatterns.push(w.trim());
+            }
+          }
+        }
+        if (wsPatterns.length > 0) {
+          const walkWorkspaceDir = async (
+            curDir: string,
+            relPrefix: string,
+            depth: number,
+          ): Promise<void> => {
+            if (depth > 4) return;
+            if (relPrefix.length > 0) {
+              const matchedWs = wsPatterns.some((pat) => {
+                const cleanWsPat = pat
+                  .split("\\")
+                  .join("/")
+                  .replace(/^\.\//, "")
+                  .replace(/^\/+|\/+$/g, "");
+                return cleanWsPat.includes("*") || cleanWsPat.includes("?")
+                  ? matchPathGlob(relPrefix, cleanWsPat)
+                  : relPrefix === cleanWsPat;
+              });
+              if (matchedWs) {
+                try {
+                  const wsPkgRaw = await readFile(join(curDir, "package.json"), "utf8");
+                  const wsPkg = JSON.parse(wsPkgRaw) as { name?: unknown };
+                  if (typeof wsPkg.name === "string" && wsPkg.name.length > 0) {
+                    localWorkspaceDepNames.add(wsPkg.name);
+                  }
+                } catch {
+                  // ignore workspace entry without readable package.json
+                }
+              }
+            }
+            const entries = await readdir(curDir, { withFileTypes: true }).catch(() => null);
+            if (!entries) return;
+            for (const entry of entries) {
+              if (!entry.isDirectory()) continue;
+              if (
+                entry.name === "node_modules" ||
+                entry.name === ".git" ||
+                entry.name === "dist" ||
+                entry.name.startsWith(".")
+              ) {
+                continue;
+              }
+              const nextRel = relPrefix.length > 0 ? `${relPrefix}/${entry.name}` : entry.name;
+              await walkWorkspaceDir(join(curDir, entry.name), nextRel, depth + 1);
+            }
+          };
+          await walkWorkspaceDir(pkgSearchDir, "", 0);
+        }
         if (
           typeof pkgJson.name === "string" &&
           pkgJson.name.length > 0 &&

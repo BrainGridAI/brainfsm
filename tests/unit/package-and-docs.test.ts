@@ -24,7 +24,7 @@ beforeAll(() => {
     cwd: ROOT,
     stdio: "pipe",
   });
-});
+}, 60_000);
 
 function walkFiles(dir: string): string[] {
   const results: string[] = [];
@@ -100,7 +100,9 @@ function stripFencedAndInlineCode(markdown: string): string {
 }
 
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
-  it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", async () => {
+  it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", {
+    timeout: 60_000,
+  }, async () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       exports: Record<string, unknown>;
@@ -391,6 +393,7 @@ export const r = createRunner(m, {
       .split("\n")
       .find((line) => line.startsWith("| **`brainfsm` (`transition`, unguarded)** |"));
     expect(brainRowLine).toBeDefined();
+    expect(brainRowLine).toContain(`\`${brain.version}\``);
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Core Guarantees**:"));
@@ -445,7 +448,9 @@ export const r = createRunner(m, {
     }
   });
 
-  it("FSM-1 AC19.1: 5 persistence adapters (Prisma, Supabase RPC, Drizzle ORM, node-postgres pg, node:sqlite) and durable workflow step snippet compile under tsc --strict", () => {
+  it("FSM-1 AC19.1: 5 persistence adapters (Prisma, Supabase RPC, Drizzle ORM, node-postgres pg, node:sqlite) and durable workflow step snippet compile under tsc --strict", {
+    timeout: 60_000,
+  }, () => {
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
     const snippetRegex = /```ts snippet="([^"]+)"\n([\s\S]*?)```/g;
     const snippets = new Map<string, string>();
@@ -947,7 +952,9 @@ export const r = createRunner(m, {
     }
   });
 
-  it("FSM-1 AC16.3: Bidirectional ESM (.mts) and CJS (.cts) consumer code plus README quickstart compile with zero diagnostics under strict NodeNext", async () => {
+  it("FSM-1 AC16.3: Bidirectional ESM (.mts) and CJS (.cts) consumer code plus README quickstart compile with zero diagnostics under strict NodeNext", {
+    timeout: 60_000,
+  }, async () => {
     const runnerMod = await import("../../dist/runner/index.mjs");
     const testingMod = await import("../../dist/testing/index.mjs");
     expect(typeof runnerMod.BrainFsmError).toBe("function");

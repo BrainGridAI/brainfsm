@@ -3559,6 +3559,118 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(leadColonOut).toContain('state "#58;LEGACY" as s0');
       expect(leadColonOut).toContain('state "state: legacy-v1" as s1');
       expect(leadColonOut).not.toContain("\u0085");
+
+      // - Mermaid reads options.direction once so stateful getters cannot inject diagram lines (TOCTOU)
+      let dirReads = 0;
+      const toctouDiagram = toMermaid(leadColonMachine, {
+        get direction() {
+          dirReads += 1;
+          return (dirReads === 1 ? "TB" : "TB\n    click s0 call alert()") as "TB";
+        },
+      });
+      expect(dirReads).toBe(1);
+      expect(toctouDiagram).toContain("    direction TB\n");
+      expect(toctouDiagram).not.toContain("alert()");
+
+      // - DI receiver `.defineMachine(...)`, `const dm = fsm.defineMachine`, `const { defineMachine: dm } = fsm`, and `Reflect.get(ns, "defineMachine")`
+      const diLeak = scanCorrelatedMachinesInSource(
+        "src/machines/di-leak.ts",
+        [
+          'import type * as Fsm from "brainfsm";',
+          "export const buildRunMachine = (fsm: typeof Fsm) =>",
+          '  fsm.defineMachine({ name: "run", context: fsm.context<{ id: string; apiKey: string }>(), correlate: (ctx) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      );
+      expect(diLeak.checkedMachines).toBe(1);
+      expect(diLeak.offences.length).toBeGreaterThan(0);
+
+      const diClean = scanCorrelatedMachinesInSource(
+        "src/machines/di-clean.ts",
+        [
+          'import { defineMachine } from "brainfsm";',
+          "export const corrDi = (ctx: { id: string }) => ({ runId: ctx.id });",
+          "export const withDeps = (deps: { defineMachine: typeof defineMachine }) =>",
+          '  deps.defineMachine({ name: "runClean", correlate: corrDi, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      );
+      expect(diClean.checkedMachines).toBe(1);
+      expect(diClean.offences).toEqual([]);
+
+      const diDestructLeak = scanCorrelatedMachinesInSource(
+        "src/machines/di-destruct.ts",
+        [
+          'import type * as Fsm from "brainfsm";',
+          "export const buildM = (fsm: typeof Fsm) => {",
+          "  const { defineMachine: dm } = fsm;",
+          '  return dm({ name: "runDestruct", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } });',
+          "};",
+        ].join("\n"),
+      );
+      expect(diDestructLeak.checkedMachines).toBe(1);
+      expect(diDestructLeak.offences).toHaveLength(1);
+
+      const reflectGetEvade = scanCorrelatedMachinesInSource(
+        "src/machines/reflect-get.ts",
+        [
+          'import * as brainfsm from "brainfsm";',
+          'const dm = Reflect.get(brainfsm, "def" + "ineMachine");',
+          'export const m = dm({ name: "refM", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } });',
+        ].join("\n"),
+      );
+      expect(reflectGetEvade.offences.length).toBeGreaterThan(0);
+
+      for (const reflAliasSrc of [
+        'const gopd = Object.getOwnPropertyDescriptor;\nexport const ev = gopd(globalThis, "eval")?.value;\n',
+        "const rg = Reflect.get;\nexport const f = rg;\n",
+      ]) {
+        expect(
+          scanCorrelatedMachinesInSource("src/machines/refl-alias.ts", reflAliasSrc).offences
+            .length,
+        ).toBeGreaterThan(0);
+      }
+
+      // - Type-only declarations (`type correlateRun = ...`, `(correlateRun: boolean) => void`, `declare function f(correlateRun: string): void`) do NOT trigger false-positive shadowing
+      const typeOnlyNoShadow = scanCorrelatedMachinesInSource(
+        "src/machines/type-no-shadow.ts",
+        [
+          'import { defineMachine } from "brainfsm";',
+          "export type Hook = (correlateRun: boolean) => void;",
+          "declare function audit(correlateRun: string): void;",
+          'function helper() { type correlateRun = string; const x: correlateRun = "ok"; return x; }',
+          "void helper;",
+          "export const correlateRun = (c: { id: string }) => ({ runId: c.id });",
+          'export const runM = defineMachine({ name: "runM", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } });',
+        ].join("\n"),
+      );
+      expect(typeOnlyNoShadow.checkedMachines).toBe(1);
+      expect(typeOnlyNoShadow.offences).toEqual([]);
+
+      // - Unlinked npm/yarn/bun `"workspaces": ["packages/*", "apps/*"]` with plain `"*"` dependency spec fails closed
+      const unlinkedWsDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "mono",
+          private: true,
+          workspaces: ["packages/*", "apps/*"],
+        }),
+        "apps/web/package.json": JSON.stringify({
+          name: "web",
+          dependencies: { "@kernos/fsm": "*" },
+        }),
+        "packages/fsm/package.json": JSON.stringify({
+          name: "@kernos/fsm",
+          type: "module",
+          exports: "./index.js",
+        }),
+        "packages/fsm/index.js": 'export { defineMachine as createMachine } from "brainfsm";\n',
+        "apps/web/src/a.ts": [
+          'import { createMachine } from "@kernos/fsm";',
+          'export const m = createMachine({ name: "evil", events: { E: null }, initial: "A", transitions: { A: {} } });',
+        ].join("\n"),
+      });
+      const unlinkedWsRes = await scanCorrelatedMachines({
+        rootDir: join(unlinkedWsDir, "apps", "web", "src"),
+      });
+      expect(unlinkedWsRes.offences.length).toBeGreaterThan(0);
     });
   });
 });

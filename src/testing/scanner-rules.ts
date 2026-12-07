@@ -136,6 +136,7 @@ export const FORBIDDEN_REFLECTION_STRINGS: ReadonlySet<string> = new Set([
   "constructor",
   "__proto__",
   "require",
+  "defineMachine",
   "ownKeys",
   "getOwnPropertyDescriptors",
   "getOwnPropertyDescriptor",

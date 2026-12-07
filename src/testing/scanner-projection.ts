@@ -1784,14 +1784,65 @@ function patternBindsIdentifier(
   return false;
 }
 
+function isBodylessSignatureParamSpan(
+  tokens: readonly CodeToken[],
+  openP: number,
+  closeP: number,
+): boolean {
+  for (let b = Math.max(0, openP - 6); b < openP; b++) {
+    const bt = tokens[b]?.text;
+    if (bt === ";" || bt === "{" || bt === "}") continue;
+    if (bt === "declare" || bt === "abstract") return true;
+  }
+  let after = closeP + 1;
+  if (tokens[after]?.text === ":") {
+    let angle = 0;
+    let paren = 0;
+    let brace = 0;
+    let bracket = 0;
+    after++;
+    while (after < tokens.length) {
+      const t = tokens[after]?.text;
+      if (t === "<") angle++;
+      else if (t === ">" && angle > 0) angle--;
+      else if (t === "(") paren++;
+      else if (t === ")" && paren > 0) paren--;
+      else if (t === "{") {
+        if (angle === 0 && paren === 0 && brace === 0 && bracket === 0) {
+          const prevRet = tokens[after - 1]?.text;
+          if (prevRet !== ":" && prevRet !== "|" && prevRet !== "&" && prevRet !== "=") {
+            break;
+          }
+        }
+        brace++;
+      } else if (t === "}" && brace > 0) brace--;
+      else if (t === "[") bracket++;
+      else if (t === "]" && bracket > 0) bracket--;
+      else if (
+        angle === 0 &&
+        paren === 0 &&
+        brace === 0 &&
+        bracket === 0 &&
+        (t === ";" || t === "=>")
+      ) {
+        break;
+      }
+      after++;
+    }
+  }
+  return tokens[after]?.text === ";";
+}
+
 export function isProjectionNameShadowed(
   tokens: readonly CodeToken[],
   paramSpans: ReadonlyArray<[number, number]>,
   refName: string,
   exportedDeclIdx: number,
+  typeIndices?: ReadonlySet<number>,
 ): boolean {
   for (let i = 0; i < tokens.length; i++) {
     if (i === exportedDeclIdx) continue;
+    if (typeIndices?.has(i)) continue;
     const tok = tokens[i];
     if (tok?.kind !== "id" || tok.text !== refName) continue;
 
@@ -1831,9 +1882,10 @@ export function isProjectionNameShadowed(
       }
     }
 
-    // Parameter binding inside any function/arrow/method/catch parameter list
+    // Parameter binding inside any runtime function/arrow/method/catch parameter list
     for (const [openP, closeP] of paramSpans) {
       if (i > openP && i < closeP) {
+        if (isBodylessSignatureParamSpan(tokens, openP, closeP)) continue;
         if (prev === ":") {
           let braceDepth = 0;
           for (let k = openP + 1; k < i; k++) {
