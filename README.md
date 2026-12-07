@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,299` B tree-shaken gzip (`3,058` B bundled ESM closure, `3,043` B raw `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`).
+- **Core Guarantees**: `0` runtime dependencies, `2,308` B tree-shaken gzip (`3,064` B bundled ESM closure, `3,053` B raw `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -64,7 +64,7 @@ Hand-rolled status columns and basic FSM tables allow non-terminal states that c
 
 During incident triage, transition logs without entity IDs (`runId`, `workspaceId`) cannot be traced, while logging raw ORM rows can trigger throwing lazy getters or let row columns overwrite envelope keys such as `organizationId`, `userId`, or `requestId`.
 
-`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors), reads up to `32` own data descriptors (`K4`) via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and ships `assertCorrelatedMachines({ rootDir })` to verify static member-access projections across every machine file in CI.
+`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors) in `safeCorrelate`, reserves runner `error` and `effect` log fields in `createRunner` and `assertCorrelatedMachines`, reads up to `32` own data descriptors (`K4`) via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and verifies static member-access projections across every machine file in CI.
 
 ## 60-Second Quickstart
 
@@ -213,7 +213,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.45`** | **`74,340,230`** | **`1.0x` (baseline)** | **`2,299`** | **`3,058`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.45`** | **`74,340,230`** | **`1.0x` (baseline)** | **`2,308`** | **`3,064`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `71.59` | `13,968,005` | `5.3x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `101.08` | `9,893,541` | `7.5x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `227.58` | `4,394,146` | `16.9x` | `1,816` | `2,680` |
@@ -223,7 +223,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 | `xstate` v5 (stateless `transition`) | `5.33.5` | `5,490.96` | `182,118` | `408.3x` | `12,058` | `15,018` |
 | `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `12,964.86` | `77,132` | `963.9x` | `0` | `0` |
 
-*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,043` B gzipped against the `<= 3,072` B `K1` budget).
+*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,053` B gzipped against the `<= 3,072` B `K1` budget).
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
@@ -240,9 +240,9 @@ pnpm bench                 # Vitest v5 bench.compare statistical comparison
 
 ### Why Single-Thread V8 Beats Rust N-API FFI and `worker_threads`
 
-1. **Pure V8 table lookup costs `~13.5` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `~80 to 250` ns before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
-2. **Cross-thread IPC costs `~12,965` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`964x` slower** than evaluating the transition inline on the calling V8 thread.
-3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Concurrency correctness comes from atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`), not OS mutexes inside Node memory.
+1. **Pure V8 table lookup costs `13.45` ns.** Crossing a Node N-API boundary with string marshaling (`napi_get_value_string_utf8`) costs `80 to 250` ns before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+2. **Cross-thread IPC costs `12,964.86` ns per round-trip.** Passing `{ state, event, context }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) is **`963.9x` slower** than evaluating the transition inline on the calling V8 thread.
+3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads. (Gzipped bundle sizes above are deterministic; latency medians come from a single-host Apple Silicon Node run and vary across hardware.)
 
 ## Persistence Adapters
 
@@ -824,7 +824,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`13.45`** | `2,033.68` to `5,490.96` | `477.58` | `101.08` | `470.41` | `71.59` | `227.58` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,299` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **3. Tree-shaken gzip** | **`2,308` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `1+` | `0` | `1+` | `1+` | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
@@ -852,14 +852,14 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 
 | Subpath | Runtime Exports & Key Types |
 | --- | --- |
-| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `SharedTransitionBlock`, `TransitionBranch`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolationRecord`, `CorrelationOffenceRecord` |
+| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
 | `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
-| `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `GraphViolationRecord`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
+| `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
 
 Every `BrainFsmError` subclass exposes a stable `err.code` (`BrainFsmErrorCode`) string discriminant alongside `instanceof`. Across mixed ESM/CJS or bundled module graphs where separate copies of a package can exist, check `typeof err === "object" && err !== null && "code" in err` (for example `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`).
 
-`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the user supplies the payload. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
+`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the caller supplies the payload. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
 
 ## License
 

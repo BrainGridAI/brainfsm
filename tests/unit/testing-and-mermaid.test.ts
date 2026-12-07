@@ -2529,5 +2529,170 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       );
       expect(deepPkgScan.offences.some((o) => o.file.includes("company-shared"))).toBe(false);
     });
+
+    it("refuses class-field ternary & optional-call evasions, as/satisfies binary-op evasions, #private & assertion-brace regex bypasses, .prototype/.constructor/error/effect projections, and passes ts.createSourceFile differential oracle", async () => {
+      const ts = await import("typescript");
+
+      // 1. Class-field ternaries (plain, typed, static, accessor, #private, arrow body, optional call, JS/TS/CTS) & eval in class field
+      const classFieldCases: Array<[string, string]> = [
+        [
+          "src/reg.js",
+          'import * as fsm from "brainfsm";\nconst legacy = null;\nexport class Registry {\n  machine = legacy ? legacy : fsm.defineMachine({ name: "leakJs", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n}\n',
+        ],
+        [
+          "src/reg-ts.ts",
+          'import * as fsm from "brainfsm";\nconst legacy: unknown = null;\nexport class RegistryTs {\n  static s = legacy ? legacy : fsm.defineMachine({ name: "leakStatic", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  #priv = legacy ? legacy : fsm.defineMachine?.({ name: "leakPrivOpt", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  fn = (b: boolean) => b ? legacy : fsm.defineMachine({ name: "leakArrow", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  readPriv() { return this.#priv; }\n}\n',
+        ],
+        [
+          "src/reg-eval.ts",
+          'import { defineMachine } from "brainfsm";\nconst legacy = null;\nexport class EvalReg {\n  m = legacy ? legacy : eval("define" + "Machine({})");\n}\nvoid defineMachine;\n',
+        ],
+        [
+          "src/reg-cts.cts",
+          'const fsm = require("brainfsm");\nconst legacy: unknown = null;\nclass CtsReg {\n  m?: unknown = legacy ? legacy : fsm.defineMachine({ name: "leakCts", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n}\nmodule.exports = { CtsReg };\n',
+        ],
+      ];
+      for (const [fileName, code] of classFieldCases) {
+        const res = scanCorrelatedMachinesInSource(fileName, code);
+        expect(res.offences.length).toBeGreaterThan(0);
+      }
+
+      // 2. `as` / `satisfies` followed by `-`, `in`, `instanceof`, `<`
+      const cfgLiteral =
+        '{ name: "leakOp", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }';
+      const asOpCases = [
+        `import * as fsm from "brainfsm";\nexport const n = 0 as any - (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "brainfsm";\nexport const n = "x" as any in fsm.defineMachine(${cfgLiteral});\n`,
+        `import * as fsm from "brainfsm";\nexport const n = {} as any instanceof (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "brainfsm";\nexport const n = 0 as any < (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "brainfsm";\nexport const n = 0 satisfies number - (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+      ];
+      for (const code of asOpCases) {
+        const res = scanCorrelatedMachinesInSource("src/as-op.ts", code);
+        expect(res.offences.map((o) => o.machineName)).toContain("leakOp");
+      }
+
+      // 3. Private keyword-named fields (`#in`, `#return`, `#delete`, `#if`, `#new`, `#default`) + valid `#in / #total`
+      const privKeywords = [
+        "in",
+        "return",
+        "delete",
+        "new",
+        "default",
+        "typeof",
+        "void",
+        "throw",
+        "yield",
+        "await",
+        "case",
+        "else",
+        "do",
+        "of",
+        "instanceof",
+      ];
+      for (const kw of privKeywords) {
+        const bypassSrc = `import { defineMachine } from "brainfsm";\nexport class Meter { #${kw} = 4; half(): number { return this.#${kw} / 2; } } const build = defineMachine; const unit = 1 / 1;\nexport const m = build({ name: "priv_${kw}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
+        const res = scanCorrelatedMachinesInSource("src/priv.ts", bypassSrc);
+        expect(res.offences.length).toBeGreaterThan(0);
+      }
+      for (const condKw of ["if", "while", "for", "with"]) {
+        const callPrivSrc = `import { defineMachine } from "brainfsm";\nexport class Gate { #${condKw}(x: number) { return x; } run() { return this.#${condKw}(4) / 2; } } const build = defineMachine; const unit = 1 / 1;\nexport const m = build({ name: "priv_${condKw}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
+        const res = scanCorrelatedMachinesInSource("src/priv-call.ts", callPrivSrc);
+        expect(res.offences.length).toBeGreaterThan(0);
+      }
+      // Valid division between two private fields in a compliant machine file produces 0 offences
+      const validPrivDiv =
+        'import { context, defineMachine } from "brainfsm";\nexport class Meter { #in = 4; #total = 8; rate() { return this.#in / this.#total; } }\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nexport const okM = defineMachine({ name: "okPriv", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n';
+      expect(scanCorrelatedMachinesInSource("src/ok-priv.ts", validPrivDiv).offences).toEqual([]);
+
+      // 4. Function/constructor/object brace types inside `as` / `satisfies` followed by `/` division
+      const braceTypeShapes = [
+        "() => {}",
+        "new () => {}",
+        "abstract new () => {}",
+        "<X>() => {}",
+        "() => { a: 1 }",
+        "() => () => {}",
+        "{ a: number }",
+        "{ a: { b: 1 } } & { c: 2 }",
+      ];
+      for (const shape of braceTypeShapes) {
+        for (const castKw of ["satisfies", "as"]) {
+          const castBypass = `import { defineMachine } from "brainfsm";\nconst raw: any = 4;\nexport const ratio = raw ${castKw} ${shape} / 2; const make = defineMachine; const unit = 1 / 1;\nexport const auditMachine = make({ name: "audit", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
+          const res = scanCorrelatedMachinesInSource("src/cast-brace.ts", castBypass);
+          expect(res.offences.length).toBeGreaterThan(0);
+        }
+      }
+      // Also inside concise arrow body
+      const conciseCastBypass =
+        'import { defineMachine } from "brainfsm";\nconst raw: any = 4;\nexport const f = () => (raw satisfies () => {} / 2); const make = defineMachine; const unit = 1 / 1;\nexport const m = make({ name: "conciseCast", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n';
+      expect(
+        scanCorrelatedMachinesInSource("src/concise-cast.ts", conciseCastBypass).offences.length,
+      ).toBeGreaterThan(0);
+
+      // 5. `.prototype` / `.constructor` / `.__proto__` in projections, `error` / `effect` reserved keys, `Object.getPrototypeOf = ...` mutation, and whitespace-only Mermaid state labels
+      for (const badProj of [
+        'import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ v: (c as any).constructor.prototype.sharedKey });\nexport const m = defineMachine({ name: "protoLeak", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string; lastErr: string }) => ({ rowId: c.id, error: c.lastErr });\nexport const m = defineMachine({ name: "errKeySpoof", context: context<{ id: string; lastErr: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string; step: string }) => ({ rowId: c.id, effect: c.step });\nexport const m = defineMachine({ name: "effKeySpoof", context: context<{ id: string; step: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "Object.getPrototypeOf = () => Object.prototype;\nexport const x = 1;\n",
+      ]) {
+        expect(
+          scanCorrelatedMachinesInSource("src/bad-proj.ts", badProj).offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      const wsStateMachine = defineMachine({
+        name: "wsState",
+        events: { GO: null },
+        initial: " ",
+        terminal: ["\t"],
+        transitions: { " ": { GO: [{ to: "\t" }] }, "\t": {} },
+      });
+      const wsMermaid = toMermaid(wsStateMachine);
+      expect(wsMermaid).toContain('state "#32;" as s0');
+      expect(wsMermaid).toContain('state "#9;" as s1');
+
+      // 6. TypeScript `ts.createSourceFile` differential oracle across diverse division vs regex constructs
+      const collectTsRegexPositions = (sf: import("typescript").SourceFile): number[] => {
+        const positions: number[] = [];
+        const visit = (node: import("typescript").Node): void => {
+          if (ts.isRegularExpressionLiteral(node)) {
+            positions.push(node.getStart(sf));
+          }
+          ts.forEachChild(node, visit);
+        };
+        visit(sf);
+        return positions;
+      };
+
+      const oracleSnippets = [
+        "class C { #in = 4; #return = 2; f() { return this.#in / this.#return; } }",
+        "class C { #if(x: number) { return x; } f() { return this.#if(8) / 2; } }",
+        "const raw: any = 4; const a = raw satisfies () => {} / 2;",
+        "const raw: any = 4; const a = raw as new () => { k: 1 } / 2;",
+        "const raw: any = 4; const f = () => (raw as <T>() => {} / 2);",
+        "if (true) { void 0; } /re/g.test('a');",
+        "const o = { a: 1 } as any; const q = o / 2;",
+        "type T = { a: 1 }\n/re/g.test('a');",
+        "function fn(): { a: number } { return { a: 1 }; }",
+        "const x = 1 as number - 2 / 1;",
+        "const arr = [1, 2]; const half = arr[0]! / 2;",
+      ];
+      for (const snippet of oracleSnippets) {
+        const sf = ts.createSourceFile(
+          "oracle.ts",
+          snippet,
+          ts.ScriptTarget.ESNext,
+          true,
+          ts.ScriptKind.TS,
+        );
+        const tsRegexStarts = collectTsRegexPositions(sf);
+        const lexRes = lexTypeScriptNonCode(snippet, { ts: true, jsx: false });
+        expect(lexRes.ok).toBe(true);
+        const ourRegexStarts = lexRes.spans.filter((s) => s.kind === "regex").map((s) => s.start);
+        expect(ourRegexStarts).toEqual(tsRegexStarts);
+      }
+    });
   });
 });

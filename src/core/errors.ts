@@ -15,10 +15,10 @@ export interface EffectFailure<Effect extends string = string> {
   readonly error: unknown;
 }
 
-export interface GraphViolationRecord {
+export interface GraphViolation<State extends string = string, Event extends string = string> {
   readonly kind: "UNREACHABLE_STATE" | "TRAP_STATE" | "SHADOWED_BRANCH" | "UNUSED_EVENT";
-  readonly state?: string | undefined;
-  readonly event?: string | undefined;
+  readonly state?: State | undefined;
+  readonly event?: Event | undefined;
   readonly branchIndex?: number | undefined;
   readonly message: string;
 }
@@ -165,8 +165,8 @@ export class EffectsFailedError<Result = unknown> extends BrainFsmError<"EFFECTS
 export class MachineVerificationError extends BrainFsmError<"MACHINE_VERIFICATION_FAILED"> {
   /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
-  declare readonly violations: readonly GraphViolationRecord[];
-  constructor(machineName: string, violations: readonly GraphViolationRecord[]) {
+  declare readonly violations: readonly GraphViolation[];
+  constructor(machineName: string, violations: readonly GraphViolation[]) {
     super(
       "MACHINE_VERIFICATION_FAILED",
       violations.map((v) => s(v.message)).join("; "),

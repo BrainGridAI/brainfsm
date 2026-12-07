@@ -17,16 +17,13 @@
   "typesVersions": {
     "*": {
       "runner": [
-        "./dist/runner/index.d.mts",
-        "./dist/runner/index.d.cts"
+        "./dist/runner/index.d.mts"
       ],
       "testing": [
-        "./dist/testing/index.d.mts",
-        "./dist/testing/index.d.cts"
+        "./dist/testing/index.d.mts"
       ],
       "mermaid": [
-        "./dist/mermaid/index.d.mts",
-        "./dist/mermaid/index.d.cts"
+        "./dist/mermaid/index.d.mts"
       ]
     }
   },

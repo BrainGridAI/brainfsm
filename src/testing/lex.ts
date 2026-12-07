@@ -1851,7 +1851,19 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         topFn.conciseDepth = null;
         braceKind = "block";
         allowRegexAfterBrace = true;
-      } else if (topFn !== undefined && topFn.braceLevel === null && topFn.seenParams) {
+      } else if (
+        tsEnabled &&
+        inTypeAssertionDepth !== null &&
+        depthBeforeBrace >= inTypeAssertionDepth
+      ) {
+        allowRegexAfterBrace = false;
+        braceKind = "type";
+      } else if (
+        topFn !== undefined &&
+        topFn.braceLevel === null &&
+        topFn.conciseDepth === null &&
+        topFn.seenParams
+      ) {
         if (
           topFn.typeBraceDepth > 0 ||
           prevSigToken === ":" ||
@@ -2286,9 +2298,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       if (topFnAtWord?.awaitingArrowBody) {
         topFnAtWord.awaitingArrowBody = false;
       }
-      // Property access (`o.of`, `o.return`, `stats.new`, `o?.in`) is never a keyword;
+      // Property access (`o.of`, `o.return`, `stats.new`, `o?.in`, `this.#in`, `#return`) is never a keyword;
       // `of` is only a regex-preceding keyword at the top level of a `for (...)` header.
-      if (prevSigToken === "." || prevSigToken === "?.") {
+      if (prevSigToken === "." || prevSigToken === "?." || prevSigToken === "#") {
         asyncInExprPos = false;
         pendingAsyncArrowIdent = false;
         pendingAsyncBeforeAngle = false;

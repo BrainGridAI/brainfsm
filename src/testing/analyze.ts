@@ -1,5 +1,5 @@
 import {
-  type GraphViolationRecord,
+  type GraphViolation,
   InvalidMachineDefinitionError,
   MachineVerificationError,
 } from "../core/errors.js";
@@ -13,17 +13,17 @@ import { unwrapDefinedMachine } from "../core/verify-internal.js";
 
 const freeze = Object.freeze;
 
+export type { GraphViolation } from "../core/errors.js";
+
 export interface VerifyMachineOptions<State extends string> {
   readonly allowUnreachable?: readonly NoInfer<State>[] | undefined;
 }
 
-export type GraphViolation = GraphViolationRecord;
-
-export interface MachineAnalysis<State extends string, _Event extends string = string> {
+export interface MachineAnalysis<State extends string, Event extends string = string> {
   readonly machineName: string;
   readonly reachableStates: readonly State[];
   readonly allowedUnreachableStates: readonly State[];
-  readonly violations: readonly GraphViolation[];
+  readonly violations: readonly GraphViolation<State, Event>[];
 }
 
 export function analyzeMachine<M extends AnyMachine>(
@@ -31,6 +31,7 @@ export function analyzeMachine<M extends AnyMachine>(
   options?: VerifyMachineOptions<MachineState<M>>,
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
   type State = MachineState<M>;
+  type Event = MachineEvent<M>;
 
   const verified = unwrapDefinedMachine(
     machine,
@@ -92,14 +93,14 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   }
 
-  const violations: GraphViolation[] = [];
+  const violations: GraphViolation<State, Event>[] = [];
 
   for (const state of statesCopy) {
     if (!reachableSet.has(state) && !allowSet.has(state)) {
       violations.push(
         freeze({
           kind: "UNREACHABLE_STATE",
-          state,
+          state: state as State,
           message: `State "${state}" is unreachable from initial state "${initialVal}"`,
         }),
       );
@@ -128,7 +129,7 @@ export function analyzeMachine<M extends AnyMachine>(
         violations.push(
           freeze({
             kind: "TRAP_STATE",
-            state,
+            state: state as State,
             message: `Non-terminal trap state "${state}" has no path to any terminal state`,
           }),
         );
@@ -143,7 +144,7 @@ export function analyzeMachine<M extends AnyMachine>(
         violations.push(
           freeze({
             kind: "TRAP_STATE",
-            state,
+            state: state as State,
             message: `Trap state "${state}" has no outgoing edge to another state`,
           }),
         );
@@ -175,8 +176,8 @@ export function analyzeMachine<M extends AnyMachine>(
           violations.push(
             freeze({
               kind: "SHADOWED_BRANCH",
-              state: b.from,
-              event: b.event,
+              state: b.from as State,
+              event: b.event as Event,
               branchIndex: b.branchIndex,
               message: `Shadowed branch index ${b.branchIndex} on ("${b.from}", "${b.event}") after unguarded branch ${unguardedIdx}`,
             }),
@@ -195,7 +196,7 @@ export function analyzeMachine<M extends AnyMachine>(
       violations.push(
         freeze({
           kind: "UNUSED_EVENT",
-          event,
+          event: event as Event,
           message: `Unused event "${event}" has 0 declared transitions`,
         }),
       );

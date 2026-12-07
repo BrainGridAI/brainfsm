@@ -22,8 +22,11 @@ const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
 const toStr = CONTEXT_MARKER.toString;
 const wsAdd = WeakSet.prototype.add;
-const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
-let REGISTRY = gDesc && !(gDesc.writable || gDesc.configurable) ? gDesc.value : 0;
+let REGISTRY: unknown;
+try {
+  const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
+  REGISTRY = gDesc && !(gDesc.writable || gDesc.configurable) ? gDesc.value : 0;
+} catch {}
 if (!(REGISTRY instanceof WeakSet) || Object.getPrototypeOf(REGISTRY) !== WeakSet.prototype) {
   REGISTRY = new WeakSet();
   try {

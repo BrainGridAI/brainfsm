@@ -2,13 +2,12 @@ export {
   BrainFsmError,
   type BrainFsmErrorCode,
   type CorrelationOffenceRecord,
-  type GraphViolationRecord,
+  type GraphViolation,
   MachineCorrelationError,
   MachineVerificationError,
 } from "../core/errors.js";
 export {
   analyzeMachine,
-  type GraphViolation,
   type MachineAnalysis,
   type VerifyMachineOptions,
   verifyMachine,

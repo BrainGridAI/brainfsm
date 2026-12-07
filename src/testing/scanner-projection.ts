@@ -1,4 +1,4 @@
-import { MAX_CORRELATION_KEYS, PROTECTED_SET } from "./scanner-rules.js";
+import { MAX_CORRELATION_KEYS, PROTECTED_SET, RUNNER_RESERVED_KEY_SET } from "./scanner-rules.js";
 import {
   type CodeToken,
   findMatchingIndex,
@@ -260,6 +260,9 @@ function isValidMemberValueExpr(
     const prop = exprTokens[idx + 1];
     if (op.text !== "." && op.text !== "?.") return false;
     if (prop?.kind !== "id") return false;
+    if (prop.text === "prototype" || prop.text === "constructor" || prop.text === "__proto__") {
+      return false;
+    }
     propDepth += 1;
     idx += 2;
   }
@@ -337,7 +340,7 @@ function validateProjectionObjectTokens(
     if (OBJECT_PROTO_KEY_SET.has(keyName)) {
       return `Object.prototype key "${keyName}" is refused in correlation projection`;
     }
-    if (PROTECTED_SET.has(keyName)) {
+    if (PROTECTED_SET.has(keyName) || RUNNER_RESERVED_KEY_SET.has(keyName)) {
       return `protected key "${keyName}" is reserved for engine and request telemetry`;
     }
     if (seenKeys.has(keyName)) {
@@ -1031,7 +1034,7 @@ function isPrefixUpdateBefore(tokens: readonly CodeToken[], idx: number): boolea
   return (p1 === "+" && p2 === "+") || (p1 === "-" && p2 === "-");
 }
 
-function isAssignmentOrUpdateAfter(tokens: readonly CodeToken[], idx: number): boolean {
+export function isAssignmentOrUpdateAfter(tokens: readonly CodeToken[], idx: number): boolean {
   const n1 = tokens[idx + 1]?.text ?? "";
   const n2 = tokens[idx + 2]?.text ?? "";
   const n3 = tokens[idx + 3]?.text ?? "";

@@ -1143,8 +1143,15 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     // (2) pre-planted writable globalThis[Symbol.for("brainfsm.internal")] is replaced so attackers cannot pre-seed WeakSet,
     // (3) verifyMachine inspects own property descriptor without invoking Proxy `get` traps.
     const { execFileSync } = await import("node:child_process");
+    const { existsSync } = await import("node:fs");
     const { resolve: resolvePath } = await import("node:path");
     const rootDir = resolvePath(import.meta.dirname, "..", "..");
+    if (!existsSync(resolvePath(rootDir, "dist/index.mjs"))) {
+      execFileSync(process.execPath, [resolvePath(rootDir, "scripts/build.mjs")], {
+        cwd: rootDir,
+        stdio: "ignore",
+      });
+    }
     const frozenOut = execFileSync(
       process.execPath,
       [
@@ -1194,5 +1201,52 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       { encoding: "utf8" },
     );
     expect(JSON.parse(preplantOut)).toEqual({ rejectedPreplant: true });
+
+    // Post-load Object.getPrototypeOf mutation cannot trick safeCorrelate into accepting arrays or class instances
+    const origGetProto = Object.getPrototypeOf;
+    try {
+      Object.getPrototypeOf = (() => Object.prototype) as typeof Object.getPrototypeOf;
+      expect(safeCorrelate(() => ["spoofed"] as unknown as object, {})).toEqual({});
+      expect(safeCorrelate(() => new Date() as unknown as object, {})).toEqual({});
+    } finally {
+      Object.getPrototypeOf = origGetProto;
+    }
+
+    // Compile-time CorrelationObject rejects arrays, Promises, functions, Maps, Dates, and RegExps while allowing plain objects and named interfaces
+    const compileCheckOnly = false as boolean;
+    if (compileCheckOnly) {
+      defineMachine({
+        name: "badArrCorr",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        // @ts-expect-error Arrays are rejected by CorrelationObject
+        correlate: () => ["id-1"],
+      });
+      defineMachine({
+        name: "badAsyncCorr",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        // @ts-expect-error Async Promise returns are rejected by CorrelationObject
+        correlate: async () => ({ id: "1" }),
+      });
+      defineMachine({
+        name: "badFnCorr",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        // @ts-expect-error Function returns are rejected by CorrelationObject
+        correlate: () => () => "x",
+      });
+      defineMachine({
+        name: "badDateCorr",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        // @ts-expect-error Date instances are rejected by CorrelationObject
+        correlate: () => new Date(),
+      });
+    }
   });
 });

@@ -71,6 +71,14 @@ export interface SharedTransitionBlock<
   };
 }
 
+export type CorrelationObject = object & {
+  readonly [Symbol.iterator]?: never;
+  readonly [Symbol.toStringTag]?: never;
+  readonly [Symbol.toPrimitive]?: never;
+  readonly [Symbol.match]?: never;
+  readonly [Symbol.hasInstance]?: never;
+};
+
 export interface MachineConfig<
   Ctx,
   EventsMap extends EventsRecord,
@@ -91,7 +99,7 @@ export interface MachineConfig<
     };
   };
   readonly shared?: readonly SharedTransitionBlock<State, EventsMap, Ctx, Effect>[] | undefined;
-  readonly correlate?: ((ctx: Ctx) => object) | undefined;
+  readonly correlate?: ((ctx: Ctx) => CorrelationObject) | undefined;
 }
 
 export type TransitionSuccess<State extends string, Event extends string, Effect extends string> = {

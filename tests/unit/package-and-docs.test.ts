@@ -1088,9 +1088,9 @@ export function startEsmWorker(m: typeof CjsMachineType) {
         readFileSync(join(process.cwd(), "package.json"), "utf8"),
       ) as Record<string, unknown>;
       const tv = (rawPkg.typesVersions as Record<string, Record<string, string[]>>)["*"];
-      expect(tv?.runner).toEqual(["./dist/runner/index.d.mts", "./dist/runner/index.d.cts"]);
-      expect(tv?.testing).toEqual(["./dist/testing/index.d.mts", "./dist/testing/index.d.cts"]);
-      expect(tv?.mermaid).toEqual(["./dist/mermaid/index.d.mts", "./dist/mermaid/index.d.cts"]);
+      expect(tv?.runner).toEqual(["./dist/runner/index.d.mts"]);
+      expect(tv?.testing).toEqual(["./dist/testing/index.d.mts"]);
+      expect(tv?.mermaid).toEqual(["./dist/mermaid/index.d.mts"]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

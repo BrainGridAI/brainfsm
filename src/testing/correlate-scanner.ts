@@ -7,10 +7,12 @@ import { type LexResult, lexTypeScriptNonCode } from "./lex.js";
 import { collectDefineMachineAliases } from "./scanner-aliases.js";
 import {
   collectParamListSpans,
+  isAssignmentOrUpdateAfter,
   isProjectionNameShadowed,
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
+  BUILTIN_PROTOTYPE_OWNERS,
   decodeCodePointEscapes,
   EXPRESSION_PREFIX_KEYWORDS,
   escapeRegExp,
@@ -387,7 +389,7 @@ function inspectComputedBracketBase(
   return null;
 }
 
-export function scanCorrelatedMachinesInSourceInternal(
+function scanCorrelatedMachinesInSourceInternal(
   file: string,
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
@@ -490,9 +492,12 @@ function scanLexedCorrelatedMachines(
     };
   }
 
+  const isJsOnlyFile = /\.(?:cjs|mjs|js|jsx)$/i.test(file);
   const tokens = tokenizeCleanCode(lexed.code, lexed.stringLiterals);
-  const paramSpans = collectParamListSpans(tokens, lexed.code);
-  const typeIndices = collectTypeTokenIndices(tokens, lexed.code, paramSpans);
+  const paramSpans = isJsOnlyFile ? [] : collectParamListSpans(tokens, lexed.code);
+  const typeIndices = isJsOnlyFile
+    ? new Set<number>()
+    : collectTypeTokenIndices(tokens, lexed.code, paramSpans);
   const aliases = collectDefineMachineAliases(tokens, typeIndices, {
     knownMachineSpecifiers,
   });
@@ -534,6 +539,14 @@ function scanLexedCorrelatedMachines(
       `(?:${nsAlt})(?:${wsOrComment}\\))*${wsOrComment}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
     );
   }
+  const suspiciousRegexParts = [
+    ...suspiciousSpanRegexParts,
+    `(?:=|[,:(]|=>|\\breturn)\\s*(?:${directAlt})(?![\\w$])`,
+  ];
+  if (nsAlt.length > 0) {
+    suspiciousRegexParts.push(`(?:=|[,:(]|=>|\\breturn)\\s*(?:${nsAlt})(?![\\w$])`);
+  }
+  const suspiciousRegexTokenPattern = new RegExp(`(?:${suspiciousRegexParts.join("|")})`);
   const suspiciousSpanPattern = new RegExp(`(?<![\\w$])(?:${suspiciousSpanRegexParts.join("|")})`);
   const stringMachineConfigPattern = new RegExp(
     `(?<![\\w$])(?:${stringMachineConfigParts.join("|")})`,
@@ -541,7 +554,22 @@ function scanLexedCorrelatedMachines(
 
   for (const span of lexed.spans) {
     if (!hasMachineImport) break;
-    if (span.kind === "regex" || span.kind === "jsx-text") {
+    if (span.kind === "regex") {
+      const rawSlice = source.slice(span.start, span.end);
+      const decodedSlice = decodeCodePointEscapes(rawSlice);
+      if (
+        suspiciousRegexTokenPattern.test(rawSlice) ||
+        suspiciousRegexTokenPattern.test(decodedSlice)
+      ) {
+        offences.push({
+          file,
+          machineName: "<lexer-parity>",
+          reason:
+            "defineMachine or module namespace token found inside regex span (refusing ambiguous syntax)",
+        });
+        break;
+      }
+    } else if (span.kind === "jsx-text") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
       if (suspiciousSpanPattern.test(rawSlice) || suspiciousSpanPattern.test(decodedSlice)) {
@@ -671,7 +699,12 @@ function scanLexedCorrelatedMachines(
     if (!tok) continue;
 
     if (tok.kind === "id") {
-      if (FORBIDDEN_DYNAMIC_EXEC_IDS.has(tok.text) && !typeIndices.has(i)) {
+      const afterExecAngle = skipBalancedAngleBrackets(
+        tokens,
+        tokens[i + 1]?.text === "?." ? i + 2 : i + 1,
+      );
+      const isDirectExecCall = tokens[afterExecAngle]?.text === "(";
+      if (FORBIDDEN_DYNAMIC_EXEC_IDS.has(tok.text) && (!typeIndices.has(i) || isDirectExecCall)) {
         const prev = tokens[i - 1]?.text;
         const isObjPropKey = tokens[i + 1]?.text === ":" && (prev === "{" || prev === ",");
         const isNonGlobalEvalMethod =
@@ -691,9 +724,12 @@ function scanLexedCorrelatedMachines(
       }
 
       // `Function` constructor/reference outside TypeScript type position (allow `{ Function: ... }` key, `v instanceof Function`, and `proto === Function.prototype` / `proto !== Function.prototype`)
-      if (tok.text === "Function" && !typeIndices.has(i)) {
-        const prev = tokens[i - 1]?.text;
-        const nextAfterFn = tokens[i + 1]?.text;
+      const prevForFn = tokens[i - 1]?.text;
+      const nextAfterFn = tokens[i + 1]?.text;
+      const isForcedRuntimeFn =
+        prevForFn === "new" || nextAfterFn === "(" || nextAfterFn === "?." || nextAfterFn === "[";
+      if (tok.text === "Function" && (!typeIndices.has(i) || isForcedRuntimeFn)) {
+        const prev = prevForFn;
         const isObjPropKey = nextAfterFn === ":" && (prev === "{" || prev === ",");
         const isInstanceofCheck =
           prev === "instanceof" &&
@@ -934,6 +970,24 @@ function scanLexedCorrelatedMachines(
         }
       }
 
+      // Intrinsic constructor/namespace static method tampering (`Object.getPrototypeOf = ...`, `Reflect.get = ...`, `delete Object.getPrototypeOf`)
+      if (
+        tok.kind === "id" &&
+        !typeIndices.has(i) &&
+        BUILTIN_PROTOTYPE_OWNERS.has(tok.text) &&
+        tokens[i + 1]?.text === "." &&
+        tokens[i + 2]?.kind === "id" &&
+        tokens[i + 2]?.text !== "prototype" &&
+        (isAssignmentOrUpdateAfter(tokens, i + 2) || tokens[i - 1]?.text === "delete")
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason: `"${tok.text}.${tokens[i + 2]?.text}" mutation refused in correlation-audited source`,
+        });
+        continue;
+      }
+
       // `.prototype` tampering (`WeakSet.prototype.has = ...`, `const W = WeakSet; W.prototype.has = ...`, `Object.defineProperty(W.prototype, ...)`)
       if (
         tok.kind === "id" &&
@@ -1138,12 +1192,20 @@ function scanLexedCorrelatedMachines(
   const accountedCallNameIndices = new Set<number>();
   const accountedNamespaceIndices = new Set<number>();
 
+  const findCallOpenParen = (afterNameIdx: number): number => {
+    const afterOpt = tokens[afterNameIdx]?.text === "?." ? afterNameIdx + 1 : afterNameIdx;
+    const afterGen = skipBalancedAngleBrackets(tokens, afterOpt);
+    const afterGenOpt = tokens[afterGen]?.text === "?." ? afterGen + 1 : afterGen;
+    return tokens[afterGenOpt]?.text === "(" ? afterGenOpt : -1;
+  };
+
   // Locate every valid direct or member call to `defineMachine` (or tracked alias)
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok?.kind !== "id") continue;
 
     let callNameIdx = -1;
+    let openParen = -1;
 
     if (
       aliases.directNames.has(tok.text) &&
@@ -1152,38 +1214,41 @@ function scanLexedCorrelatedMachines(
       tokens[i - 1]?.text !== "?."
     ) {
       const prev = tokens[i - 1]?.text;
-      // Allow `typeof defineMachine` inside TypeScript type annotations (e.g. `Parameters<typeof defineMachine>[0]`)
-      if (typeIndices.has(i) && prev === "typeof") {
+      const directParen = findCallOpenParen(i + 1);
+      // Allow `typeof defineMachine` inside TypeScript type annotations (e.g. `Parameters<typeof defineMachine>[0]`) when not called
+      if (typeIndices.has(i) && prev === "typeof" && directParen === -1) {
         accountedCallNameIndices.add(i);
         continue;
       }
-      const openParenCand = skipBalancedAngleBrackets(tokens, i + 1);
-      if (tokens[openParenCand]?.text === "(" && prev !== "function" && prev !== "class") {
+      if (directParen !== -1 && prev !== "function" && prev !== "class") {
         callNameIdx = i;
+        openParen = directParen;
         accountedCallNameIndices.add(i);
       }
     } else if (aliases.namespaceNames.has(tok.text) && !aliases.declarationTokenIndices.has(i)) {
       const prev = tokens[i - 1]?.text;
-      // Allow `typeof fsm` / `typeof fsm.defineMachine` and qualified TypeScript types (`fsm.Machine<...>`)
+      const dot = tokens[i + 1]?.text;
+      const member = tokens[i + 2];
+      const nsParen =
+        (dot === "." || dot === "?.") && member?.kind === "id" ? findCallOpenParen(i + 3) : -1;
+      // Never skip runtime calls (`fsm.defineMachine(...)` or `fsm.defineMachine?.(...)`) even if misclassified into `typeIndices`
       if (
+        nsParen === -1 &&
         typeIndices.has(i) &&
-        (prev === "typeof" ||
-          (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id" && typeIndices.has(i + 2)))
+        (prev === "typeof" || (dot === "." && member?.kind === "id" && typeIndices.has(i + 2)))
       ) {
         accountedNamespaceIndices.add(i);
-        if (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id" && typeIndices.has(i + 2)) {
+        if (dot === "." && member?.kind === "id" && typeIndices.has(i + 2)) {
           accountedCallNameIndices.add(i + 2);
         }
         continue;
       }
-      const dot = tokens[i + 1]?.text;
-      const member = tokens[i + 2];
       if ((dot === "." || dot === "?.") && member?.kind === "id") {
         if (member.text === "defineMachine") {
-          const openParenCand = skipBalancedAngleBrackets(tokens, i + 3);
-          if (tokens[openParenCand]?.text === "(") {
+          if (nsParen !== -1) {
             accountedNamespaceIndices.add(i);
             callNameIdx = i + 2;
+            openParen = nsParen;
             accountedCallNameIndices.add(callNameIdx);
           }
         } else if (
@@ -1199,17 +1264,17 @@ function scanLexedCorrelatedMachines(
       (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
       tokens[i - 2]?.text === ")"
     ) {
-      const openParenCand = skipBalancedAngleBrackets(tokens, i + 1);
-      if (tokens[openParenCand]?.text === "(") {
+      const chainedParen = findCallOpenParen(i + 1);
+      if (chainedParen !== -1) {
         callNameIdx = i;
+        openParen = chainedParen;
         accountedCallNameIndices.add(i);
       }
     }
 
-    if (callNameIdx === -1) continue;
+    if (callNameIdx === -1 || openParen === -1) continue;
 
     checkedMachines++;
-    const openParen = skipBalancedAngleBrackets(tokens, callNameIdx + 1);
     const closeParen = findMatchingIndex(tokens, openParen, "(", ")");
     if (closeParen === -1) {
       offences.push({
@@ -1373,6 +1438,8 @@ const DEFAULT_INCLUDE_EXTENSIONS: readonly string[] = [
 const DEFAULT_EXCLUDE_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "__tests__"]);
 
 const MAX_PACKAGE_WRAPPER_PROBE_FILES = 64;
+const FAST_SPECIFIER_RE =
+  /\b(?:from|import)\s*["']([^"'\r\n]{1,256})["']|\b(?:import|require)\s*\(\s*["']([^"'\r\n]{1,256})["']\s*\)/g;
 
 function extractModuleSpecifiersFast(sourceText: string): {
   readonly relative: string[];
@@ -1381,9 +1448,7 @@ function extractModuleSpecifiersFast(sourceText: string): {
 } {
   const relativeSpecs = new Set<string>();
   const bareSpecs = new Set<string>();
-  const re =
-    /\b(?:from|import)\s*["']([^"'\r\n]{1,256})["']|\b(?:import|require)\s*\(\s*["']([^"'\r\n]{1,256})["']\s*\)/g;
-  for (let m = re.exec(sourceText); m !== null; m = re.exec(sourceText)) {
+  for (const m of sourceText.matchAll(FAST_SPECIFIER_RE)) {
     const raw = m[1] ?? m[2] ?? "";
     const spec = stripModuleQueryAndHash(raw);
     if (spec.length === 0 || spec.length > 256) continue;

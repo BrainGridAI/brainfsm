@@ -3,6 +3,7 @@ import { MAX_CORRELATION_KEYS, PROTECTED_KEYS } from "../core/correlate.js";
 export { MAX_CORRELATION_KEYS };
 
 export const PROTECTED_SET: ReadonlySet<string> = new Set<string>(PROTECTED_KEYS);
+export const RUNNER_RESERVED_KEY_SET: ReadonlySet<string> = new Set<string>(["error", "effect"]);
 
 export function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

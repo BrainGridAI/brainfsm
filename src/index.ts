@@ -4,6 +4,7 @@ export * from "./core/machine.js";
 export type {
   AnyMachine,
   ContextMarker,
+  CorrelationObject,
   EventPayload,
   EventsRecord,
   GuardInput,

@@ -151,7 +151,7 @@ export function evaluateXStateStep(row: { status: string; synthAttempts: number 
 }
 ```
 
-`changed = nextSnap.value !== row.status` fails on self-transitions (`SYNTHESIZING -> SYNTHESIZING`), where `nextSnap.value === row.status`. Telling an applied self-edge from an ignored invalid event requires reading XState action descriptors or transition definitions by hand. `@xstate/fsm` is deprecated.
+`changed = nextSnap.value !== row.status` fails on self-transitions (`SYNTHESIZING -> SYNTHESIZING`), where `nextSnap.value === row.status`. Read XState action descriptors or transition definitions directly to distinguish an applied self-edge from an ignored invalid event. `@xstate/fsm` is deprecated.
 
 ### 3. `robot3` (`1.4.0`)
 

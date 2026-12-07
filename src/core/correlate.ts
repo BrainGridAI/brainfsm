@@ -31,6 +31,7 @@ export type CorrelationPrimitive = string | number | boolean | null;
 
 export const MAX_CORRELATION_KEYS = 32;
 
+const getProto = Object.getPrototypeOf;
 const SKIP_KEYS: ReadonlySet<string> = new Set<string>([
   ...PROTECTED_KEYS,
   "__proto__",
@@ -47,7 +48,7 @@ export const safeCorrelate = <Ctx>(
   try {
     const c = correlate(ctx);
     if (!c || typeof c !== "object") return {};
-    const p = Object.getPrototypeOf(c);
+    const p = getProto(c);
     if (p !== Object.prototype && p !== null) {
       try {
         if (toStr.call(c) === "[object Promise]") (c as Promise<unknown>).catch(() => {});

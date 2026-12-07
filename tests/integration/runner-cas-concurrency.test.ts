@@ -1876,13 +1876,41 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       ).rejects.toThrow(TypeError);
       expect(missingCtxLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
 
-      // Malformed compareAndSet return shapes (including current snapshot missing `ctx`) throw TypeError and log Adapter failed
+      // Undeclared database state string in load() or compareAndSet current throws TypeError ("Adapter failed")
+      const undeclaredLoadLogs = createSpyLogger();
+      const undeclaredLoadRunner = createRunner(payloadMachine, {
+        logger: undeclaredLoadLogs,
+        adapter: {
+          async load() {
+            return {
+              state: "LEGACY_REMOVED" as "A",
+              ctx: { id: "p-1" },
+              row: { id: "p-1" },
+            };
+          },
+          async compareAndSet() {
+            return { applied: true, row: { id: "p-1" } };
+          },
+        },
+      });
+      await expect(
+        undeclaredLoadRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
+      ).rejects.toThrow(TypeError);
+      expect(undeclaredLoadLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(
+        true,
+      );
+
+      // Malformed compareAndSet return shapes (including current snapshot missing `ctx` or undeclared `state`) throw TypeError and log Adapter failed
       for (const malformedCas of [
         null,
         { applied: "yes" },
         { applied: 1 },
         { applied: false, current: 42 },
         { applied: false, current: { state: "A" } },
+        {
+          applied: false,
+          current: { state: "LEGACY_REMOVED", ctx: { id: "p-1" }, row: { id: "p-1" } },
+        },
       ]) {
         const casLogs = createSpyLogger();
         const badCasRunner = createRunner(payloadMachine, {
@@ -1913,7 +1941,12 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         events: { GO: null },
         initial: "A",
         transitions: { A: { GO: [{ to: "B", effects: ["MUTATE_AND_FAIL"] }] }, B: {} },
-        correlate: (c) => ({ rowId: c.id, ["__proto__"]: "proto-tag" }),
+        correlate: (c) => ({
+          rowId: c.id,
+          error: "spoofed-stale-error",
+          effect: "spoofed-effect",
+          ["__proto__"]: "proto-tag",
+        }),
       });
       const mutLogs = createSpyLogger();
       const mutRow = { id: "clean-id\nFORGED_META_LINE" };
@@ -1949,10 +1982,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       ).toBe(false);
       const committedMeta = mutLogs.infos[0]?.meta;
       expect(committedMeta?.rowId).toBe("clean-id FORGED_META_LINE");
+      expect("error" in (committedMeta ?? {})).toBe(false);
+      expect("effect" in (committedMeta ?? {})).toBe(false);
       expect(Object.getPrototypeOf(committedMeta)).toBe(Object.prototype);
       expect(typeof committedMeta?.hasOwnProperty).toBe("function");
       expect(Object.getOwnPropertyDescriptor(committedMeta, "__proto__")).toBeUndefined();
       expect(mutLogs.errors[0]?.meta?.rowId).toBe("clean-id FORGED_META_LINE");
+      expect(mutLogs.errors[0]?.meta?.effect).toBe("MUTATE_AND_FAIL");
       expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\n");
       expect(String(mutLogs.errors[0]?.meta?.error ?? "")).not.toContain("\r");
 

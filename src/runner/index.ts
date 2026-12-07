@@ -501,8 +501,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     fields: Record<string, unknown>,
   ): void => {
     if (!logger) return;
+    const filteredCorr: Record<string, CorrelationPrimitive> = Object.create(null);
+    for (const k of Object.keys(corr)) {
+      if (k !== "error" && k !== "effect") {
+        filteredCorr[k] = corr[k] as CorrelationPrimitive;
+      }
+    }
     safeLog(level, message, {
-      ...corr,
+      ...filteredCorr,
       machineName,
       ...fields,
     });

@@ -63,7 +63,9 @@ function escapeDirectionKeyword(text: string): string {
 }
 
 function escapeMermaidQuotedLabel(value: string): string {
-  if (value.length === 0) return "#32;";
+  if (value.trim().length === 0) {
+    return value.length === 0 ? "#32;" : Array.from(value, (c) => `#${c.charCodeAt(0)};`).join("");
+  }
   const needsColonEntity = /style|classdef/i.test(value);
   const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\r\n\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
