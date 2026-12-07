@@ -1310,6 +1310,51 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           `import * as lib from "data:text/javascript,export%20const%20x=1";
            void lib;`,
         ],
+        [
+          "ternaryFunctionEvasion",
+          `const F = Math.random() > 2 ? 0 : Function;
+           void F;`,
+        ],
+        [
+          "logicalOrFunctionEvasion",
+          `const F = 0 || Function;
+           void F;`,
+        ],
+        [
+          "logicalAndFunctionEvasion",
+          `const F = 1 && Function;
+           void F;`,
+        ],
+        [
+          "contextualAsCallFunctionEvasion",
+          `const as = <T>(x: T): T => x;
+           const F = as(Function);
+           void F;`,
+        ],
+        [
+          "asiTypeLinebreakFunctionEvasion",
+          `const type = 1;
+           type
+           const F = Function;
+           void type; void F;`,
+        ],
+        [
+          "comparisonGenericSpoofFunctionEvasion",
+          `let F: unknown;
+           const a = 0;
+           const ok = a < (F = Function as unknown as number) > (0 as unknown as boolean);
+           void ok; void F;`,
+        ],
+        [
+          "paramDefaultTernaryFunctionEvasion",
+          `function sneak(x = 0 ? 0 : Function) { return x; }
+           void sneak;`,
+        ],
+        [
+          "nonNullAssertionComputedConstructorEvasion",
+          `const F = (() => {})!["con" + "structor"];
+           void F;`,
+        ],
       ] as const) {
         expect(
           scanCorrelatedMachinesInSource(`${label}.ts`, src).offences.length,
@@ -1317,18 +1362,22 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ).toBeGreaterThan(0);
       }
 
-      // Indexed access types, numeric array indices, Symbol.<ident>, and process.env.FLAG pass cleanly
+      // Indexed access types, Function type annotations, numeric array indices, Symbol.<ident>, and process.env.FLAG pass cleanly
       const validIndexedTypesAndNumeric = scanCorrelatedMachinesInSource(
         "valid-indexed-types.ts",
         `import { defineMachine } from "brainfsm";
-         interface Ctx { id: string; tags: readonly string[] }
+         interface Ctx { id: string; tags: readonly string[]; cb?: Function }
          type RowId = Ctx["id"];
+         type HandlerUnion = { f: Function } | Function | Array<Function>;
+         class Holder { fn?: Function; }
+         export function wrapFn(fn: Function): void { void fn; }
          const firstTag = (items: Ctx["tags"]): RowId | undefined => items[0];
          const iterKey = { [Symbol.iterator]: function* () { yield 1; } };
          const flag = process.env.FEATURE_FLAG;
          export const corr = (c: Ctx) => ({ rowId: c.id });
          export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
-         void firstTag; void iterKey; void flag;`,
+         const u: HandlerUnion | null = null;
+         void firstTag; void iterKey; void flag; void Holder; void u;`,
       );
       expect(validIndexedTypesAndNumeric).toEqual({ checkedMachines: 1, offences: [] });
 
