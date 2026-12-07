@@ -200,5 +200,16 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     } finally {
       delete (Object.prototype as Record<string, unknown>).poisonedCorrKey;
     }
+
+    // Intentional asymmetry with RUNNER_RESERVED_KEY_SET: core safeCorrelate strips only the 21 K3 keys
+    // so standalone callers can project "error" or "effect", whereas the static scanner (RUNNER_RESERVED_KEY_SET)
+    // and runner logWithCorrelation strip/win over "error" and "effect" on runner telemetry events.
+    expect(
+      safeCorrelate(() => ({ error: "boom", effect: "step", rowId: "r-99" }), inputCtx),
+    ).toEqual({
+      error: "boom",
+      effect: "step",
+      rowId: "r-99",
+    });
   });
 });

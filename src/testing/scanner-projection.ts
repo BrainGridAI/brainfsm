@@ -334,6 +334,9 @@ function validateProjectionObjectTokens(
     }
 
     const keyName = first.text;
+    if (keyName.length === 0 || /[^\x20-\x7e]/.test(keyName) || keyName.trim() !== keyName) {
+      return `non-ASCII, control-character, or whitespace-padded key "${keyName}" is refused in correlation projection`;
+    }
     if (keyName === "__proto__") {
       return 'prototype-mutating key "__proto__" is refused in correlation projection';
     }
@@ -1028,17 +1031,11 @@ export function collectParamListSpans(
   return spans;
 }
 
-function isPrefixUpdateBefore(tokens: readonly CodeToken[], idx: number): boolean {
-  const p1 = tokens[idx - 1]?.text;
-  const p2 = tokens[idx - 2]?.text;
-  return (p1 === "+" && p2 === "+") || (p1 === "-" && p2 === "-");
-}
-
-export function isAssignmentOrUpdateAfter(tokens: readonly CodeToken[], idx: number): boolean {
-  const n1 = tokens[idx + 1]?.text ?? "";
-  const n2 = tokens[idx + 2]?.text ?? "";
-  const n3 = tokens[idx + 3]?.text ?? "";
-  const n4 = tokens[idx + 4]?.text ?? "";
+function isDirectAssignmentOrUpdateAt(tokens: readonly CodeToken[], opIdx: number): boolean {
+  const n1 = tokens[opIdx]?.text ?? "";
+  const n2 = tokens[opIdx + 1]?.text ?? "";
+  const n3 = tokens[opIdx + 2]?.text ?? "";
+  const n4 = tokens[opIdx + 3]?.text ?? "";
 
   // `=` (but not `==` or `===`)
   if (n1 === "=" && n2 !== "=") return true;
@@ -1064,6 +1061,144 @@ export function isAssignmentOrUpdateAfter(tokens: readonly CodeToken[], idx: num
   if (n1 === ">" && n2 === ">" && n3 === ">" && n4 === "=") return true;
 
   return false;
+}
+
+function findMatchingOpenParenBefore(tokens: readonly CodeToken[], closeIdx: number): number {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    const t = tokens[i]?.text;
+    if (t === ")") depth++;
+    else if (t === "(") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function isPureLhsWrapperPrefix(
+  tokens: readonly CodeToken[],
+  openParenIdx: number,
+  targetIdx: number,
+): boolean {
+  let m = openParenIdx + 1;
+  while (m < targetIdx) {
+    const mt = tokens[m]?.text;
+    if (mt === "(") {
+      m++;
+      continue;
+    }
+    if (mt === "<") {
+      const afterAngle = skipBalancedAngleBrackets(tokens, m);
+      if (afterAngle > m && afterAngle <= targetIdx) {
+        m = afterAngle;
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+function unwrapAssignmentTargetLeft(tokens: readonly CodeToken[], idx: number): number {
+  let p = idx - 1;
+  while (p >= 0) {
+    if (tokens[p]?.text === "(") {
+      p--;
+      continue;
+    }
+    if (tokens[p]?.text === ">") {
+      let ad = 0;
+      let openAngle = -1;
+      for (let q = p; q >= 0; q--) {
+        const qt = tokens[q]?.text;
+        if (qt === ">") ad++;
+        else if (qt === "<") {
+          ad--;
+          if (ad === 0) {
+            openAngle = q;
+            break;
+          }
+        }
+      }
+      if (openAngle !== -1 && skipBalancedAngleBrackets(tokens, openAngle) === p + 1) {
+        p = openAngle - 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return p;
+}
+
+function unwrapAssignmentTargetRight(tokens: readonly CodeToken[], idx: number): number {
+  let k = idx + 1;
+  while (k < tokens.length) {
+    const t = tokens[k]?.text ?? "";
+    // Non-null assertion `!` (not `!=` / `!==` where `=` is immediately adjacent at `pos + 1`)
+    if (
+      t === "!" &&
+      !(tokens[k + 1]?.text === "=" && tokens[k + 1]?.pos === (tokens[k]?.pos ?? -2) + 1)
+    ) {
+      k++;
+      continue;
+    }
+    if (t === "as" || t === "satisfies") {
+      k++;
+      let bd = 0;
+      let pd = 0;
+      let kd = 0;
+      let ad = 0;
+      while (k < tokens.length) {
+        const ct = tokens[k]?.text ?? "";
+        if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+          if (
+            ct === ")" ||
+            ct === "]" ||
+            ct === "}" ||
+            ct === "," ||
+            ct === ";" ||
+            ct === "in" ||
+            ct === "of" ||
+            isDirectAssignmentOrUpdateAt(tokens, k)
+          ) {
+            break;
+          }
+        }
+        if (ct === "{") bd++;
+        else if (ct === "}") bd = Math.max(0, bd - 1);
+        else if (ct === "(") pd++;
+        else if (ct === ")") pd = Math.max(0, pd - 1);
+        else if (ct === "[") kd++;
+        else if (ct === "]") kd = Math.max(0, kd - 1);
+        else if (ct === "<" && skipBalancedAngleBrackets(tokens, k) > k) ad++;
+        else if (ct === ">" && ad > 0) ad--;
+        k++;
+      }
+      continue;
+    }
+    if (t === ")") {
+      const openP = findMatchingOpenParenBefore(tokens, k);
+      if (openP !== -1 && openP < idx && isPureLhsWrapperPrefix(tokens, openP, idx)) {
+        k++;
+        continue;
+      }
+    }
+    break;
+  }
+  return k;
+}
+
+function isPrefixUpdateBefore(tokens: readonly CodeToken[], idx: number): boolean {
+  const p = unwrapAssignmentTargetLeft(tokens, idx);
+  const p1 = tokens[p]?.text;
+  const p2 = tokens[p - 1]?.text;
+  return (p1 === "+" && p2 === "+") || (p1 === "-" && p2 === "-");
+}
+
+export function isAssignmentOrUpdateAfter(tokens: readonly CodeToken[], idx: number): boolean {
+  const afterIdx = unwrapAssignmentTargetRight(tokens, idx);
+  return isDirectAssignmentOrUpdateAt(tokens, afterIdx);
 }
 
 function patternBindsIdentifier(
@@ -1174,14 +1309,17 @@ export function isProjectionNameShadowed(
       return true;
     }
 
-    // Bare loop variable `for (corr of ...)` / `for (corr in ...)` / `for await (corr of ...)`
-    if (
-      prev === "(" &&
-      (next === "of" || next === "in") &&
-      (tokens[i - 2]?.text === "for" ||
-        (tokens[i - 2]?.text === "await" && tokens[i - 3]?.text === "for"))
-    ) {
-      return true;
+    // Loop variable `for (corr of ...)` / `for ((corr as any) of ...)` / `for (corr in ...)` / `for await (corr of ...)`
+    const afterTargetIdx = unwrapAssignmentTargetRight(tokens, i);
+    const afterTargetText = tokens[afterTargetIdx]?.text;
+    if (afterTargetText === "of" || afterTargetText === "in") {
+      const beforeTargetIdx = unwrapAssignmentTargetLeft(tokens, i);
+      if (
+        tokens[beforeTargetIdx]?.text === "for" ||
+        (tokens[beforeTargetIdx]?.text === "await" && tokens[beforeTargetIdx - 1]?.text === "for")
+      ) {
+        return true;
+      }
     }
 
     // Parameter binding inside any function/arrow/method/catch parameter list
@@ -1234,8 +1372,8 @@ export function isProjectionNameShadowed(
     const closeIdx = findMatchingIndex(tokens, i, opener, closer);
     if (closeIdx === -1) continue;
 
-    // Check if followed by `=` (or `: Type =` on `const/let/var`), `of`, or `in`
-    let afterClose = closeIdx + 1;
+    // Check if followed by `=` (or `: Type =` / `as any =` / `)`), `of`, or `in`
+    let afterClose = unwrapAssignmentTargetRight(tokens, closeIdx);
     if (
       (prev === "const" || prev === "let" || prev === "var") &&
       tokens[afterClose]?.text === ":"

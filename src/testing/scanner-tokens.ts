@@ -277,6 +277,7 @@ export function collectTypeTokenIndices(
             if (
               tokens[k]?.kind === "id" &&
               TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+              !(kt === "import" && tokens[k + 1]?.text === "(") &&
               !TYPE_MODIFIER_KEYWORDS.has(kt) &&
               tokens[k - 1]?.text !== "." &&
               tokens[k - 1]?.text !== ":" &&
@@ -481,6 +482,7 @@ export function collectTypeTokenIndices(
             if (
               tokens[k]?.kind === "id" &&
               TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+              !(kt === "import" && tokens[k + 1]?.text === "(") &&
               !TYPE_MODIFIER_KEYWORDS.has(kt) &&
               tokens[k - 1]?.text !== "."
             ) {
@@ -570,6 +572,7 @@ export function collectTypeTokenIndices(
           if (
             tokens[k]?.kind === "id" &&
             TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+            !(kt === "import" && tokens[k + 1]?.text === "(") &&
             !TYPE_MODIFIER_KEYWORDS.has(kt) &&
             tokens[k - 1]?.text !== "."
           ) {
@@ -787,6 +790,7 @@ export function collectTypeTokenIndices(
           if (
             tokens[k]?.kind === "id" &&
             TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+            !(kt === "import" && tokens[k + 1]?.text === "(") &&
             !TYPE_MODIFIER_KEYWORDS.has(kt) &&
             tokens[k - 1]?.text !== "."
           ) {

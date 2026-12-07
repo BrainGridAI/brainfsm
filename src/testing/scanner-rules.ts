@@ -58,6 +58,25 @@ export const FORBIDDEN_DYNAMIC_EXEC_IDS: ReadonlySet<string> = new Set([
   "getOwnPropertySymbols",
 ]);
 
+export const DYNAMIC_MODULE_OR_CODE_LOADER_IDS: ReadonlySet<string> = new Set([
+  "eval",
+  "Function",
+  "AsyncFunction",
+  "GeneratorFunction",
+  "AsyncGeneratorFunction",
+  "createRequire",
+  "getBuiltinModule",
+  "dlopen",
+  "_linkedBinding",
+  "mainModule",
+  "runInThisContext",
+  "runInNewContext",
+  "runInContext",
+  "compileFunction",
+  "_load",
+  "_compile",
+]);
+
 export const BUILTIN_PROTOTYPE_OWNERS: ReadonlySet<string> = new Set([
   "Object",
   "Function",
@@ -182,6 +201,11 @@ export function isForbiddenSourceImportSpecifier(spec: string): boolean {
     /\.(?:test|spec)(?:\.[cm]?[jt]sx?)?$/i.test(clean) ||
     /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(clean)
   );
+}
+
+export function isJsonModuleSpecifier(spec: string): boolean {
+  const clean = stripModuleQueryAndHash(spec);
+  return /\.json$/i.test(clean);
 }
 
 export function isStaticAssetSpecifier(spec: string): boolean {

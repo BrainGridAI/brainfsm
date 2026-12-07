@@ -13,6 +13,7 @@ import {
 } from "./scanner-projection.js";
 import {
   BUILTIN_PROTOTYPE_OWNERS,
+  DYNAMIC_MODULE_OR_CODE_LOADER_IDS,
   decodeCodePointEscapes,
   EXPRESSION_PREFIX_KEYWORDS,
   escapeRegExp,
@@ -115,15 +116,29 @@ function inspectConfigObjectTokens(
     }
 
     if (
-      (first.text === "get" || first.text === "set" || first.text === "async") &&
-      entry[1] !== undefined &&
-      entry[1].text !== ":"
+      first.text === "*" ||
+      ((first.text === "get" || first.text === "set" || first.text === "async") &&
+        entry[1] !== undefined &&
+        entry[1].text !== ":")
     ) {
-      const maybeKey = entry[1]?.text ?? "";
+      let keyIdx = 1;
+      if (first.text === "async" && entry[keyIdx]?.text === "*") {
+        keyIdx++;
+      }
+      const maybeKeyTok = entry[keyIdx];
+      if (maybeKeyTok?.text === "[") {
+        errorReason = "computed property key refused in defineMachine({...}) config";
+        correlateRef = null;
+        continue;
+      }
+      const maybeKey = maybeKeyTok?.text ?? "";
       if (maybeKey === "correlate") {
         correlateCount++;
+        correlateRef = null;
         errorReason =
-          "getter/setter/method on correlate refused; reference a named exported projection";
+          correlateCount > 1
+            ? "duplicate correlate key in defineMachine({...}) config"
+            : "getter/setter/method on correlate refused; reference a named exported projection";
       } else {
         errorReason = "getter/setter/method refused on top-level defineMachine({...}) config";
       }
@@ -137,6 +152,7 @@ function inspectConfigObjectTokens(
       if (first.text === "correlate") {
         correlateCount++;
         if (correlateCount > 1) {
+          correlateRef = null;
           errorReason = "duplicate correlate key in defineMachine({...}) config";
           continue;
         }
@@ -156,17 +172,23 @@ function inspectConfigObjectTokens(
       continue;
     }
 
-    if (first.kind === "id" && first.text === "correlate") {
-      correlateCount++;
-      if (correlateCount > 1) {
-        errorReason = "duplicate correlate key in defineMachine({...}) config";
-        continue;
-      }
-      if (entry.length === 1) {
-        correlateRef = "correlate";
-      } else {
-        errorReason =
-          "method shorthand on correlate refused; reference a named exported projection";
+    if (first.kind === "id" || first.kind === "str") {
+      if (first.text === "correlate") {
+        correlateCount++;
+        if (correlateCount > 1) {
+          correlateRef = null;
+          errorReason = "duplicate correlate key in defineMachine({...}) config";
+          continue;
+        }
+        if (first.kind === "id" && entry.length === 1) {
+          correlateRef = "correlate";
+        } else {
+          correlateRef = null;
+          errorReason =
+            "method shorthand on correlate refused; reference a named exported projection";
+        }
+      } else if (entry[1]?.text === "(" || entry[1]?.text === "<") {
+        errorReason = "getter/setter/method refused on top-level defineMachine({...}) config";
       }
     }
   }
@@ -258,6 +280,52 @@ function bracketContainsSuspiciousKeyExpr(
   return false;
 }
 
+function isUnaliasedGlobalThisBase(
+  tokens: readonly CodeToken[],
+  openBracketIdx: number,
+  typeIndices: ReadonlySet<number>,
+): boolean {
+  let b = openBracketIdx - 1;
+  if (tokens[b]?.text === "?.") b--;
+  while (b >= 0 && tokens[b]?.text === "!") b--;
+  if (
+    tokens[b]?.text === "globalThis" &&
+    tokens[b - 1]?.text !== "." &&
+    tokens[b - 1]?.text !== "?."
+  ) {
+    return true;
+  }
+  if (tokens[b]?.text === ")") {
+    let pd = 1;
+    let openP = b - 1;
+    while (openP >= 0 && pd > 0) {
+      if (tokens[openP]?.text === ")") pd++;
+      else if (tokens[openP]?.text === "(") pd--;
+      openP--;
+    }
+    const groupOpen = openP + 1;
+    const prevBeforeGroup = tokens[groupOpen - 1];
+    if (
+      prevBeforeGroup?.kind === "id" &&
+      prevBeforeGroup.text !== "return" &&
+      prevBeforeGroup.text !== "throw" &&
+      prevBeforeGroup.text !== "typeof" &&
+      prevBeforeGroup.text !== "void"
+    ) {
+      return false;
+    }
+    if (tokens[groupOpen + 1]?.text !== "globalThis") return false;
+    for (let m = groupOpen + 2; m < b; m++) {
+      const mt = tokens[m]?.text;
+      if (mt !== "as" && mt !== "satisfies" && mt !== "!" && !typeIndices.has(m)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 function inspectComputedBracketBase(
   tokens: readonly CodeToken[],
   openBracketIdx: number,
@@ -267,6 +335,7 @@ function inspectComputedBracketBase(
     readonly starNamespaceNames: ReadonlySet<string>;
     readonly defaultImportNames: ReadonlySet<string>;
     readonly globalContainerAliases: ReadonlySet<string>;
+    readonly shadowedGlobalTokenIndices: ReadonlySet<number>;
     readonly localFunctionNames: ReadonlySet<string>;
   },
   closeBracketIdx: number,
@@ -314,7 +383,7 @@ function inspectComputedBracketBase(
       if (mt.text === "=>" || mt.text === "function") {
         return "computed bracket access on inline function expression refused";
       }
-      if (mt.kind === "id") {
+      if (mt.kind === "id" && !taintedSets.shadowedGlobalTokenIndices.has(m)) {
         if (
           taintedSets.directNames.has(mt.text) ||
           taintedSets.namespaceNames.has(mt.text) ||
@@ -378,9 +447,10 @@ function inspectComputedBracketBase(
       return `computed bracket call on "${baseName}" refused`;
     }
     if (
-      taintedSets.globalContainerAliases.has(baseName) ||
-      GLOBAL_CONTAINER_ROOTS.has(baseName) ||
-      baseName === "process"
+      !taintedSets.shadowedGlobalTokenIndices.has(b) &&
+      (taintedSets.globalContainerAliases.has(baseName) ||
+        GLOBAL_CONTAINER_ROOTS.has(baseName) ||
+        baseName === "process")
     ) {
       return `computed bracket access on "${baseName}" refused`;
     }
@@ -394,10 +464,11 @@ function scanCorrelatedMachinesInSourceInternal(
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
 ): CorrelatedMachinesScanReport {
-  const isJsOnlyFile = /\.(?:cjs|mjs|js|jsx)$/i.test(file);
-  const isAmbiguousJsxExt = /\.(?:cjs|mjs|js)$/i.test(file);
-  const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(file);
-  const cjs = /\.(?:cjs|cts)$/i.test(file);
+  const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
+  const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
+  const isAmbiguousJsxExt = /\.(?:cjs|mjs|js)$/i.test(file) || isNonStandardExt;
+  const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(file) || isNonStandardExt;
+  const cjs = /\.(?:cjs|cts)$/i.test(file) || isNonStandardExt;
 
   if (isAmbiguousJsxExt && source.includes("<")) {
     const lexNoJsx = lexTypeScriptNonCode(source, {
@@ -492,7 +563,7 @@ function scanLexedCorrelatedMachines(
     };
   }
 
-  const isJsOnlyFile = /\.(?:cjs|mjs|js|jsx)$/i.test(file);
+  const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const tokens = tokenizeCleanCode(lexed.code, lexed.stringLiterals);
   const paramSpans = isJsOnlyFile ? [] : collectParamListSpans(tokens, lexed.code);
   const typeIndices = isJsOnlyFile
@@ -546,8 +617,13 @@ function scanLexedCorrelatedMachines(
   if (nsAlt.length > 0) {
     suspiciousRegexParts.push(`(?:=|[,:(]|=>|\\breturn)\\s*(?:${nsAlt})(?![\\w$])`);
   }
+  const suspiciousJsxTagParts = [`<${wsOrComment}(?:${directAlt})(?![\\w$])`];
+  if (nsAlt.length > 0) {
+    suspiciousJsxTagParts.push(`<${wsOrComment}(?:${nsAlt})${wsOrComment}\\.`);
+  }
   const suspiciousRegexTokenPattern = new RegExp(`(?:${suspiciousRegexParts.join("|")})`);
   const suspiciousSpanPattern = new RegExp(`(?<![\\w$])(?:${suspiciousSpanRegexParts.join("|")})`);
+  const suspiciousJsxTagPattern = new RegExp(`(?:${suspiciousJsxTagParts.join("|")})`);
   const stringMachineConfigPattern = new RegExp(
     `(?<![\\w$])(?:${stringMachineConfigParts.join("|")})`,
   );
@@ -572,7 +648,12 @@ function scanLexedCorrelatedMachines(
     } else if (span.kind === "jsx-text") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
-      if (suspiciousSpanPattern.test(rawSlice) || suspiciousSpanPattern.test(decodedSlice)) {
+      if (
+        suspiciousSpanPattern.test(rawSlice) ||
+        suspiciousSpanPattern.test(decodedSlice) ||
+        suspiciousJsxTagPattern.test(rawSlice) ||
+        suspiciousJsxTagPattern.test(decodedSlice)
+      ) {
         offences.push({
           file,
           machineName: "<lexer-parity>",
@@ -694,6 +775,7 @@ function scanLexedCorrelatedMachines(
     correlationBodyRanges.some(([s, e]) => tokIdx >= s && tokIdx <= e);
 
   // Runtime reflection / dynamic code execution guard
+  const flaggedCallOpenParens = new Set<number>();
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (!tok) continue;
@@ -714,6 +796,7 @@ function scanLexedCorrelatedMachines(
           !GLOBAL_CONTAINER_ROOTS.has(tokens[i - 2]?.text ?? "") &&
           !aliases.globalContainerAliases.has(tokens[i - 2]?.text ?? "");
         if (!isObjPropKey && !isNonGlobalEvalMethod) {
+          if (isDirectExecCall) flaggedCallOpenParens.add(afterExecAngle);
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
@@ -838,6 +921,7 @@ function scanLexedCorrelatedMachines(
           if (tok.text === "apply" || tok.text === "construct") {
             if (objBase.text === "Reflect" || aliases.globalContainerAliases.has(objBase.text)) {
               // Allow `fn.apply(this, args)` on ordinary identifiers, only refuse `Reflect` / global container aliases
+              flaggedCallOpenParens.add(i + 1);
               offences.push({
                 file,
                 machineName: "<dynamic-evasion>",
@@ -879,6 +963,7 @@ function scanLexedCorrelatedMachines(
                 }
               }
               if (suspiciousGet && topCommaCount >= 1) {
+                flaggedCallOpenParens.add(i + 1);
                 offences.push({
                   file,
                   machineName: "<dynamic-evasion>",
@@ -891,40 +976,200 @@ function scanLexedCorrelatedMachines(
         }
       }
 
-      // `Symbol.for(...)` forgery / dynamic key check and computed `Symbol[...]` prohibition
-      if (
-        tok.text === "Symbol" &&
-        !typeIndices.has(i) &&
-        tokens[i - 1]?.text !== "." &&
-        tokens[i - 1]?.text !== "?."
-      ) {
-        if (tokens[i + 1]?.text === "[" || tokens[i + 1]?.text === "?.[") {
-          offences.push({
-            file,
-            machineName: "<symbol-forgery>",
-            reason: "computed bracket access on Symbol refused in correlation-audited source",
-          });
-          continue;
-        }
-        if (
-          (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
-          tokens[i + 2]?.text === "for"
-        ) {
-          const openFor = tokens[i + 3]?.text === "(" ? i + 3 : -1;
-          const closeFor = openFor !== -1 ? findMatchingIndex(tokens, openFor, "(", ")") : -1;
-          const argTok = openFor !== -1 ? tokens[openFor + 1] : undefined;
+      // `Symbol` / `Symbol.for(...)` forgery, destructuring, aliasing, and `globalThis.Symbol` prohibition
+      if (tok.text === "Symbol" && !typeIndices.has(i)) {
+        const prevSym = tokens[i - 1]?.text;
+        if (prevSym === "." || prevSym === "?.") {
+          const symBase = tokens[i - 2];
           if (
-            closeFor !== openFor + 2 ||
-            argTok?.kind !== "str" ||
-            argTok.text === "brainfsm.internal"
+            symBase?.kind === "id" &&
+            (GLOBAL_CONTAINER_ROOTS.has(symBase.text) ||
+              aliases.globalContainerAliases.has(symBase.text))
           ) {
             offences.push({
               file,
               machineName: "<symbol-forgery>",
               reason:
-                "dynamic or reserved Symbol.for(...) call refused in correlation-audited source",
+                'accessing ".Symbol" on global container refused in correlation-audited source',
             });
             continue;
+          }
+        } else if (
+          prevSym !== "typeof" &&
+          !(tokens[i + 1]?.text === ":" && (prevSym === "{" || prevSym === ","))
+        ) {
+          const isDirectSymbolCall = tokens[i + 1]?.text === "(";
+          const symMember = tokens[i + 2]?.text ?? "";
+          const isSafeWellKnownSymbol =
+            tokens[i + 1]?.text === "." &&
+            tokens[i + 2]?.kind === "id" &&
+            symMember !== "for" &&
+            symMember !== "keyFor" &&
+            symMember !== "constructor" &&
+            symMember !== "prototype" &&
+            !isAssignmentOrUpdateAfter(tokens, i + 2);
+          let isSafeSymbolForLiteral = false;
+          if (tokens[i + 1]?.text === "." && symMember === "for" && tokens[i + 3]?.text === "(") {
+            const closeFor = findMatchingIndex(tokens, i + 3, "(", ")");
+            const argTok = tokens[i + 4];
+            if (
+              closeFor === i + 5 &&
+              argTok?.kind === "str" &&
+              argTok.text !== "brainfsm.internal"
+            ) {
+              isSafeSymbolForLiteral = true;
+            }
+          }
+          if (!isDirectSymbolCall && !isSafeWellKnownSymbol && !isSafeSymbolForLiteral) {
+            offences.push({
+              file,
+              machineName: "<symbol-forgery>",
+              reason:
+                "dynamic, aliased, or reserved Symbol/Symbol.for(...) access refused in correlation-audited source",
+            });
+            continue;
+          }
+        }
+      }
+
+      // Refuse passing a global root (`globalThis`, `global`, `window`, `self`, or alias `g`) as a bare argument into a call (`pick(globalThis, S)`)
+      if (
+        tok.kind === "id" &&
+        !typeIndices.has(i) &&
+        !aliases.shadowedGlobalTokenIndices.has(i) &&
+        aliases.pureGlobalRootAliases.has(tok.text) &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        tokens[i - 1]?.text !== "typeof" &&
+        !(
+          tokens[i + 1]?.text === ":" &&
+          (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",")
+        ) &&
+        tokens[i + 1]?.text !== "." &&
+        tokens[i + 1]?.text !== "?." &&
+        tokens[i + 1]?.text !== "[" &&
+        tokens[i + 1]?.text !== "?.["
+      ) {
+        // Walk outward across `(globalThis as T)` to see if this expression is an argument inside a call `fn(..., globalThis, ...)`
+        let scanRight = i + 1;
+        while (scanRight < tokens.length) {
+          const rt = tokens[scanRight]?.text;
+          if (rt === "!" && tokens[scanRight + 1]?.text !== "=") {
+            scanRight++;
+            continue;
+          }
+          if (rt === "as" || rt === "satisfies") {
+            scanRight++;
+            let rbd = 0;
+            let rpd = 0;
+            let rkd = 0;
+            let rad = 0;
+            while (scanRight < tokens.length) {
+              const ct = tokens[scanRight]?.text ?? "";
+              if (
+                rbd === 0 &&
+                rpd === 0 &&
+                rkd === 0 &&
+                rad === 0 &&
+                (ct === "," || ct === ")" || ct === "[" || ct === "." || ct === "?." || ct === ";")
+              ) {
+                break;
+              }
+              if (ct === "{") rbd++;
+              else if (ct === "}") rbd = Math.max(0, rbd - 1);
+              else if (ct === "(") rpd++;
+              else if (ct === ")") rpd = Math.max(0, rpd - 1);
+              else if (ct === "[") rkd++;
+              else if (ct === "]") rkd = Math.max(0, rkd - 1);
+              else if (ct === "<" && skipBalancedAngleBrackets(tokens, scanRight) > scanRight)
+                rad++;
+              else if (ct === ">" && rad > 0) rad--;
+              scanRight++;
+            }
+            continue;
+          }
+          break;
+        }
+        const afterGlobalExpr = tokens[scanRight]?.text;
+        if (afterGlobalExpr === "," || afterGlobalExpr === ")") {
+          // Check if the enclosing `(` belongs to a function/method call
+          let pd = 0;
+          let bd = 0;
+          let kd = 0;
+          let openCallP = -1;
+          for (let back = i - 1; back >= 0; back--) {
+            const bt = tokens[back]?.text;
+            if (bt === ")") pd++;
+            else if (bt === "(") {
+              if (pd === 0) {
+                if (bd === 0 && kd === 0) openCallP = back;
+                break;
+              }
+              pd--;
+            } else if (bt === "}") bd++;
+            else if (bt === "{") {
+              if (bd === 0) break;
+              bd--;
+            } else if (bt === "]") kd++;
+            else if (bt === "[") {
+              if (kd === 0) break;
+              kd--;
+            }
+          }
+          if (openCallP > 0 && !flaggedCallOpenParens.has(openCallP)) {
+            let calleeIdx = openCallP - 1;
+            if (tokens[calleeIdx]?.text === ">") {
+              let ad = 0;
+              for (let q = calleeIdx; q >= 0; q--) {
+                if (tokens[q]?.text === ">") ad++;
+                else if (tokens[q]?.text === "<") {
+                  ad--;
+                  if (ad === 0) {
+                    if (skipBalancedAngleBrackets(tokens, q) === openCallP) {
+                      calleeIdx = q - 1;
+                    }
+                    break;
+                  }
+                }
+              }
+            }
+            if (tokens[calleeIdx]?.text === "?.") calleeIdx--;
+            const calleeTok = tokens[calleeIdx];
+            const isControlKeyword =
+              calleeTok?.kind === "id" &&
+              (calleeTok.text === "if" ||
+                calleeTok.text === "while" ||
+                calleeTok.text === "for" ||
+                calleeTok.text === "switch" ||
+                calleeTok.text === "catch" ||
+                calleeTok.text === "function" ||
+                EXPRESSION_PREFIX_KEYWORDS.has(calleeTok.text));
+            if (
+              !isControlKeyword &&
+              (calleeTok?.kind === "id" ||
+                calleeTok?.text === ")" ||
+                calleeTok?.text === "]" ||
+                calleeTok?.text === "!")
+            ) {
+              // Ensure `(globalThis as T)[SYM]` is not flagged when `)` is followed by `[` or `.`
+              const closeGroup =
+                afterGlobalExpr === ")" ? findMatchingIndex(tokens, openCallP, "(", ")") : -1;
+              const afterCloseGroup = closeGroup !== -1 ? tokens[closeGroup + 1]?.text : undefined;
+              const isGroupingBeforeAccess =
+                afterGlobalExpr === ")" &&
+                (afterCloseGroup === "[" ||
+                  afterCloseGroup === "?.[" ||
+                  afterCloseGroup === "." ||
+                  afterCloseGroup === "?.");
+              if (!isGroupingBeforeAccess) {
+                offences.push({
+                  file,
+                  machineName: "<dynamic-evasion>",
+                  reason: `passing global container "${tok.text}" as a call argument refused in correlation-audited source`,
+                });
+                continue;
+              }
+            }
           }
         }
       }
@@ -1049,6 +1294,7 @@ function scanLexedCorrelatedMachines(
         (GLOBAL_CONTAINER_ROOTS.has(tokens[i - 2]?.text ?? "") ||
           aliases.globalContainerAliases.has(tokens[i - 2]?.text ?? ""))
       ) {
+        flaggedCallOpenParens.add(i + 1);
         offences.push({
           file,
           machineName: "<dynamic-evasion>",
@@ -1093,6 +1339,7 @@ function scanLexedCorrelatedMachines(
             }
           }
           if (suspiciousRefl) {
+            flaggedCallOpenParens.add(i + 1);
             offences.push({
               file,
               machineName: "<dynamic-evasion>",
@@ -1144,16 +1391,65 @@ function scanLexedCorrelatedMachines(
           });
           continue;
         }
-        if (
-          isSimpleNumericIndex(tokens, i, closeB) ||
-          isSimpleSymbolKey(tokens, i, closeB, safeSymbolConstNames)
-        ) {
+        const afterClose = tokens[closeB + 1]?.text;
+        const isDirectBracketCall =
+          afterClose === "(" || (afterClose === "?." && tokens[closeB + 2]?.text === "(");
+        let baseEndIdx = tokens[i - 1]?.text === "?." ? i - 2 : i - 1;
+        while (baseEndIdx >= 0 && tokens[baseEndIdx]?.text === "!") baseEndIdx--;
+        const rawBaseTok = tokens[baseEndIdx];
+        let isBrainfsmBindingBase =
+          rawBaseTok?.kind === "id" &&
+          (aliases.directNames.has(rawBaseTok.text) ||
+            aliases.namespaceNames.has(rawBaseTok.text) ||
+            aliases.starNamespaceNames.has(rawBaseTok.text));
+        if (!isBrainfsmBindingBase && rawBaseTok?.text === ")") {
+          let pd = 1;
+          let openP = baseEndIdx - 1;
+          while (openP >= 0 && pd > 0) {
+            if (tokens[openP]?.text === ")") pd++;
+            else if (tokens[openP]?.text === "(") pd--;
+            openP--;
+          }
+          for (let m = openP + 2; m < baseEndIdx; m++) {
+            const mt = tokens[m];
+            if (
+              mt?.kind === "id" &&
+              (aliases.directNames.has(mt.text) ||
+                aliases.namespaceNames.has(mt.text) ||
+                aliases.starNamespaceNames.has(mt.text))
+            ) {
+              isBrainfsmBindingBase = true;
+              break;
+            }
+          }
+        }
+        if (!isBrainfsmBindingBase) {
+          // Allow numeric array/arguments indexing (`arr[0]`, `arguments[0]`) unless base is a global container or invoked
+          const isGlobalBase =
+            (rawBaseTok?.kind === "id" &&
+              rawBaseTok.text !== "arguments" &&
+              (GLOBAL_CONTAINER_ROOTS.has(rawBaseTok.text) ||
+                aliases.globalContainerAliases.has(rawBaseTok.text))) ||
+            isUnaliasedGlobalThisBase(tokens, i, typeIndices);
+          if (!isDirectBracketCall && !isGlobalBase && isSimpleNumericIndex(tokens, i, closeB)) {
+            continue;
+          }
+          // Allow unshadowed `Symbol(...)` / non-internal `Symbol.for(...)` keys when not directly called (`(globalThis as Registry)[WRITER]`, `registry[REGISTERED]`)
+          if (!isDirectBracketCall && isSimpleSymbolKey(tokens, i, closeB, safeSymbolConstNames)) {
+            continue;
+          }
+        }
+        const baseViolation = inspectComputedBracketBase(tokens, i, aliases, closeB);
+        if (baseViolation !== null) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: baseViolation,
+          });
           continue;
         }
-        const afterClose = tokens[closeB + 1]?.text;
         const isCalledOrChained =
-          afterClose === "(" ||
-          (afterClose === "?." && tokens[closeB + 2]?.text === "(") ||
+          isDirectBracketCall ||
           afterClose === "[" ||
           (afterClose === "?." && tokens[closeB + 2]?.text === "[") ||
           ((afterClose === "." || afterClose === "?.") &&
@@ -1174,15 +1470,6 @@ function scanLexedCorrelatedMachines(
             machineName: "<dynamic-evasion>",
             reason:
               "computed bracket access with concatenated, encoded, or reflection property name refused",
-          });
-          continue;
-        }
-        const baseViolation = inspectComputedBracketBase(tokens, i, aliases, closeB);
-        if (baseViolation !== null) {
-          offences.push({
-            file,
-            machineName: "<dynamic-evasion>",
-            reason: baseViolation,
           });
         }
       }
@@ -1604,7 +1891,11 @@ export async function scanCorrelatedMachines(
         : relNormalized.endsWith(inc) || relNormalized.includes(inc),
     );
 
-  const isRelPathExcluded = (relNormalized: string): boolean => {
+  const isInsideRootReal = (candidateReal: string): boolean =>
+    candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
+
+  const isPathExcluded = (relNormalized: string, absPath?: string): boolean => {
+    const absNormalized = absPath ? absPath.split(sep).join("/") : "";
     for (const ex of extraExclude) {
       if (ex.length === 0) continue;
       if (ex.startsWith(".")) {
@@ -1624,7 +1915,9 @@ export async function scanCorrelatedMachines(
         relNormalized === norm ||
         relNormalized.startsWith(`${norm}/`) ||
         relNormalized.endsWith(`/${norm}`) ||
-        relNormalized.includes(`/${norm}/`)
+        relNormalized.includes(`/${norm}/`) ||
+        (absNormalized.length > 0 &&
+          (absNormalized.endsWith(`/${norm}`) || absNormalized.includes(`/${norm}/`)))
       ) {
         return true;
       }
@@ -1674,7 +1967,7 @@ export async function scanCorrelatedMachines(
           isDir = st.isDirectory();
           isFile = st.isFile();
         } catch {
-          if (matchesSourceFilter && !isRelPathExcluded(rel)) {
+          if (matchesSourceFilter && !isPathExcluded(rel, fullPath)) {
             allOffences.push({
               file: rel,
               machineName: "<fs>",
@@ -1687,7 +1980,7 @@ export async function scanCorrelatedMachines(
 
       if (isDir) {
         if (DEFAULT_EXCLUDE_DIRS.has(entry.name)) continue;
-        if (isRelPathExcluded(rel)) continue;
+        if (isPathExcluded(rel, fullPath)) continue;
         await walk(fullPath);
         continue;
       }
@@ -1695,7 +1988,7 @@ export async function scanCorrelatedMachines(
       if (!isFile) continue;
       if (rel.endsWith(".d.ts") || rel.endsWith(".d.mts") || rel.endsWith(".d.cts")) continue;
       if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) continue;
-      if (isRelPathExcluded(rel)) continue;
+      if (isPathExcluded(rel, fullPath)) continue;
 
       const matchedInclude = matchesIncludeFilter(rel);
       if (!matchedInclude) continue;
@@ -1708,7 +2001,7 @@ export async function scanCorrelatedMachines(
         realPath: fileReal,
         relPath: rel,
         excludedByRule: false,
-        discoveredInRoot: true,
+        discoveredInRoot: isInsideRootReal(fileReal),
       });
     }
   }
@@ -2188,9 +2481,6 @@ export async function scanCorrelatedMachines(
     return false;
   }
 
-  const isInsideRootReal = (candidateReal: string): boolean =>
-    candidateReal === rootReal || candidateReal.startsWith(rootReal + sep);
-
   // Pass 1: Read all discovered files AND resolve local relative, tsconfig `paths`/`baseUrl`, and `#imports` graphs
   interface LoadedModuleRecord {
     readonly absPath: string;
@@ -2251,7 +2541,7 @@ export async function scanCorrelatedMachines(
             absPath: foundReal,
             realPath: foundReal,
             relPath: extRel,
-            excludedByRule: isRelPathExcluded(extRel),
+            excludedByRule: isPathExcluded(extRel, foundReal),
             discoveredInRoot: isInsideRootReal(foundReal),
           });
         }
@@ -2276,7 +2566,7 @@ export async function scanCorrelatedMachines(
                 absPath: aliasRes.realPath,
                 realPath: aliasRes.realPath,
                 relPath: extRel,
-                excludedByRule: isRelPathExcluded(extRel),
+                excludedByRule: isPathExcluded(extRel, aliasRes.realPath),
                 discoveredInRoot: isInsideRootReal(aliasRes.realPath),
               });
             }
@@ -2313,7 +2603,7 @@ export async function scanCorrelatedMachines(
               absPath: aliasRes.realPath,
               realPath: aliasRes.realPath,
               relPath: extRel,
-              excludedByRule: isRelPathExcluded(extRel),
+              excludedByRule: isPathExcluded(extRel, aliasRes.realPath),
               discoveredInRoot: isInsideRootReal(aliasRes.realPath),
             });
           }
@@ -2346,18 +2636,25 @@ export async function scanCorrelatedMachines(
     });
   }
 
-  // Pass 2: Distinguish (a) external/excluded modules that actually touch runtime brainfsm or dynamic loaders
-  // (using code tokens, ignoring comments and `import type`), and (b) wrapper/barrel modules whose exports
-  // could alias `defineMachine` (any module with wrapper/alias/evasion offences, NOT compliant Machine-instance modules).
+  // Pass 2: Distinguish (a) modules that directly or transitively reference `brainfsm` / `"brainfsm.internal"`,
+  // (b) external modules that use dynamic code/module loaders, and (c) wrapper/barrel modules whose exports
+  // could alias `defineMachine` (only modules that actually reference `brainfsm` or unresolved specifiers).
 
-  const lexedTokensTouchRuntimeOrEvasion = (
+  const lexedTokensAnalysis = (
     lexRes: LexResult,
     discoveredInRoot: boolean,
-  ): boolean => {
-    if (!lexRes.ok) return true;
+  ): { readonly touchesBrainfsm: boolean; readonly touchesDynamicLoader: boolean } => {
+    if (!lexRes.ok) return { touchesBrainfsm: true, touchesDynamicLoader: true };
+    for (const [, decodedStr] of lexRes.stringLiterals) {
+      if (decodedStr.includes("brainfsm.internal")) {
+        return { touchesBrainfsm: true, touchesDynamicLoader: false };
+      }
+    }
     const modTokens = tokenizeCleanCode(lexRes.code, lexRes.stringLiterals);
     const modParamSpans = collectParamListSpans(modTokens, lexRes.code);
     const modTypeIndices = collectTypeTokenIndices(modTokens, lexRes.code, modParamSpans);
+    let touchesBrainfsm = false;
+    let touchesDynamicLoader = false;
     for (let i = 0; i < modTokens.length; i++) {
       const tk = modTokens[i];
       if (!tk || modTypeIndices.has(i)) continue;
@@ -2380,47 +2677,51 @@ export async function scanCorrelatedMachines(
             (stmtKw === "import" || stmtKw === "export") &&
             modTokens[back + 1]?.text === "type" &&
             modTokens[back + 2]?.text !== "from";
-          if (!isPureTypeImportOrExport) return true;
+          if (!isPureTypeImportOrExport) touchesBrainfsm = true;
         }
       }
       if (tk.kind === "id") {
-        if (tk.text === "defineMachine") return true;
-        if (!discoveredInRoot) {
-          if (FORBIDDEN_DYNAMIC_EXEC_IDS.has(tk.text) || tk.text === "Function") return true;
-          if (tk.text === "_load" || tk.text === "_compile") return true;
+        if (tk.text === "defineMachine") touchesBrainfsm = true;
+        if (!discoveredInRoot && DYNAMIC_MODULE_OR_CODE_LOADER_IDS.has(tk.text)) {
+          touchesDynamicLoader = true;
         }
       }
     }
-    return false;
+    return { touchesBrainfsm, touchesDynamicLoader };
   };
 
-  const moduleTouchesRuntimeMachineOrEvasion = (
-    mod: {
-      readonly relPath: string;
-      readonly source: string;
-      readonly machineBareSpecs: ReadonlySet<string>;
-      readonly discoveredInRoot: boolean;
-    },
-    wrapperPaths: ReadonlySet<string>,
-    resolvedMap: ReadonlyMap<string, string>,
-  ): boolean => {
+  const directBrainfsmRealPaths = new Set<string>();
+  const directDynamicLoaderRealPaths = new Set<string>();
+  for (const [realP, mod] of loadedModules) {
     if (mod.machineBareSpecs.size > 0) {
-      return true;
+      directBrainfsmRealPaths.add(realP);
+      continue;
     }
-    for (const targetReal of resolvedMap.values()) {
-      if (wrapperPaths.has(targetReal)) return true;
-    }
-    const isJsOnly = /\.(?:cjs|mjs|js|jsx)$/i.test(mod.relPath);
-    const isAmbiguousJsx = /\.(?:cjs|mjs|js)$/i.test(mod.relPath) && mod.source.includes("<");
-    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(mod.relPath);
-    const cjs = /\.(?:cjs|cts)$/i.test(mod.relPath);
+    const isJsOnly = !/\.(?:[cm]?ts|tsx)$/i.test(mod.relPath);
+    const isNonStd = !/\.(?:[cm]?[jt]sx?)$/i.test(mod.relPath);
+    const isAmbiguousJsx =
+      (/\.(?:cjs|mjs|js)$/i.test(mod.relPath) || isNonStd) && mod.source.includes("<");
+    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(mod.relPath) || isNonStd;
+    const cjs = /\.(?:cjs|cts)$/i.test(mod.relPath) || isNonStd;
     if (isAmbiguousJsx) {
       const l1 = lexTypeScriptNonCode(mod.source, { jsx: false, htmlComments, ts: false, cjs });
       const l2 = lexTypeScriptNonCode(mod.source, { jsx: true, htmlComments, ts: false, cjs });
-      if (!l1.ok && !l2.ok) return true;
-      if (l1.ok && lexedTokensTouchRuntimeOrEvasion(l1, mod.discoveredInRoot)) return true;
-      if (l2.ok && lexedTokensTouchRuntimeOrEvasion(l2, mod.discoveredInRoot)) return true;
-      return false;
+      if (!l1.ok && !l2.ok) {
+        directBrainfsmRealPaths.add(realP);
+        directDynamicLoaderRealPaths.add(realP);
+        continue;
+      }
+      const a1 = l1.ok
+        ? lexedTokensAnalysis(l1, mod.discoveredInRoot)
+        : { touchesBrainfsm: false, touchesDynamicLoader: false };
+      const a2 = l2.ok
+        ? lexedTokensAnalysis(l2, mod.discoveredInRoot)
+        : { touchesBrainfsm: false, touchesDynamicLoader: false };
+      if (a1.touchesBrainfsm || a2.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
+      if (a1.touchesDynamicLoader || a2.touchesDynamicLoader) {
+        directDynamicLoaderRealPaths.add(realP);
+      }
+      continue;
     }
     const lexRes = lexTypeScriptNonCode(mod.source, {
       jsx: mod.relPath.endsWith(".tsx") || mod.relPath.endsWith(".jsx"),
@@ -2428,8 +2729,26 @@ export async function scanCorrelatedMachines(
       ts: !isJsOnly,
       cjs,
     });
-    return lexedTokensTouchRuntimeOrEvasion(lexRes, mod.discoveredInRoot);
-  };
+    const analysis = lexedTokensAnalysis(lexRes, mod.discoveredInRoot);
+    if (analysis.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
+    if (analysis.touchesDynamicLoader) directDynamicLoaderRealPaths.add(realP);
+  }
+
+  const brainfsmTouchingRealPaths = new Set<string>(directBrainfsmRealPaths);
+  let bfChanged = true;
+  while (bfChanged) {
+    bfChanged = false;
+    for (const [realP, mod] of loadedModules) {
+      if (brainfsmTouchingRealPaths.has(realP)) continue;
+      for (const targetReal of mod.resolvedSpecToReal.values()) {
+        if (brainfsmTouchingRealPaths.has(targetReal)) {
+          brainfsmTouchingRealPaths.add(realP);
+          bfChanged = true;
+          break;
+        }
+      }
+    }
+  }
 
   const wrapperModuleRealPaths = new Set<string>();
   const buildKnownSpecsForModule = (mod: {
@@ -2450,9 +2769,7 @@ export async function scanCorrelatedMachines(
     wrapperChanged = false;
     for (const [realP, mod] of loadedModules) {
       if (wrapperModuleRealPaths.has(realP)) continue;
-      if (
-        !moduleTouchesRuntimeMachineOrEvasion(mod, wrapperModuleRealPaths, mod.resolvedSpecToReal)
-      ) {
+      if (!brainfsmTouchingRealPaths.has(realP) && mod.unresolvedSpecs.length === 0) {
         continue;
       }
       const prelimReport = scanCorrelatedMachinesInSourceInternal(
@@ -2462,7 +2779,8 @@ export async function scanCorrelatedMachines(
       );
       const canExportDefineMachineAlias =
         mod.unresolvedSpecs.length > 0 ||
-        prelimReport.offences.some((o) => WRAPPER_CAPABLE_OFFENCE_NAMES.has(o.machineName));
+        (brainfsmTouchingRealPaths.has(realP) &&
+          prelimReport.offences.some((o) => WRAPPER_CAPABLE_OFFENCE_NAMES.has(o.machineName)));
       if (canExportDefineMachineAlias) {
         wrapperModuleRealPaths.add(realP);
         wrapperChanged = true;
@@ -2470,10 +2788,21 @@ export async function scanCorrelatedMachines(
     }
   }
 
-  const externalTouchedRealPaths = new Set<string>(wrapperModuleRealPaths);
+  const externalTouchedRealPaths = new Set<string>();
   for (const [realP, mod] of loadedModules) {
     if (mod.discoveredInRoot && !mod.excludedByRule) continue;
-    if (moduleTouchesRuntimeMachineOrEvasion(mod, wrapperModuleRealPaths, mod.resolvedSpecToReal)) {
+    if (mod.excludedByRule) {
+      // Explicit user `exclude` suppresses non-brainfsm helpers, while still auditing excluded modules that touch `brainfsm`
+      if (brainfsmTouchingRealPaths.has(realP)) {
+        externalTouchedRealPaths.add(realP);
+      }
+      continue;
+    }
+    if (
+      brainfsmTouchingRealPaths.has(realP) ||
+      directDynamicLoaderRealPaths.has(realP) ||
+      wrapperModuleRealPaths.has(realP)
+    ) {
       externalTouchedRealPaths.add(realP);
     }
   }

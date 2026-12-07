@@ -991,12 +991,15 @@ export const orderMachine = defineMachine({
 
       writeFileSync(
         join(tmpDir, "worker.cts"),
-        `import { createRunner } from "brainfsm/runner";
+        `import type { AnyMachine } from "brainfsm";
+import { createRunner } from "brainfsm/runner";
 import { toMermaid } from "brainfsm/mermaid";
 import { verifyMachine } from "brainfsm/testing";
 import type { orderMachine as OrderMachineType } from "./machine.mjs";
 
 export function startCjsWorker(m: typeof OrderMachineType) {
+  const anyM: AnyMachine = m;
+  void anyM.transition("PENDING", "SHIP", { id: "ord-1", paidCents: 1000 });
   verifyMachine(m);
   const diagram: string = toMermaid(m);
   const runner = createRunner(m, {
@@ -1041,12 +1044,15 @@ export const cjsMachine = defineMachine({
 
       writeFileSync(
         join(tmpDir, "esm-worker.mts"),
-        `import { createRunner } from "brainfsm/runner";
+        `import type { AnyMachine } from "brainfsm";
+import { createRunner } from "brainfsm/runner";
 import { toMermaid } from "brainfsm/mermaid";
 import { verifyMachine } from "brainfsm/testing";
 import type { cjsMachine as CjsMachineType } from "./cjs-machine.cjs";
 
 export function startEsmWorker(m: typeof CjsMachineType) {
+  const anyM: AnyMachine = m;
+  void anyM.can("A", "GO", { id: "1" }, { ok: true });
   verifyMachine(m);
   const diagram: string = toMermaid(m);
   const runner = createRunner(m, {

@@ -5,6 +5,7 @@ import {
   isDirectBrainfsmModuleSpecifier,
   isForbiddenSourceImportSpecifier,
   isForbiddenUrlModuleSpecifier,
+  isJsonModuleSpecifier,
   isLikelyPathAliasSpecifier,
   isStaticAssetSpecifier,
   stripModuleQueryAndHash,
@@ -22,6 +23,8 @@ export interface AliasCollection {
   readonly starNamespaceNames: ReadonlySet<string>;
   readonly defaultImportNames: ReadonlySet<string>;
   readonly globalContainerAliases: ReadonlySet<string>;
+  readonly pureGlobalRootAliases: ReadonlySet<string>;
+  readonly shadowedGlobalTokenIndices: ReadonlySet<number>;
   readonly taintedCallableNames: ReadonlySet<string>;
   readonly localFunctionNames: ReadonlySet<string>;
   readonly declarationTokenIndices: ReadonlySet<number>;
@@ -70,6 +73,8 @@ export function collectDefineMachineAliases(
   const defaultImportNames = new Set<string>();
   const globalContainerAliases = new Set<string>(GLOBAL_CONTAINER_ROOTS);
   globalContainerAliases.add("process");
+  const pureGlobalRootAliases = new Set<string>(["globalThis", "global", "window", "self"]);
+  const shadowedGlobalTokenIndices = new Set<number>();
   const taintedCallableNames = new Set<string>();
   const localFunctionNames = new Set<string>();
   const declarationIndices = new Set<number>();
@@ -81,7 +86,11 @@ export function collectDefineMachineAliases(
   const isKnownMachineSpecifier = (spec: string): boolean =>
     isDirectBrainfsmModuleSpecifier(spec) || (knownMachineSpecs?.has(spec) ?? false);
 
-  const recordSpecifier = (spec: string, contextLabel: string): boolean => {
+  const recordSpecifier = (
+    spec: string,
+    contextLabel: string,
+    isCommonJsRequire = false,
+  ): boolean => {
     if (spec.length === 0) return false;
     if (isForbiddenUrlModuleSpecifier(spec)) {
       evasionReasons.push(
@@ -101,7 +110,7 @@ export function collectDefineMachineAliases(
       );
       return false;
     }
-    if (isStaticAssetSpecifier(spec)) {
+    if (isCommonJsRequire ? isJsonModuleSpecifier(spec) : isStaticAssetSpecifier(spec)) {
       return false;
     }
     if (spec.startsWith("./") || spec.startsWith("../") || isLikelyPathAliasSpecifier(spec)) {
@@ -127,10 +136,20 @@ export function collectDefineMachineAliases(
 
   const isLocalBindingBeforeEq = (eqIdx: number): boolean => {
     if (tokens[eqIdx]?.text !== "=") return false;
-    if (isLocalVarDeclarator(eqIdx - 1)) return true;
-    if (tokens[eqIdx - 1]?.text === "}") {
+    let lhsEnd = eqIdx - 1;
+    while (lhsEnd >= 0 && typeIndices.has(lhsEnd)) {
+      lhsEnd--;
+    }
+    if (tokens[lhsEnd]?.text === ":") {
+      lhsEnd--;
+      if (tokens[lhsEnd]?.text === "!" || tokens[lhsEnd]?.text === "?") {
+        lhsEnd--;
+      }
+    }
+    if (isLocalVarDeclarator(lhsEnd)) return true;
+    if (tokens[lhsEnd]?.text === "}") {
       let bd = 1;
-      let p = eqIdx - 2;
+      let p = lhsEnd - 1;
       while (p >= 0 && bd > 0) {
         if (tokens[p]?.text === "}") bd++;
         else if (tokens[p]?.text === "{") bd--;
@@ -259,7 +278,7 @@ export function collectDefineMachineAliases(
         if (tokens[idx]?.text === "from" && tokens[idx + 1]?.kind === "str") {
           const spec = tokens[idx + 1]?.text ?? "";
           recordSpecifier(spec, "export *");
-          if (knownMachineSpecs === undefined || isKnownMachineSpecifier(spec)) {
+          if (isKnownMachineSpecifier(spec)) {
             evasionReasons.push(
               `wildcard re-export from "${spec}" refused; re-export explicit named symbols instead of barrel star exports`,
             );
@@ -351,14 +370,14 @@ export function collectDefineMachineAliases(
             const closeReq = findMatchingIndex(tokens, openReq, "(", ")");
             if (closeReq === openReq + 2 && tokens[openReq + 1]?.kind === "str") {
               const reqSpec = tokens[openReq + 1]?.text ?? "";
-              recordSpecifier(reqSpec, "import = require(...)");
+              recordSpecifier(reqSpec, "import = require(...)", true);
               if (isKnownMachineSpecifier(reqSpec)) {
                 const targetName = tokens[idx]?.text ?? "";
                 namespaceNames.add(targetName);
                 if (isDirectBrainfsmModuleSpecifier(reqSpec)) {
                   directBrainfsmNamespaceNames.add(targetName);
                 }
-              } else if (!isStaticAssetSpecifier(reqSpec)) {
+              } else if (!isJsonModuleSpecifier(reqSpec)) {
                 defaultImportNames.add(tokens[idx]?.text ?? "");
               }
               declarationIndices.add(idx);
@@ -495,7 +514,7 @@ export function collectDefineMachineAliases(
           evasionReasons.push("dynamic or concatenated require(...) specifier refused");
         } else {
           const spec = tokens[i + 2]?.text ?? "";
-          recordSpecifier(spec, "require(...)");
+          recordSpecifier(spec, "require(...)", true);
           if (isKnownMachineSpecifier(spec)) {
             const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
             const assignedToVar = isLocalBindingBeforeEq(eqLookupIdx);
@@ -603,332 +622,519 @@ export function collectDefineMachineAliases(
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i]?.text;
 
-      // 1. `const x = ...` / `x = ...`
-      if (tokens[i]?.kind === "id" && tokens[i + 1]?.text === "=" && tokens[i + 2]?.text !== "=") {
-        const lhs = tokens[i]?.text ?? "";
-        const prevLhs = tokens[i - 1]?.text;
-        if (prevLhs === "." || prevLhs === "?.") continue;
-        const isVarBinding = isLocalVarDeclarator(i);
-        let rhs = i + 2;
-        if (tokens[rhs]?.text === "await") rhs++;
-        if (
-          tokens[rhs]?.kind === "id" &&
-          (tokens[rhs]?.text === "module" || globalContainerAliases.has(tokens[rhs]?.text ?? "")) &&
-          (tokens[rhs + 1]?.text === "." || tokens[rhs + 1]?.text === "?.") &&
-          tokens[rhs + 2]?.text === "require"
-        ) {
-          rhs += 2;
+      // 1. `const x = ...` / `const x: T = ...` / `x = ...`
+      if (tokens[i]?.kind === "id" && !typeIndices.has(i)) {
+        let eqIdx = i + 1;
+        if (tokens[eqIdx]?.text === "?" || tokens[eqIdx]?.text === "!") {
+          if (tokens[eqIdx + 1]?.text === ":") eqIdx++;
         }
-
-        if (
-          isVarBinding &&
-          tokens[rhs]?.text === "require" &&
-          tokens[rhs + 1]?.text === "(" &&
-          tokens[rhs + 2]?.kind === "str" &&
-          tokens[rhs + 3]?.text === ")"
-        ) {
-          const reqSpec = tokens[rhs + 2]?.text ?? "";
-          if (isKnownMachineSpecifier(reqSpec)) {
-            if (!namespaceNames.has(lhs)) {
-              namespaceNames.add(lhs);
-              changed = true;
-            }
-            if (
-              isDirectBrainfsmModuleSpecifier(reqSpec) &&
-              !directBrainfsmNamespaceNames.has(lhs)
-            ) {
-              directBrainfsmNamespaceNames.add(lhs);
-              changed = true;
-            }
-          } else if (!isStaticAssetSpecifier(reqSpec) && !defaultImportNames.has(lhs)) {
-            defaultImportNames.add(lhs);
-            changed = true;
-          }
-          declarationIndices.add(i);
-          continue;
-        }
-
-        if (
-          isVarBinding &&
-          tokens[rhs]?.text === "import" &&
-          tokens[rhs + 1]?.text === "(" &&
-          tokens[rhs + 2]?.kind === "str" &&
-          tokens[rhs + 3]?.text === ")"
-        ) {
-          const impSpec = tokens[rhs + 2]?.text ?? "";
-          if (isKnownMachineSpecifier(impSpec)) {
-            if (!namespaceNames.has(lhs)) {
-              namespaceNames.add(lhs);
-              changed = true;
-            }
-            if (
-              isDirectBrainfsmModuleSpecifier(impSpec) &&
-              !directBrainfsmNamespaceNames.has(lhs)
-            ) {
-              directBrainfsmNamespaceNames.add(lhs);
-              changed = true;
-            }
-          } else if (!isStaticAssetSpecifier(impSpec) && !starNamespaceNames.has(lhs)) {
-            starNamespaceNames.add(lhs);
-            changed = true;
-          }
-          declarationIndices.add(i);
-          continue;
-        }
-
-        const rhsTok = tokens[rhs];
-        const afterRhs = tokens[rhs + 1]?.text;
-        const simpleEnd =
-          afterRhs === undefined ||
-          afterRhs === ";" ||
-          afterRhs === "," ||
-          afterRhs === ")" ||
-          afterRhs === "}" ||
-          afterRhs === "as" ||
-          afterRhs === "satisfies";
-
-        if (isVarBinding && rhsTok?.kind === "id" && simpleEnd) {
-          if (directNames.has(rhsTok.text) && !directNames.has(lhs)) {
-            directNames.add(lhs);
-            declarationIndices.add(i);
-            declarationIndices.add(rhs);
-            changed = true;
-            continue;
-          }
-          if (namespaceNames.has(rhsTok.text) && !namespaceNames.has(lhs)) {
-            namespaceNames.add(lhs);
-            if (directBrainfsmNamespaceNames.has(rhsTok.text)) {
-              directBrainfsmNamespaceNames.add(lhs);
-            }
-            declarationIndices.add(i);
-            declarationIndices.add(rhs);
-            changed = true;
-            continue;
-          }
-          if (starNamespaceNames.has(rhsTok.text) && !starNamespaceNames.has(lhs)) {
-            starNamespaceNames.add(lhs);
-            changed = true;
-            continue;
-          }
-          if (defaultImportNames.has(rhsTok.text) && !defaultImportNames.has(lhs)) {
-            defaultImportNames.add(lhs);
-            changed = true;
-            continue;
+        if (tokens[eqIdx]?.text === ":") {
+          eqIdx++;
+          while (eqIdx < tokens.length && typeIndices.has(eqIdx)) {
+            eqIdx++;
           }
         }
-
-        if (lhs.length > 0 && !localFunctionNames.has(lhs)) {
+        if (tokens[eqIdx]?.text !== "=" || tokens[eqIdx + 1]?.text === "=") {
+          eqIdx = -1;
+        }
+        if (eqIdx !== -1) {
+          const lhs = tokens[i]?.text ?? "";
+          const prevLhs = tokens[i - 1]?.text;
+          if (prevLhs === "." || prevLhs === "?.") continue;
+          const isVarBinding = isLocalVarDeclarator(i);
+          let rhs = eqIdx + 1;
+          if (tokens[rhs]?.text === "await") rhs++;
           if (
-            rhsTok?.text === "function" ||
-            (rhsTok?.text === "async" && tokens[rhs + 1]?.text === "function")
+            tokens[rhs]?.kind === "id" &&
+            (tokens[rhs]?.text === "module" ||
+              globalContainerAliases.has(tokens[rhs]?.text ?? "")) &&
+            (tokens[rhs + 1]?.text === "." || tokens[rhs + 1]?.text === "?.") &&
+            tokens[rhs + 2]?.text === "require"
           ) {
-            localFunctionNames.add(lhs);
-            changed = true;
-          } else if (
-            rhsTok?.text === "(" ||
-            (rhsTok?.text === "async" && tokens[rhs + 1]?.text === "(")
+            rhs += 2;
+          }
+
+          if (
+            isVarBinding &&
+            tokens[rhs]?.text === "require" &&
+            tokens[rhs + 1]?.text === "(" &&
+            tokens[rhs + 2]?.kind === "str" &&
+            tokens[rhs + 3]?.text === ")"
           ) {
-            const pIdx = rhsTok.text === "async" ? rhs + 1 : rhs;
-            const cIdx = findMatchingIndex(tokens, pIdx, "(", ")");
+            const reqSpec = tokens[rhs + 2]?.text ?? "";
+            if (isKnownMachineSpecifier(reqSpec)) {
+              if (!namespaceNames.has(lhs)) {
+                namespaceNames.add(lhs);
+                changed = true;
+              }
+              if (
+                isDirectBrainfsmModuleSpecifier(reqSpec) &&
+                !directBrainfsmNamespaceNames.has(lhs)
+              ) {
+                directBrainfsmNamespaceNames.add(lhs);
+                changed = true;
+              }
+            } else if (!isJsonModuleSpecifier(reqSpec) && !defaultImportNames.has(lhs)) {
+              defaultImportNames.add(lhs);
+              changed = true;
+            }
+            declarationIndices.add(i);
+            continue;
+          }
+
+          if (
+            isVarBinding &&
+            tokens[rhs]?.text === "import" &&
+            tokens[rhs + 1]?.text === "(" &&
+            tokens[rhs + 2]?.kind === "str" &&
+            tokens[rhs + 3]?.text === ")"
+          ) {
+            const impSpec = tokens[rhs + 2]?.text ?? "";
+            if (isKnownMachineSpecifier(impSpec)) {
+              if (!namespaceNames.has(lhs)) {
+                namespaceNames.add(lhs);
+                changed = true;
+              }
+              if (
+                isDirectBrainfsmModuleSpecifier(impSpec) &&
+                !directBrainfsmNamespaceNames.has(lhs)
+              ) {
+                directBrainfsmNamespaceNames.add(lhs);
+                changed = true;
+              }
+            } else if (!isStaticAssetSpecifier(impSpec) && !starNamespaceNames.has(lhs)) {
+              starNamespaceNames.add(lhs);
+              changed = true;
+            }
+            declarationIndices.add(i);
+            continue;
+          }
+
+          const rhsTok = tokens[rhs];
+          const afterRhs = tokens[rhs + 1]?.text;
+          const simpleEnd =
+            afterRhs === undefined ||
+            afterRhs === ";" ||
+            afterRhs === "," ||
+            afterRhs === ")" ||
+            afterRhs === "}" ||
+            afterRhs === "as" ||
+            afterRhs === "satisfies";
+
+          if (isVarBinding && rhsTok?.kind === "id" && simpleEnd) {
+            if (directNames.has(rhsTok.text) && !directNames.has(lhs)) {
+              directNames.add(lhs);
+              declarationIndices.add(i);
+              declarationIndices.add(rhs);
+              changed = true;
+              continue;
+            }
+            if (namespaceNames.has(rhsTok.text) && !namespaceNames.has(lhs)) {
+              namespaceNames.add(lhs);
+              if (directBrainfsmNamespaceNames.has(rhsTok.text)) {
+                directBrainfsmNamespaceNames.add(lhs);
+              }
+              declarationIndices.add(i);
+              declarationIndices.add(rhs);
+              changed = true;
+              continue;
+            }
+            if (starNamespaceNames.has(rhsTok.text) && !starNamespaceNames.has(lhs)) {
+              starNamespaceNames.add(lhs);
+              changed = true;
+              continue;
+            }
+            if (defaultImportNames.has(rhsTok.text) && !defaultImportNames.has(lhs)) {
+              defaultImportNames.add(lhs);
+              changed = true;
+              continue;
+            }
+          }
+
+          if (lhs.length > 0 && !localFunctionNames.has(lhs)) {
             if (
-              cIdx !== -1 &&
-              (tokens[cIdx + 1]?.text === "=>" || tokens[cIdx + 1]?.text === ":")
+              rhsTok?.text === "function" ||
+              (rhsTok?.text === "async" && tokens[rhs + 1]?.text === "function")
             ) {
               localFunctionNames.add(lhs);
               changed = true;
+            } else if (
+              rhsTok?.text === "(" ||
+              (rhsTok?.text === "async" && tokens[rhs + 1]?.text === "(")
+            ) {
+              const pIdx = rhsTok.text === "async" ? rhs + 1 : rhs;
+              const cIdx = findMatchingIndex(tokens, pIdx, "(", ")");
+              if (
+                cIdx !== -1 &&
+                (tokens[cIdx + 1]?.text === "=>" || tokens[cIdx + 1]?.text === ":")
+              ) {
+                localFunctionNames.add(lhs);
+                changed = true;
+              }
+            } else if (rhsTok?.kind === "id" && afterRhs === "=>") {
+              localFunctionNames.add(lhs);
+              changed = true;
+            } else if (rhsTok?.kind === "id" && simpleEnd && localFunctionNames.has(rhsTok.text)) {
+              localFunctionNames.add(lhs);
+              changed = true;
             }
-          } else if (rhsTok?.kind === "id" && afterRhs === "=>") {
-            localFunctionNames.add(lhs);
-            changed = true;
-          } else if (rhsTok?.kind === "id" && simpleEnd && localFunctionNames.has(rhsTok.text)) {
-            localFunctionNames.add(lhs);
+          }
+
+          if (
+            lhs.length > 0 &&
+            rhsTok?.kind === "id" &&
+            simpleEnd &&
+            taintedCallableNames.has(rhsTok.text) &&
+            !taintedCallableNames.has(lhs)
+          ) {
+            taintedCallableNames.add(lhs);
             changed = true;
           }
-        }
 
-        if (
-          lhs.length > 0 &&
-          rhsTok?.kind === "id" &&
-          simpleEnd &&
-          taintedCallableNames.has(rhsTok.text) &&
-          !taintedCallableNames.has(lhs)
-        ) {
-          taintedCallableNames.add(lhs);
-          changed = true;
-        }
-
-        // Propagate `taintedCallableNames` through `const F = fn[k]`, `const F = tainted[k]`, or `const F = expr["..." + k]`
-        if (lhs.length > 0 && !taintedCallableNames.has(lhs)) {
-          let pd = 0;
-          let bd = 0;
-          let kd = 0;
-          for (let gIdx = rhs; gIdx < tokens.length; gIdx++) {
-            const gt = tokens[gIdx];
-            if (!gt) break;
-            if (pd === 0 && bd === 0 && kd === 0) {
-              if (gt.text === ";" || gt.text === "," || gt.text === ")" || gt.text === "}") break;
-            }
-            if (gt.text === "(") pd++;
-            else if (gt.text === ")") {
-              if (pd === 0) break;
-              pd--;
-            } else if (gt.text === "{") bd++;
-            else if (gt.text === "}") {
-              if (bd === 0) break;
-              bd--;
-            } else if (gt.text === "[") {
-              const closeK = findMatchingIndex(tokens, gIdx, "[", "]");
-              const baseIdx = tokens[gIdx - 1]?.text === "?." ? gIdx - 2 : gIdx - 1;
-              let baseMatchesFnOrTainted = false;
-              if (tokens[baseIdx]?.kind === "id" && tokens[baseIdx - 1]?.text !== ".") {
-                const bn = tokens[baseIdx]?.text ?? "";
-                baseMatchesFnOrTainted = localFunctionNames.has(bn) || taintedCallableNames.has(bn);
-              } else if (tokens[baseIdx]?.text === ")") {
-                let bpd = 1;
-                let bp = baseIdx - 1;
-                while (bp >= rhs && bpd > 0) {
-                  if (tokens[bp]?.text === ")") bpd++;
-                  else if (tokens[bp]?.text === "(") bpd--;
-                  bp--;
-                }
-                const openGroup = bp + 1;
-                const callBefore = tokens[openGroup - 1];
-                if (callBefore?.kind !== "id") {
-                  for (let m = openGroup + 1; m < baseIdx; m++) {
-                    const mt = tokens[m];
-                    if (
-                      mt?.kind === "id" &&
-                      (localFunctionNames.has(mt.text) || taintedCallableNames.has(mt.text))
-                    ) {
-                      baseMatchesFnOrTainted = true;
-                      break;
+          // Propagate `taintedCallableNames` through `const F = fn[k]`, `const F = tainted[k]`, or `const F = expr["..." + k]`
+          if (lhs.length > 0 && !taintedCallableNames.has(lhs)) {
+            let pd = 0;
+            let bd = 0;
+            let kd = 0;
+            for (let gIdx = rhs; gIdx < tokens.length; gIdx++) {
+              const gt = tokens[gIdx];
+              if (!gt) break;
+              if (pd === 0 && bd === 0 && kd === 0) {
+                if (gt.text === ";" || gt.text === "," || gt.text === ")" || gt.text === "}") break;
+              }
+              if (typeIndices.has(gIdx)) continue;
+              if (gt.text === "(") pd++;
+              else if (gt.text === ")") {
+                if (pd === 0) break;
+                pd--;
+              } else if (gt.text === "{") bd++;
+              else if (gt.text === "}") {
+                if (bd === 0) break;
+                bd--;
+              } else if (gt.text === "[") {
+                const closeK = findMatchingIndex(tokens, gIdx, "[", "]");
+                const baseIdx = tokens[gIdx - 1]?.text === "?." ? gIdx - 2 : gIdx - 1;
+                let baseMatchesFnOrTainted = false;
+                if (tokens[baseIdx]?.kind === "id" && tokens[baseIdx - 1]?.text !== ".") {
+                  const bn = tokens[baseIdx]?.text ?? "";
+                  baseMatchesFnOrTainted =
+                    localFunctionNames.has(bn) || taintedCallableNames.has(bn);
+                } else if (tokens[baseIdx]?.text === ")") {
+                  let bpd = 1;
+                  let bp = baseIdx - 1;
+                  while (bp >= rhs && bpd > 0) {
+                    if (tokens[bp]?.text === ")") bpd++;
+                    else if (tokens[bp]?.text === "(") bpd--;
+                    bp--;
+                  }
+                  const openGroup = bp + 1;
+                  const callBefore = tokens[openGroup - 1];
+                  if (callBefore?.kind !== "id") {
+                    for (let m = openGroup + 1; m < baseIdx; m++) {
+                      const mt = tokens[m];
+                      if (
+                        mt?.kind === "id" &&
+                        (localFunctionNames.has(mt.text) || taintedCallableNames.has(mt.text))
+                      ) {
+                        baseMatchesFnOrTainted = true;
+                        break;
+                      }
                     }
                   }
                 }
-              }
-              if (baseMatchesFnOrTainted) {
-                taintedCallableNames.add(lhs);
-                changed = true;
-                break;
-              }
-              if (closeK !== -1) {
-                let hasStrConcat = false;
-                for (let s = gIdx + 1; s < closeK; s++) {
-                  if (
-                    tokens[s]?.text === "+" &&
-                    (tokens[s - 1]?.kind === "str" || tokens[s + 1]?.kind === "str")
-                  ) {
-                    hasStrConcat = true;
-                    break;
-                  }
-                }
-                if (hasStrConcat) {
+                if (baseMatchesFnOrTainted) {
                   taintedCallableNames.add(lhs);
                   changed = true;
                   break;
                 }
+                if (closeK !== -1) {
+                  let hasStrConcat = false;
+                  for (let s = gIdx + 1; s < closeK; s++) {
+                    if (
+                      tokens[s]?.text === "+" &&
+                      (tokens[s - 1]?.kind === "str" || tokens[s + 1]?.kind === "str")
+                    ) {
+                      hasStrConcat = true;
+                      break;
+                    }
+                  }
+                  if (hasStrConcat) {
+                    taintedCallableNames.add(lhs);
+                    changed = true;
+                    break;
+                  }
+                }
+                kd++;
+              } else if (gt.text === "]") {
+                if (kd === 0) break;
+                kd--;
               }
-              kd++;
-            } else if (gt.text === "]") {
-              if (kd === 0) break;
-              kd--;
             }
           }
-        }
 
-        // Propagate global/reflection container aliases (`const g = globalThis`, `const g = (0, globalThis)`)
-        if (lhs.length > 0 && !globalContainerAliases.has(lhs)) {
-          let pd = 0;
-          let bd = 0;
-          let kd = 0;
-          for (let gIdx = rhs; gIdx < tokens.length; gIdx++) {
-            const gt = tokens[gIdx];
-            if (!gt) break;
-            if (pd === 0 && bd === 0 && kd === 0) {
-              if (gt.text === ";" || gt.text === "," || gt.text === ")" || gt.text === "}") break;
+          // Propagate global/reflection container aliases (`const g = globalThis`, `const g: any = globalThis`, `const g = (0, globalThis)`)
+          // Only match value-passthrough positions (never `typeof window`, function bodies `() => ...`, call arguments `fn(g)`, or property reads `(globalThis as T)[SYM]`).
+          const isShadowableGlobalLhs =
+            isVarBinding && (lhs === "window" || lhs === "self" || lhs === "global");
+          if (lhs.length > 0 && (!globalContainerAliases.has(lhs) || isShadowableGlobalLhs)) {
+            let pd = 0;
+            let bd = 0;
+            let kd = 0;
+            const groupOpenStack: number[] = [];
+            let foundGlobalAlias = false;
+            let foundPureGlobalRoot = false;
+            for (let gIdx = rhs; gIdx < tokens.length; gIdx++) {
+              const gt = tokens[gIdx];
+              if (!gt) break;
+              if (pd === 0 && bd === 0 && kd === 0) {
+                if (gt.text === ";" || gt.text === "," || gt.text === ")" || gt.text === "}") break;
+              }
+              if (typeIndices.has(gIdx)) continue;
+              // Do not step into arrow/function bodies on the RHS (`const fn = () => { if (typeof window ...) }`)
+              if (gt.text === "=>" || gt.text === "function") break;
+              if (gt.text === "(") {
+                // If `(` belongs to a call `callee(...)`, skip the entire call arguments; a call result is not a bare global alias
+                let calleeCheck = gIdx - 1;
+                if (tokens[calleeCheck]?.text === ">") {
+                  let ad = 0;
+                  for (let q = calleeCheck; q >= rhs; q--) {
+                    if (tokens[q]?.text === ">") ad++;
+                    else if (tokens[q]?.text === "<") {
+                      ad--;
+                      if (ad === 0) {
+                        if (skipBalancedAngleBrackets(tokens, q) === gIdx) calleeCheck = q - 1;
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (tokens[calleeCheck]?.text === "?.") calleeCheck--;
+                const ct = tokens[calleeCheck];
+                const isCallOpen =
+                  ct !== undefined &&
+                  ((ct.kind === "id" &&
+                    ct.text !== "typeof" &&
+                    ct.text !== "void" &&
+                    ct.text !== "delete" &&
+                    ct.text !== "new" &&
+                    ct.text !== "return" &&
+                    ct.text !== "await") ||
+                    ct.text === ")" ||
+                    ct.text === "]");
+                if (isCallOpen) {
+                  const closeCall = findMatchingIndex(tokens, gIdx, "(", ")");
+                  if (closeCall === -1) break;
+                  gIdx = closeCall;
+                  continue;
+                }
+                groupOpenStack.push(gIdx);
+                pd++;
+              } else if (gt.text === ")") {
+                if (pd === 0) break;
+                groupOpenStack.pop();
+                pd--;
+              } else if (gt.text === "{") {
+                // Skip object literals (`{ a: window }` is not itself `globalThis`)
+                const closeObj = findMatchingIndex(tokens, gIdx, "{", "}");
+                if (closeObj === -1) break;
+                gIdx = closeObj;
+              } else if (gt.text === "}") {
+                if (bd === 0) break;
+                bd--;
+              } else if (gt.text === "[") {
+                const closeArr = findMatchingIndex(tokens, gIdx, "[", "]");
+                if (closeArr === -1) break;
+                gIdx = closeArr;
+              } else if (gt.text === "]") {
+                if (kd === 0) break;
+                kd--;
+              } else if (
+                gt.kind === "id" &&
+                !typeIndices.has(gIdx) &&
+                !shadowedGlobalTokenIndices.has(gIdx) &&
+                (!isShadowableGlobalLhs || gt.text !== lhs) &&
+                globalContainerAliases.has(gt.text)
+              ) {
+                const prevTok = tokens[gIdx - 1];
+                const prevG = prevTok?.text;
+                const prevIsTemplateGapExpr =
+                  gIdx > rhs &&
+                  prevTok !== undefined &&
+                  (prevTok.kind === "str" ||
+                    prevTok.kind === "num" ||
+                    prevTok.text === ")" ||
+                    prevTok.text === "]" ||
+                    (prevTok.kind === "id" &&
+                      prevTok.text !== "await" &&
+                      prevTok.text !== "return" &&
+                      prevTok.text !== "void"));
+                if (
+                  prevIsTemplateGapExpr ||
+                  prevG === "." ||
+                  prevG === "?." ||
+                  prevG === "typeof" ||
+                  prevG === "instanceof" ||
+                  prevG === "in" ||
+                  prevG === "!" ||
+                  prevG === "+" ||
+                  prevG === "-" ||
+                  prevG === "*" ||
+                  prevG === "/" ||
+                  prevG === "%" ||
+                  (prevG === "=" &&
+                    (tokens[gIdx - 2]?.text === "=" || tokens[gIdx - 2]?.text === "!"))
+                ) {
+                  continue;
+                }
+                const nextTok = tokens[gIdx + 1];
+                const nextG = nextTok?.text;
+                const nextIsTemplateGapExpr =
+                  nextTok !== undefined &&
+                  (nextTok.kind === "str" ||
+                    nextTok.kind === "num" ||
+                    (nextTok.kind === "id" && nextG !== "as" && nextG !== "satisfies"));
+                if (
+                  nextIsTemplateGapExpr ||
+                  nextG === "(" ||
+                  nextG === "[" ||
+                  nextG === "?.[" ||
+                  nextG === "instanceof" ||
+                  nextG === "in" ||
+                  nextG === "=" ||
+                  nextG === "!" ||
+                  nextG === "+" ||
+                  nextG === "-" ||
+                  nextG === "*" ||
+                  nextG === "/" ||
+                  nextG === "%"
+                ) {
+                  // Note: `g!` non-null assertion has `tokens[gIdx + 2]?.text !== "="`
+                  if (!(nextG === "!" && tokens[gIdx + 2]?.text !== "=")) {
+                    continue;
+                  }
+                }
+                if (nextG === "." || nextG === "?.") {
+                  const memberG = tokens[gIdx + 2]?.text ?? "";
+                  if (GLOBAL_CONTAINER_ROOTS.has(memberG) || memberG === "process") {
+                    foundGlobalAlias = true;
+                    if (pureGlobalRootAliases.has(memberG)) {
+                      foundPureGlobalRoot = true;
+                    }
+                    break;
+                  }
+                  continue;
+                }
+                // Check if enclosed in a parenthesized group `(globalThis as T)[WRITER]` or `(globalThis).foo`
+                if (groupOpenStack.length > 0) {
+                  const outerOpen = groupOpenStack[0] ?? -1;
+                  const outerClose =
+                    outerOpen !== -1 ? findMatchingIndex(tokens, outerOpen, "(", ")") : -1;
+                  const afterGroup = outerClose !== -1 ? tokens[outerClose + 1]?.text : undefined;
+                  if (afterGroup === "[" || afterGroup === "?.[" || afterGroup === "(") {
+                    continue;
+                  }
+                  if (afterGroup === "." || afterGroup === "?.") {
+                    const groupMember = tokens[outerClose + 2]?.text ?? "";
+                    if (!GLOBAL_CONTAINER_ROOTS.has(groupMember) && groupMember !== "process") {
+                      continue;
+                    }
+                  }
+                }
+                foundGlobalAlias = true;
+                if (pureGlobalRootAliases.has(gt.text)) {
+                  foundPureGlobalRoot = true;
+                }
+                break;
+              }
             }
-            if (gt.text === "(") pd++;
-            else if (gt.text === ")") {
-              if (pd === 0) break;
-              pd--;
-            } else if (gt.text === "{") bd++;
-            else if (gt.text === "}") {
-              if (bd === 0) break;
-              bd--;
-            } else if (gt.text === "[") kd++;
-            else if (gt.text === "]") {
-              if (kd === 0) break;
-              kd--;
+            if (foundGlobalAlias) {
+              if (!globalContainerAliases.has(lhs)) {
+                globalContainerAliases.add(lhs);
+                changed = true;
+              }
+              if (foundPureGlobalRoot && !pureGlobalRootAliases.has(lhs)) {
+                pureGlobalRootAliases.add(lhs);
+                changed = true;
+              }
             } else if (
-              gt.kind === "id" &&
-              !typeIndices.has(gIdx) &&
-              globalContainerAliases.has(gt.text)
+              isShadowableGlobalLhs &&
+              (tokens[i - 1]?.text === "const" || tokens[i - 1]?.text === "let") &&
+              !shadowedGlobalTokenIndices.has(i)
             ) {
-              const prevG = tokens[gIdx - 1]?.text;
-              if (prevG === "." || prevG === "?.") continue;
-              const nextG = tokens[gIdx + 1]?.text;
-              if (nextG === "." || nextG === "?.") {
-                const memberG = tokens[gIdx + 2]?.text ?? "";
-                if (GLOBAL_CONTAINER_ROOTS.has(memberG) || memberG === "process") {
-                  globalContainerAliases.add(lhs);
-                  changed = true;
-                  break;
+              // Lexical `const window = Math.floor(...)` shadows `window` only inside its enclosing `{ ... }` block (or module if top-level)
+              let bdScope = 0;
+              let openScope = -1;
+              for (let back = i - 1; back >= 0; back--) {
+                if (tokens[back]?.text === "}") bdScope++;
+                else if (tokens[back]?.text === "{") {
+                  if (bdScope === 0) {
+                    openScope = back;
+                    break;
+                  }
+                  bdScope--;
                 }
-                continue;
               }
-              if (nextG === "(") continue;
-              globalContainerAliases.add(lhs);
+              const scopeStart = openScope === -1 ? 0 : openScope;
+              const closeScope =
+                openScope === -1
+                  ? tokens.length - 1
+                  : findMatchingIndex(tokens, openScope, "{", "}");
+              const scopeEnd = closeScope === -1 ? tokens.length - 1 : closeScope;
+              for (let sIdx = scopeStart; sIdx <= scopeEnd; sIdx++) {
+                if (tokens[sIdx]?.kind === "id" && tokens[sIdx]?.text === lhs) {
+                  shadowedGlobalTokenIndices.add(sIdx);
+                }
+              }
               changed = true;
-              break;
             }
           }
-        }
 
-        // `const dm = fsm.defineMachine` or `const d = cjsNs.default`
-        if (
-          isVarBinding &&
-          rhsTok?.kind === "id" &&
-          (afterRhs === "." || afterRhs === "?.") &&
-          tokens[rhs + 2]?.kind === "id"
-        ) {
-          const propName = tokens[rhs + 2]?.text ?? "";
-          const afterProp = tokens[rhs + 3]?.text;
-          const propEnd =
-            afterProp === undefined ||
-            afterProp === ";" ||
-            afterProp === "," ||
-            afterProp === ")" ||
-            afterProp === "}" ||
-            afterProp === "as" ||
-            afterProp === "satisfies";
-          if (propEnd) {
-            if (
-              namespaceNames.has(rhsTok.text) &&
-              propName === "defineMachine" &&
-              !directNames.has(lhs)
-            ) {
-              directNames.add(lhs);
-              declarationIndices.add(i);
-              declarationIndices.add(rhs);
-              declarationIndices.add(rhs + 2);
-              changed = true;
-              continue;
-            }
-            if (propName === "default") {
-              if (namespaceNames.has(rhsTok.text) && !namespaceNames.has(lhs)) {
-                namespaceNames.add(lhs);
-                if (directBrainfsmNamespaceNames.has(rhsTok.text)) {
-                  directBrainfsmNamespaceNames.add(lhs);
-                }
+          // `const dm = fsm.defineMachine` or `const d = cjsNs.default`
+          if (
+            isVarBinding &&
+            rhsTok?.kind === "id" &&
+            (afterRhs === "." || afterRhs === "?.") &&
+            tokens[rhs + 2]?.kind === "id"
+          ) {
+            const propName = tokens[rhs + 2]?.text ?? "";
+            const afterProp = tokens[rhs + 3]?.text;
+            const propEnd =
+              afterProp === undefined ||
+              afterProp === ";" ||
+              afterProp === "," ||
+              afterProp === ")" ||
+              afterProp === "}" ||
+              afterProp === "as" ||
+              afterProp === "satisfies";
+            if (propEnd) {
+              if (
+                namespaceNames.has(rhsTok.text) &&
+                propName === "defineMachine" &&
+                !directNames.has(lhs)
+              ) {
+                directNames.add(lhs);
                 declarationIndices.add(i);
                 declarationIndices.add(rhs);
+                declarationIndices.add(rhs + 2);
                 changed = true;
-              } else if (
-                (starNamespaceNames.has(rhsTok.text) || defaultImportNames.has(rhsTok.text)) &&
-                !starNamespaceNames.has(lhs)
-              ) {
-                starNamespaceNames.add(lhs);
-                changed = true;
+                continue;
+              }
+              if (propName === "default") {
+                if (namespaceNames.has(rhsTok.text) && !namespaceNames.has(lhs)) {
+                  namespaceNames.add(lhs);
+                  if (directBrainfsmNamespaceNames.has(rhsTok.text)) {
+                    directBrainfsmNamespaceNames.add(lhs);
+                  }
+                  declarationIndices.add(i);
+                  declarationIndices.add(rhs);
+                  changed = true;
+                } else if (
+                  (starNamespaceNames.has(rhsTok.text) || defaultImportNames.has(rhsTok.text)) &&
+                  !starNamespaceNames.has(lhs)
+                ) {
+                  starNamespaceNames.add(lhs);
+                  changed = true;
+                }
               }
             }
           }
@@ -1024,6 +1230,9 @@ export function collectDefineMachineAliases(
                       : "";
                 if (target.length > 0 && !globalContainerAliases.has(target)) {
                   globalContainerAliases.add(target);
+                  if (pureGlobalRootAliases.has(tok.text)) {
+                    pureGlobalRootAliases.add(target);
+                  }
                   changed = true;
                 }
               }
@@ -1175,6 +1384,8 @@ export function collectDefineMachineAliases(
     starNamespaceNames,
     defaultImportNames,
     globalContainerAliases,
+    pureGlobalRootAliases,
+    shadowedGlobalTokenIndices,
     taintedCallableNames,
     localFunctionNames,
     declarationTokenIndices: declarationIndices,

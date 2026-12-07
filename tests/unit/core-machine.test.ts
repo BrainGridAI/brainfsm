@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
+  type AnyMachine,
   BrainFsmError,
   context,
   defineMachine,
@@ -1248,5 +1249,50 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         correlate: () => new Date(),
       });
     }
+
+    // AnyMachine untyped escape hatch supports transition(), assert(), can(), and accepts zero-payload, required-payload, and mixed-payload machines
+    const zeroPayMachine = defineMachine({
+      name: "anyZero",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    const reqPayMachine = defineMachine({
+      name: "anyReqPay",
+      context: context<{ readonly orgId: string }>(),
+      events: { SUBMIT: payload<{ readonly total: number }>() },
+      initial: "A",
+      terminal: ["B"],
+      transitions: {
+        A: { SUBMIT: [{ to: "B", guard: ({ payload: p }) => p.total > 0, effects: ["SENT"] }] },
+        B: {},
+      },
+    });
+    const mixedPayMachine = defineMachine({
+      name: "anyMixedPay",
+      events: { SUBMIT: payload<{ readonly total: number }>(), CANCEL: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { SUBMIT: [{ to: "B" }], CANCEL: [{ to: "B" }] }, B: {} },
+    });
+    const registry: readonly AnyMachine[] = [zeroPayMachine, reqPayMachine, mixedPayMachine];
+    expect(registry[0]?.transition("A", "GO", {})).toEqual({
+      ok: true,
+      from: "A",
+      to: "B",
+      event: "GO",
+      effects: [],
+    });
+    expect(registry[1]?.can("A", "SUBMIT", { orgId: "o1" }, { total: 10 })).toBe(true);
+    expect(registry[1]?.can("A", "SUBMIT", { orgId: "o1" }, { total: 0 })).toBe(false);
+    expect(registry[1]?.assert("A", "SUBMIT", { orgId: "o1" }, { total: 25 })).toEqual({
+      ok: true,
+      from: "A",
+      to: "B",
+      event: "SUBMIT",
+      effects: ["SENT"],
+    });
+    expect(registry[2]?.isTerminal("B")).toBe(true);
   });
 });

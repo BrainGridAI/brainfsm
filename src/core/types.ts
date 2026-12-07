@@ -180,7 +180,14 @@ export interface Machine<
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: structural variance base shared across ESM (.d.mts) and CJS (.d.cts)
-export type AnyMachine = MachineBase<any, any, any, any, any, any>;
+export interface AnyMachine extends MachineBase<any, any, any, any, any, any> {
+  // biome-ignore lint/suspicious/noExplicitAny: untyped escape-hatch signature compatible across ESM and CJS boundaries
+  transition(state: any, event: any, ctx?: any, ...payload: any[]): TransitionResult<any, any, any>;
+  // biome-ignore lint/suspicious/noExplicitAny: untyped escape-hatch signature compatible across ESM and CJS boundaries
+  assert(state: any, event: any, ctx?: any, ...payload: any[]): TransitionSuccess<any, any, any>;
+  // biome-ignore lint/suspicious/noExplicitAny: untyped escape-hatch signature compatible across ESM and CJS boundaries
+  can(state: any, event: any, ctx?: any, ...payload: any[]): boolean;
+}
 // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor
 export type MachineState<M> = M extends MachineBase<infer S, any, any, any, any, any> ? S : never;
 // biome-ignore lint/suspicious/noExplicitAny: conditional type extractor

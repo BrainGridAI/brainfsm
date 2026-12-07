@@ -2472,6 +2472,47 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       });
       const nulRes = await nulRunner.dispatch("k", "c");
       expect(nulRes).toMatchObject({ ok: true, from: "a\0b", to: "d" });
+
+      // Control-char-padded reserved log keys ("error\x00", "timestamp\x00") and non-ASCII homoglyphs ("\u0435rror")
+      // are stripped from runner telemetry while safe ASCII control-char keys ("k\n1", "k\r1") remain disambiguated
+      const spoofLogs: Array<Record<string, unknown>> = [];
+      const spoofMachine = defineMachine({
+        name: "spoofLogKeys",
+        events: { GO: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        correlate: () => ({
+          "error\x00": "spoofed-err",
+          "effect\r": "spoofed-eff",
+          "timestamp\x00": "1999-01-01T00:00:00.000Z",
+          "\u0435rror": "cyrillic-homoglyph",
+          "k\n1": "first",
+          "k\r1": "second",
+          rowId: "r-safe",
+        }),
+      });
+      const spoofRunner = createRunner(spoofMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: {}, row: {} }),
+          compareAndSet: async () => ({ applied: true as const, row: {} }),
+        },
+        logger: {
+          info: (_msg, meta) => spoofLogs.push(meta ?? {}),
+          warn: (_msg, meta) => spoofLogs.push(meta ?? {}),
+          error: (_msg, meta) => spoofLogs.push(meta ?? {}),
+        },
+      });
+      await spoofRunner.dispatch("k1", "GO");
+      expect(spoofLogs).toHaveLength(1);
+      const loggedMeta = spoofLogs[0] ?? {};
+      expect(loggedMeta.rowId).toBe("r-safe");
+      expect(loggedMeta["k 1"]).toBe("first");
+      expect(loggedMeta["k 1#2"]).toBe("second");
+      expect(loggedMeta.error).toBeUndefined();
+      expect(loggedMeta.effect).toBeUndefined();
+      expect(loggedMeta["\u0435rror"]).toBeUndefined();
+      expect(String(loggedMeta.timestamp)).not.toBe("1999-01-01T00:00:00.000Z");
     });
   });
 });

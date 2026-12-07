@@ -1,4 +1,4 @@
-import { type CorrelationPrimitive, safeCorrelate } from "../core/correlate.js";
+import { type CorrelationPrimitive, PROTECTED_KEYS, safeCorrelate } from "../core/correlate.js";
 import {
   type EffectFailure,
   EffectsFailedError,
@@ -494,6 +494,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
   };
 
+  const reservedLogKeys: ReadonlySet<string> = new Set<string>([
+    ...PROTECTED_KEYS,
+    "error",
+    "effect",
+  ]);
+
   const logWithCorrelation = (
     level: "info" | "warn" | "error",
     message: string,
@@ -503,7 +509,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     if (!logger) return;
     const filteredCorr: Record<string, CorrelationPrimitive> = Object.create(null);
     for (const k of Object.keys(corr)) {
-      if (k !== "error" && k !== "effect") {
+      const cleanTrimmed = sanitizeControlChars(k).trim();
+      let asciiOnly = cleanTrimmed.length > 0 && !reservedLogKeys.has(cleanTrimmed);
+      for (let idx = 0; asciiOnly && idx < k.length; idx++) {
+        if (k.charCodeAt(idx) > 0x7f) asciiOnly = false;
+      }
+      if (asciiOnly) {
         filteredCorr[k] = corr[k] as CorrelationPrimitive;
       }
     }

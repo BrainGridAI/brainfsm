@@ -2694,5 +2694,140 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect(ourRegexStarts).toEqual(tsRegexStarts);
       }
     });
+
+    it("refuses cast/parenthesized correlate reassignments, generator/string config methods, JSX factory elements, Symbol/globalThis escapes, non-JSON CJS requires, and Unicode homoglyph keys while keeping annotated functions, non-brainfsm barrels, and out-of-root helpers false-positive-free", async () => {
+      // 1. Cast, parenthesized, non-null, prefix, loop, and destructuring reassignment of `correlate` identifier
+      for (const mutStmt of [
+        "(corr as any) = (c: any) => c;",
+        "(corr) = (c: any) => c;",
+        "((corr)) = (c: any) => c;",
+        "corr! = (c: any) => c;",
+        "(<any>corr) = (c: any) => c;",
+        "(corr satisfies unknown as any) = (c: any) => c;",
+        "((corr as any)!)++;",
+        "for ((corr as any) of [(c: any) => c]) {}",
+        "({ corr } as any) = { corr: (c: any) => c };",
+      ]) {
+        const reassignSrc = `import { context, defineMachine } from "brainfsm";\nexport let corr = (c: { id: string; secret: string }) => ({ rowId: c.id });\n${mutStmt}\nexport const m = defineMachine({ name: "mutCorr", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        expect(
+          scanCorrelatedMachinesInSource("src/mut-corr.ts", reassignSrc).offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      // 2. Generator, async-generator, and string-keyed `correlate` methods in defineMachine config
+      for (const methodEntry of [
+        "*correlate(c) { yield c; }",
+        "async *correlate(c) { yield c; }",
+        '"correlate"(c) { return c; }',
+        "'correlate'(c) { return c; }",
+      ]) {
+        const cfgMethodSrc = `import { defineMachine } from "brainfsm";\nexport const corr = (c) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "cfgM", correlate: corr, ${methodEntry}, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        expect(
+          scanCorrelatedMachinesInSource("src/cfg-method.mjs", cfgMethodSrc).offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      // 3. JSX opening elements invoking defineMachine via classic `@jsx h` factory
+      const jsxDirect =
+        '/** @jsx h */\nimport { defineMachine as Dm } from "brainfsm";\nconst h = (fn: any, props: any) => fn(props);\nexport const m = <Dm name="jsxEvade" initial="A" events={{ GO: null }} transitions={{ A: { GO: [{ to: "B" }] }, B: {} }} />;\n';
+      expect(
+        scanCorrelatedMachinesInSource("src/jsx-evade.tsx", jsxDirect).offences.length,
+      ).toBeGreaterThan(0);
+
+      const jsxMember =
+        '/** @jsx h */\nimport * as fsm from "brainfsm";\nconst h = (fn: any, props: any) => fn(props);\nexport const m = <fsm.defineMachine name="jsxNs" initial="A" events={{ GO: null }} transitions={{ A: { GO: [{ to: "B" }] }, B: {} }} />;\n';
+      expect(
+        scanCorrelatedMachinesInSource("src/jsx-ns.tsx", jsxMember).offences.length,
+      ).toBeGreaterThan(0);
+
+      // 4. `Symbol` destructuring/aliasing, typed `const g: any = globalThis`, and `pick(globalThis, S)` escapes
+      for (const symOrGlobalEscape of [
+        'const { for: sf } = Symbol;\nconst s = sf("brainfsm.internal");\nexport { s };\n',
+        'const Sy = Symbol;\nconst s = Sy.for("brainfsm.internal");\nexport { s };\n',
+        'const sf = Symbol.for;\nconst s = sf("brainfsm.internal");\nexport { s };\n',
+        'const g: any = globalThis;\nconst k: string = "eval";\nexport const v = g[k];\n',
+        'const g: any = globalThis;\nconst S = Symbol("k");\nexport const v = g[S]({});\n',
+        'const S = Symbol("priv");\nexport const v = (globalThis as any)[S]({});\n',
+        'import * as fsm from "brainfsm";\nconst S = Symbol("k");\nexport const v = (fsm as any)[S];\n',
+        'const pick = (o: any, k: symbol) => o[k];\nconst S = Symbol("k");\nexport const v = pick(globalThis, S);\n',
+        'const g: Record<symbol, any> = globalThis as any;\nconst pick = (o: any, k: symbol) => o[k];\nconst S = Symbol("k");\nexport const v = pick(g, S);\n',
+        'function harmless() { const window = 42; return Math.max(window, 1); }\nconst pick = (o: any, k: symbol) => o[k];\nconst S = Symbol("k");\nexport const v = pick(window, S) + harmless();\n',
+      ]) {
+        expect(
+          scanCorrelatedMachinesInSource("src/sym-global.ts", symOrGlobalEscape).offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      // 5. Unicode homoglyphs and control-char-padded keys in correlation projections
+      for (const badKey of ['"\\u0435rror"', '"error\\x00"', '" error "']) {
+        const homoglyphSrc = `import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ ${badKey}: c.id });\nexport const m = defineMachine({ name: "homoM", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        expect(
+          scanCorrelatedMachinesInSource("src/homoglyph.ts", homoglyphSrc).offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      // 6. Annotated function variables + array-type parameters, non-brainfsm `export *`, and `typeof import("brainfsm")` pass with 0 offences
+      const cleanConsumerSrc = [
+        'import { context, defineMachine } from "brainfsm";',
+        'export type B = typeof import("brainfsm");',
+        'export type M = import("brainfsm").AnyMachine;',
+        'export * from "./pure-types.js";',
+        "type Fn = () => number;",
+        "const handler: Fn = () => 1;",
+        "const take = (arr: Fn[]) => arr.length + handler();",
+        "function withDefault(cb: () => number = () => 1) { return cb() + take([]); }",
+        'const LOCAL_SYM = Symbol("local");',
+        'const APP_SYM = Symbol.for("app.tag");',
+        "const getFilters = () => (typeof window !== 'undefined' ? { ok: true } : { ok: false });",
+        "const reg = globalThis as typeof globalThis & { [APP_SYM]?: boolean };",
+        "reg[APP_SYM] = getFilters().ok;",
+        "export const corr = (c: { id: string }) => ({ rowId: c.id });",
+        'export const okMachine = defineMachine({ name: "okClean", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        "export { withDefault, LOCAL_SYM, APP_SYM };",
+      ].join("\n");
+      const cleanRep = scanCorrelatedMachinesInSource("src/clean-consumer.ts", cleanConsumerSrc);
+      expect(cleanRep).toEqual({ checkedMachines: 1, offences: [] });
+
+      // Direct `export * from "brainfsm"` remains refused
+      expect(
+        scanCorrelatedMachinesInSource("src/reexp.ts", 'export * from "brainfsm";\n').offences
+          .length,
+      ).toBeGreaterThan(0);
+
+      // 7. Directory scan: non-JSON CJS `require("./leak.txt")` is audited, while out-of-root non-brainfsm helpers, external symlinks, and `exclude: ["src/vendor"]` stay clean
+      const wsDir = makeFixtureDir({
+        "cjs-txt/leak.txt":
+          'const { defineMachine } = require("brainfsm");\nmodule.exports = { m: defineMachine({ name: "txtLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) };\n',
+        "cjs-txt/entry.cjs": 'const w = require("./leak.txt");\nmodule.exports = w;\n',
+        "shared/deep-equal.ts":
+          "export function symCount(x: object): number { return Object.getOwnPropertySymbols(x).length; }\n",
+        "shared/guards.ts":
+          'import { symCount } from "./deep-equal.js";\nexport function canRun(x: object): boolean { return symCount(x) >= 0; }\n',
+        "app/src/vendor/ignored.ts": "export const v = Object.getOwnPropertySymbols({});\n",
+        "app/src/machines/order.ts": [
+          'import { context, defineMachine } from "brainfsm";',
+          'import { canRun } from "../../../shared/guards.js";',
+          "export const corr = (c: { id: string }) => ({ orderId: c.id });",
+          'export const orderM = defineMachine({ name: "ordM", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B", guard: ({ ctx }) => canRun(ctx) }] }, B: {} } });',
+        ].join("\n"),
+      });
+      symlinkSync(join(wsDir, "shared"), join(wsDir, "app", "src", "machines", "linked-shared"));
+
+      await expect(
+        assertCorrelatedMachines({ rootDir: join(wsDir, "cjs-txt") }),
+      ).rejects.toThrowError(MachineCorrelationError);
+
+      const outOfRootRep = await scanCorrelatedMachines({
+        rootDir: join(wsDir, "app", "src"),
+        exclude: ["src/vendor"],
+      });
+      expect(outOfRootRep).toEqual({
+        offences: [],
+        summary: {
+          checkedFiles: 1,
+          checkedMachines: 1,
+        },
+      });
+    });
   });
 });
