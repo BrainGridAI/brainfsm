@@ -1809,6 +1809,8 @@ function scanLexedCorrelatedMachines(
     return -1;
   };
 
+  const auditedConfigOpenBraces = new Set<number>();
+
   // Locate every valid direct or member call to `defineMachine` (or tracked alias)
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
@@ -1918,6 +1920,7 @@ function scanLexedCorrelatedMachines(
       });
       continue;
     }
+    auditedConfigOpenBraces.add(openParen + 1);
 
     const closeConfigBrace = findMatchingIndex(tokens, openParen + 1, "{", "}");
     if (closeConfigBrace === -1 || closeConfigBrace > closeParen) {
@@ -2045,6 +2048,98 @@ function scanLexedCorrelatedMachines(
     }
   }
 
+  // Fail closed on untracked wrapper calls passing a full machine-config object `{ name, events: {...}, initial, transitions: {...} }`
+  for (let i = 1; i < tokens.length; i++) {
+    if (tokens[i]?.text !== "{" || typeIndices.has(i) || auditedConfigOpenBraces.has(i)) {
+      continue;
+    }
+    if (tokens[i - 1]?.text !== "(") continue;
+    const prevCallee = tokens[i - 2]?.text ?? "";
+    if (
+      prevCallee === "if" ||
+      prevCallee === "while" ||
+      prevCallee === "for" ||
+      prevCallee === "switch" ||
+      prevCallee === "catch" ||
+      prevCallee === "return" ||
+      prevCallee === "=" ||
+      prevCallee === "=>"
+    ) {
+      continue;
+    }
+    const closeObj = findMatchingIndex(tokens, i, "{", "}");
+    if (closeObj === -1) continue;
+    let hasNameKey = false;
+    let hasInitialKey = false;
+    let hasEventsObj = false;
+    let hasTransitionsObj = false;
+    let wrappedName = "<wrapper-call>";
+    let k = i + 1;
+    let atPropStart = true;
+    while (k < closeObj) {
+      const kt = tokens[k];
+      if (!kt) {
+        k++;
+        continue;
+      }
+      if (kt.text === "{" || kt.text === "(" || kt.text === "[") {
+        const cl = findMatchingIndex(
+          tokens,
+          k,
+          kt.text,
+          kt.text === "{" ? "}" : kt.text === "(" ? ")" : "]",
+        );
+        if (cl === -1) break;
+        k = cl + 1;
+        atPropStart = false;
+        continue;
+      }
+      if (kt.text === ",") {
+        atPropStart = true;
+        k++;
+        continue;
+      }
+      if (atPropStart && (kt.kind === "id" || kt.kind === "str")) {
+        const afterKey = tokens[k + 1]?.text;
+        if (afterKey === ":") {
+          const valTok = tokens[k + 2];
+          if (kt.text === "name") {
+            hasNameKey = true;
+            if (valTok?.kind === "str" && valTok.text.length > 0) {
+              wrappedName = valTok.text;
+            }
+          } else if (kt.text === "initial") {
+            hasInitialKey = true;
+          } else if (kt.text === "events" && valTok?.text === "{") {
+            hasEventsObj = true;
+          } else if (kt.text === "transitions" && valTok?.text === "{") {
+            hasTransitionsObj = true;
+          }
+          atPropStart = false;
+          k += 2;
+          continue;
+        }
+        if (afterKey === "," || afterKey === "}") {
+          if (kt.text === "name") hasNameKey = true;
+          else if (kt.text === "initial") hasInitialKey = true;
+          atPropStart = false;
+          k++;
+          continue;
+        }
+      }
+      atPropStart = false;
+      k++;
+    }
+    if (hasNameKey && hasInitialKey && hasEventsObj && hasTransitionsObj) {
+      offences.push({
+        file,
+        machineName: wrappedName,
+        reason:
+          "untracked wrapper call passing a machine config object without calling defineMachine({...}) directly",
+      });
+    }
+  }
+
   return {
     checkedMachines,
     offences,
@@ -2113,8 +2208,51 @@ function extractModuleSpecifiersFast(sourceText: string): {
   };
 }
 
+const SAFE_NM_NON_LOADER_BUILTINS: ReadonlySet<string> = new Set([
+  "assert",
+  "assert/strict",
+  "async_hooks",
+  "buffer",
+  "crypto",
+  "diagnostics_channel",
+  "dns",
+  "dns/promises",
+  "events",
+  "fs",
+  "fs/promises",
+  "http",
+  "http2",
+  "https",
+  "net",
+  "os",
+  "path",
+  "path/posix",
+  "path/win32",
+  "perf_hooks",
+  "process",
+  "querystring",
+  "readline",
+  "stream",
+  "stream/promises",
+  "stream/web",
+  "string_decoder",
+  "timers",
+  "timers/promises",
+  "tls",
+  "tty",
+  "url",
+  "util",
+  "util/types",
+  "zlib",
+]);
+
+function isSafeNmNonLoaderBuiltin(rawSpec: string): boolean {
+  const spec = rawSpec.startsWith("node:") ? rawSpec.slice(5) : rawSpec;
+  return SAFE_NM_NON_LOADER_BUILTINS.has(spec);
+}
+
 const QUICK_NM_LOADER_WORD_RE =
-  /\b(?:import|require|eval|Function|AsyncFunction|GeneratorFunction|AsyncGeneratorFunction|createRequire|getBuiltinModule|dlopen|_linkedBinding|mainModule|runInThisContext|runInNewContext|runInContext|compileFunction)\b/;
+  /\b(?:import|require|eval|Function|AsyncFunction|GeneratorFunction|AsyncGeneratorFunction|createRequire|getBuiltinModule|dlopen|_linkedBinding|mainModule|runInThisContext|runInNewContext|runInContext|compileFunction|unescape|decodeURIComponent)\b|\bBuffer\s*\.\s*from\b|\b(?:module|exports|globalThis|global|Reflect|process)\s*(?:\?\.)?\[|\bconstructor\s*(?:\?\.)?\.\s*constructor\b/;
 
 function hasNonLiteralModuleOrCodeLoaderInTokens(
   modTokens: readonly CodeToken[],
@@ -2123,8 +2261,70 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
 ): boolean {
   let hasNmObfuscatedBrainfsmHint = false;
   if (forNodeModules) {
-    for (const t of modTokens) {
+    for (let idx = 0; idx < modTokens.length; idx++) {
+      const t = modTokens[idx];
+      if (!t) continue;
       if (t.kind === "str" && /(?:brain|fsm|\bimport\s*\()/i.test(t.text)) {
+        hasNmObfuscatedBrainfsmHint = true;
+        break;
+      }
+      if (
+        t.kind === "str" &&
+        modTokens[idx + 1]?.text === "+" &&
+        !modTokens[idx + 1]?.lineBreakBefore &&
+        modTokens[idx + 2]?.kind === "str" &&
+        !modTokens[idx + 2]?.lineBreakBefore
+      ) {
+        hasNmObfuscatedBrainfsmHint = true;
+        break;
+      }
+      if (
+        t.kind === "str" &&
+        (modTokens[idx + 1]?.text === "." || modTokens[idx + 1]?.text === "?.") &&
+        (modTokens[idx + 2]?.text === "concat" ||
+          modTokens[idx + 2]?.text === "replace" ||
+          modTokens[idx + 2]?.text === "replaceAll" ||
+          modTokens[idx + 2]?.text === "split" ||
+          modTokens[idx + 2]?.text === "slice" ||
+          modTokens[idx + 2]?.text === "substring") &&
+        modTokens[idx + 3]?.text === "("
+      ) {
+        hasNmObfuscatedBrainfsmHint = true;
+        break;
+      }
+      if (t.text === "[" && modTokens[idx + 1]?.kind === "str") {
+        const closeArr = findMatchingIndex(modTokens, idx, "[", "]");
+        if (
+          closeArr !== -1 &&
+          (modTokens[closeArr + 1]?.text === "." || modTokens[closeArr + 1]?.text === "?.") &&
+          (modTokens[closeArr + 2]?.text === "join" || modTokens[closeArr + 2]?.text === "reverse")
+        ) {
+          hasNmObfuscatedBrainfsmHint = true;
+          break;
+        }
+      }
+      if (
+        (t.text === "." || t.text === "?.") &&
+        modTokens[idx + 1]?.text === "toString" &&
+        modTokens[idx + 2]?.text === "(" &&
+        modTokens[idx + 3]?.kind === "num" &&
+        modTokens[idx + 3]?.text !== "10" &&
+        modTokens[idx + 4]?.text === ")"
+      ) {
+        hasNmObfuscatedBrainfsmHint = true;
+        break;
+      }
+      if (
+        t.kind === "id" &&
+        ((t.text === "Reflect" &&
+          (modTokens[idx + 1]?.text === "." || modTokens[idx + 1]?.text === "?.") &&
+          (modTokens[idx + 2]?.text === "construct" || modTokens[idx + 2]?.text === "apply")) ||
+          (t.text === "Function" &&
+            (modTokens[idx + 1]?.text === "." || modTokens[idx + 1]?.text === "?.") &&
+            (modTokens[idx + 2]?.text === "call" ||
+              modTokens[idx + 2]?.text === "apply" ||
+              modTokens[idx + 2]?.text === "bind")))
+      ) {
         hasNmObfuscatedBrainfsmHint = true;
         break;
       }
@@ -2132,8 +2332,15 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
         t.kind === "id" &&
         (t.text === "fromCharCode" ||
           t.text === "fromCodePoint" ||
-          t.text === "atob" ||
-          t.text === "TextDecoder")
+          t.text === "TextDecoder" ||
+          ((t.text === "atob" || t.text === "unescape" || t.text === "decodeURIComponent") &&
+            modTokens[idx - 1]?.text !== "." &&
+            modTokens[idx - 1]?.text !== "?." &&
+            modTokens[idx - 1]?.text !== "function" &&
+            modTokens[idx + 1]?.text === "(") ||
+          (t.text === "Buffer" &&
+            modTokens[idx + 1]?.text === "." &&
+            modTokens[idx + 2]?.text === "from"))
       ) {
         hasNmObfuscatedBrainfsmHint = true;
         break;
@@ -2147,6 +2354,62 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
     const prevText = modTokens[i - 1]?.text;
     const nextText = modTokens[i + 1]?.text;
     const isObjPropKey = (prevText === "{" || prevText === ",") && nextText === ":";
+    if (
+      (prevText === "." || prevText === "?.") &&
+      tk.text === "constructor" &&
+      (!forNodeModules
+        ? !(
+            nextText === "." &&
+            modTokens[i + 2]?.text === "name" &&
+            !isAssignmentOrUpdateAfter(modTokens, i + 2)
+          )
+        : (nextText === "." || nextText === "?.") && modTokens[i + 2]?.text === "constructor")
+    ) {
+      return true;
+    }
+    if (
+      prevText !== "." &&
+      prevText !== "?." &&
+      !isObjPropKey &&
+      (tk.text === "module" ||
+        (!forNodeModules && tk.text === "exports") ||
+        tk.text === "globalThis" ||
+        tk.text === "global" ||
+        tk.text === "Reflect" ||
+        tk.text === "process") &&
+      (nextText === "[" || (nextText === "?." && modTokens[i + 2]?.text === "["))
+    ) {
+      if (forNodeModules && tk.text === "module" && nextText === "[") {
+        const closeModBr = findMatchingIndex(modTokens, i + 1, "[", "]");
+        if (closeModBr !== -1) {
+          const directSpecTok = modTokens[closeModBr + 2];
+          if (
+            modTokens[closeModBr + 1]?.text === "(" &&
+            directSpecTok?.kind === "str" &&
+            modTokens[closeModBr + 3]?.text === ")" &&
+            isSafeNmNonLoaderBuiltin(directSpecTok.text)
+          ) {
+            continue;
+          }
+          let afterChain = closeModBr + 1;
+          while (modTokens[afterChain]?.text === ")") afterChain++;
+          const callSpecTok = modTokens[afterChain + 5];
+          if (
+            modTokens[afterChain]?.text === "." &&
+            modTokens[afterChain + 1]?.text === "call" &&
+            modTokens[afterChain + 2]?.text === "(" &&
+            modTokens[afterChain + 3]?.kind === "id" &&
+            modTokens[afterChain + 4]?.text === "," &&
+            callSpecTok?.kind === "str" &&
+            modTokens[afterChain + 6]?.text === ")" &&
+            isSafeNmNonLoaderBuiltin(callSpecTok.text)
+          ) {
+            continue;
+          }
+        }
+      }
+      return true;
+    }
     if (DYNAMIC_MODULE_OR_CODE_LOADER_IDS.has(tk.text)) {
       if (tk.text === "Function" && prevText === "instanceof") {
         continue;
@@ -2170,7 +2433,31 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
           tk.text === "AsyncGeneratorFunction" ||
           tk.text === "runInContext"
         ) {
-          if (!hasNmObfuscatedBrainfsmHint) {
+          let hasCallArgObfuscation = false;
+          if (nextText === "(") {
+            const closeFnArgs = findMatchingIndex(modTokens, i + 1, "(", ")");
+            if (closeFnArgs !== -1) {
+              for (let a = i + 2; a < closeFnArgs; a++) {
+                if (
+                  modTokens[a]?.kind === "str" &&
+                  modTokens[a + 1]?.text === "+" &&
+                  modTokens[a + 2]?.kind === "str"
+                ) {
+                  hasCallArgObfuscation = true;
+                  break;
+                }
+                if (
+                  (modTokens[a]?.text === "." || modTokens[a]?.text === "?.") &&
+                  modTokens[a + 1]?.text === "join" &&
+                  modTokens[a + 2]?.text === "("
+                ) {
+                  hasCallArgObfuscation = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!hasNmObfuscatedBrainfsmHint && !hasCallArgObfuscation) {
             continue;
           }
         }

@@ -2,8 +2,8 @@
 
 Project: BrainFSM (`BrainGridAI/brainfsm`).
 
-Actors describe responsibilities in a workflow. One person can hold several roles. Plans
-reference these definitions and group jobs under the relevant actor.
+Actors describe responsibilities in a workflow. One person can hold several roles. Each plan
+references these definitions and groups jobs under the relevant actor.
 
 An AI agent or automated worker that invokes `brainfsm` or `brainfsm/runner` acts through a
 surface (`@core`, `@runner`, `@tooling`) on behalf of the host application, never as an actor.

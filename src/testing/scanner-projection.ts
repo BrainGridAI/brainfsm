@@ -718,8 +718,13 @@ export function isPureTypeAssertionTail(
   startIdx: number,
   endIdxInclusive: number,
 ): boolean {
-  const lead = tokens[startIdx]?.text;
-  if ((lead !== "as" && lead !== "satisfies") || startIdx >= endIdxInclusive) {
+  const leadTok = tokens[startIdx];
+  const lead = leadTok?.text;
+  if (
+    leadTok?.lineBreakBefore ||
+    (lead !== "as" && lead !== "satisfies") ||
+    startIdx >= endIdxInclusive
+  ) {
     return false;
   }
   return isStrictTypeAnnotationSpan(tokens, startIdx + 1, endIdxInclusive, 0);
@@ -790,6 +795,7 @@ function extractBlockReturnedObjectRange(
 
   const returnIdx = blockOpenBraceIdx + 1;
   if (tokens[returnIdx]?.text !== "return") return null;
+  if (tokens[returnIdx + 1]?.lineBreakBefore) return null;
 
   let exprEnd = blockEnd;
   if (tokens[blockEnd - 1]?.text === ";") {

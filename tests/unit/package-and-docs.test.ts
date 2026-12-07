@@ -450,7 +450,7 @@ export const r = createRunner(m, {
 
   it("FSM-1 AC19.1: 5 persistence adapters (Prisma, Supabase RPC, Drizzle ORM, node-postgres pg, node:sqlite) and durable workflow step snippet compile under tsc --strict", {
     timeout: 60_000,
-  }, () => {
+  }, async () => {
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
     const snippetRegex = /```ts snippet="([^"]+)"\n([\s\S]*?)```/g;
     const snippets = new Map<string, string>();
@@ -770,6 +770,130 @@ export const r = createRunner(m, {
         return `${file}: ${msg}`;
       }),
     ).toEqual([]);
+
+    // Execute the README durable-workflow recipe against a crash-before-checkpoint replay harness
+    const { buildSync } = await import("esbuild");
+    const wfSource = (snippets.get("adapter-workflow") ?? "")
+      .replace('from "brainfsm"', 'from "./dist/index.mjs"')
+      .replace('from "brainfsm/runner"', 'from "./dist/runner/index.mjs"');
+    const wfBundle = buildSync({
+      stdin: {
+        contents: wfSource,
+        resolveDir: ROOT,
+        sourcefile: "adapter-workflow-exec.ts",
+        loader: "ts",
+      },
+      bundle: true,
+      format: "cjs",
+      platform: "node",
+      write: false,
+    });
+    const wfMod: {
+      exports: {
+        executeWorkflowSteps: (
+          step: { run: <T>(id: string, fn: () => Promise<T>) => Promise<T> },
+          adapter: {
+            load: (k: { tenantId: string; id: string }) => Promise<unknown>;
+            compareAndSet: (p: {
+              key: { tenantId: string; id: string };
+              from: string;
+              to: string;
+              token: number | undefined;
+              row: { leaseToken: number };
+              effects: readonly string[];
+            }) => Promise<unknown>;
+          },
+          key: { tenantId: string; id: string },
+          leaseToken: number,
+        ) => Promise<void>;
+      };
+    } = { exports: {} as never };
+    new Function("require", "module", "exports", wfBundle.outputFiles[0]?.text ?? "")(
+      requireFromTest,
+      wfMod,
+      wfMod.exports,
+    );
+
+    let casCommits = 0;
+    const effectRuns: string[] = [];
+    let dbRow = {
+      id: "run-1",
+      tenantId: "t-1",
+      status: "QUEUED",
+      version: 0,
+      leaseToken: 7,
+      lastReceipt: null as null | { stepId: string; version: number; effects: readonly string[] },
+    };
+    const wfAdapter = {
+      load: async () => ({
+        state: dbRow.status,
+        ctx: dbRow,
+        token: dbRow.version,
+        row: dbRow,
+      }),
+      compareAndSet: async (p: {
+        from: string;
+        to: string;
+        token: number | undefined;
+        row: { leaseToken: number };
+        effects: readonly string[];
+      }) => {
+        if (
+          dbRow.status !== p.from ||
+          dbRow.version !== p.token ||
+          dbRow.leaseToken !== p.row.leaseToken
+        ) {
+          return { applied: false };
+        }
+        casCommits += 1;
+        const nextVersion = dbRow.version + 1;
+        dbRow = {
+          ...dbRow,
+          status: p.to,
+          version: nextVersion,
+          lastReceipt: {
+            stepId: "cas-queued-to-running",
+            version: nextVersion,
+            effects: p.effects,
+          },
+        };
+        return { applied: true, row: dbRow };
+      },
+    };
+    const checkpoints = new Map<string, unknown>();
+    let failFirstCheckpoint = true;
+    const stepTools = {
+      run: async <T>(stepId: string, fn: () => Promise<T>): Promise<T> => {
+        if (checkpoints.has(stepId)) {
+          return checkpoints.get(stepId) as T;
+        }
+        const out = await fn();
+        if (stepId === "cas-queued-to-running" && failFirstCheckpoint) {
+          failFirstCheckpoint = false;
+          throw new Error("simulated crash before checkpoint");
+        }
+        if (stepId.startsWith("effect-")) {
+          effectRuns.push(String(out));
+        }
+        checkpoints.set(stepId, out);
+        return out;
+      },
+    };
+
+    await expect(
+      wfMod.exports.executeWorkflowSteps(stepTools, wfAdapter, { tenantId: "t-1", id: "run-1" }, 7),
+    ).rejects.toThrow(/simulated crash before checkpoint/);
+    expect(casCommits).toBe(1);
+    expect(effectRuns).toEqual([]);
+
+    await wfMod.exports.executeWorkflowSteps(
+      stepTools,
+      wfAdapter,
+      { tenantId: "t-1", id: "run-1" },
+      7,
+    );
+    expect(casCommits).toBe(1);
+    expect(effectRuns).toEqual(["run-1:EMIT_STARTED:1"]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {

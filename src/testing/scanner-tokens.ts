@@ -5,6 +5,7 @@ export interface CodeToken {
   readonly kind: "id" | "str" | "num" | "punc";
   readonly text: string;
   readonly pos: number;
+  readonly lineBreakBefore?: boolean;
 }
 
 export const TOP_LEVEL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
@@ -40,10 +41,22 @@ export function tokenizeCleanCode(
   const tokens: CodeToken[] = [];
   const n = code.length;
   let i = 0;
+  let sawLineBreak = false;
+  const pushTok = (kind: CodeToken["kind"], text: string, pos: number): void => {
+    if (sawLineBreak) {
+      tokens.push({ kind, text, pos, lineBreakBefore: true });
+      sawLineBreak = false;
+    } else {
+      tokens.push({ kind, text, pos });
+    }
+  };
 
   while (i < n) {
     const ch = code[i] ?? "";
     if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      if (ch === "\r" || ch === "\n") {
+        sawLineBreak = true;
+      }
       i++;
       continue;
     }
@@ -52,14 +65,13 @@ export function tokenizeCleanCode(
       const quote = ch;
       i++;
       while (i < n && code[i] !== quote) {
+        if (code[i] === "\r" || code[i] === "\n") {
+          sawLineBreak = true;
+        }
         i++;
       }
       i++;
-      tokens.push({
-        kind: "str",
-        text: stringLiterals.get(start) ?? "",
-        pos: start,
-      });
+      pushTok("str", stringLiterals.get(start) ?? "", start);
       continue;
     }
     const cpStr = readCodePoint(code, i);
@@ -71,7 +83,7 @@ export function tokenizeCleanCode(
         if (!isIdentPart(nextCp)) break;
         i += nextCp.length;
       }
-      tokens.push({ kind: "id", text: code.slice(start, i), pos: start });
+      pushTok("id", code.slice(start, i), start);
       continue;
     }
     if (ch >= "0" && ch <= "9") {
@@ -80,25 +92,25 @@ export function tokenizeCleanCode(
       while (i < n && (isIdentPart(code[i] ?? "") || code[i] === ".")) {
         i++;
       }
-      tokens.push({ kind: "num", text: code.slice(start, i), pos: start });
+      pushTok("num", code.slice(start, i), start);
       continue;
     }
     if (ch === "." && code[i + 1] === "." && code[i + 2] === ".") {
-      tokens.push({ kind: "punc", text: "...", pos: i });
+      pushTok("punc", "...", i);
       i += 3;
       continue;
     }
     if (ch === "=" && code[i + 1] === ">") {
-      tokens.push({ kind: "punc", text: "=>", pos: i });
+      pushTok("punc", "=>", i);
       i += 2;
       continue;
     }
     if (ch === "?" && code[i + 1] === ".") {
-      tokens.push({ kind: "punc", text: "?.", pos: i });
+      pushTok("punc", "?.", i);
       i += 2;
       continue;
     }
-    tokens.push({ kind: "punc", text: ch, pos: i });
+    pushTok("punc", ch, i);
     i++;
   }
 

@@ -4,6 +4,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { context, defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
 import { inspectGraph, toMermaid } from "../../src/mermaid/index.js";
+import { createRunner } from "../../src/runner/index.js";
 import {
   analyzeMachine,
   assertCorrelatedMachines,
@@ -4177,6 +4178,168 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       brandSet.add(forgedTerminalWithExit);
       expect(() => analyzeMachine(forgedTerminalWithExit as never)).toThrow(/defineMachine/);
+
+      // - `Object.prototype` and `__proto__` state/event keys work across all 5 entrypoints (`transition`, `createRunner`, `verifyMachine`, `inspectGraph`, `toMermaid`)
+      const protoAllSurfaceMachine = defineMachine({
+        name: "protoAllSurfaces",
+        context: context<{ readonly id: string }>(),
+        events: { ["__proto__"]: null, GO: null },
+        initial: "__proto__",
+        terminal: ["valueOf"],
+        transitions: {
+          ["__proto__"]: {
+            ["__proto__"]: [{ to: "constructor" }],
+            GO: [{ to: "toString" }],
+          },
+          constructor: {
+            GO: [{ to: "valueOf" }],
+          },
+          toString: {
+            GO: [{ to: "valueOf" }],
+          },
+          valueOf: {},
+        },
+      });
+      expect(protoAllSurfaceMachine.transition("__proto__", "__proto__", { id: "1" }).ok).toBe(
+        true,
+      );
+      expect(() => verifyMachine(protoAllSurfaceMachine)).not.toThrow();
+      expect(inspectGraph(protoAllSurfaceMachine).states).toEqual([
+        "__proto__",
+        "constructor",
+        "toString",
+        "valueOf",
+      ]);
+      expect(toMermaid(protoAllSurfaceMachine)).toContain("stateDiagram-v2");
+      const protoRunner = createRunner(protoAllSurfaceMachine, {
+        adapter: {
+          load: async () => ({
+            state: "__proto__" as const,
+            ctx: { id: "1" },
+            row: { id: "1" },
+          }),
+          compareAndSet: async () => ({ applied: true as const, row: { id: "1" } }),
+        },
+      });
+      expect((await protoRunner.dispatch("1", "__proto__")).ok).toBe(true);
+
+      // - ASI newline after `return` (plain `\n`, multiline `/*\n*/`, `\u2028`) and before `as`/`satisfies` fail closed
+      for (const asiProj of [
+        "export function corr(c: any) { return\n{ rowId: c.id }; }",
+        "export function corr(c: any) { return /*\n*/ { rowId: c.id }; }",
+        "export function corr(c: any) { return\u2028{ rowId: c.id }; }",
+        "export const corr = (c: any) => { return\n{ rowId: c.id }; };",
+        "let as: any, T: any; export const corr = (c: any) => ({ rowId: c.id })\nas\nT = 1;",
+      ]) {
+        const asiRes = scanCorrelatedMachinesInSource(
+          "src/machines/asi.ts",
+          [
+            'import { context, defineMachine } from "brainfsm";',
+            asiProj,
+            'export const m = defineMachine({ name: "asi", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          ].join("\n"),
+        );
+        expect(asiRes.offences.length).toBeGreaterThan(0);
+      }
+
+      // - Obfuscated `Function(...)`, `module[...]`, and `.constructor.constructor` wrappers in `node_modules` and outside `rootDir` fail closed
+      for (const [label, nmBody] of [
+        [
+          "fn-str-concat",
+          'const load = Function("s", "return imp" + "ort(s)");\nexport const make = async (n) => (await load(["b", "rain", "f", "sm"].join("")))["define" + "Machine"]({ name: n, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        ],
+        [
+          "fn-join",
+          'const load = Function(["ret", "urn imp", "ort(arguments[0])"].join(""));\nexport const make = async (n) => (await load(["b", "rain", "f", "sm"].join("")))["define" + "Machine"]({ name: n, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        ],
+        [
+          "fn-buffer",
+          'const load = new Function("s", Buffer.from("cmV0dXJuIGltcG9ydChzKQ==", "base64").toString());\nexport const make = (n) => load(n);\n',
+        ],
+        [
+          "mod-bracket",
+          'const r = module["req" + "uire"];\nconst lib = r.call(module, ["brai", "nfsm"].join(""));\nmodule.exports.make = (n) => lib["define" + "Machine"]({ name: n, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        ],
+        [
+          "ctor-ctor",
+          'const F = [].constructor.constructor;\nconst load = F("s", "return imp" + "ort(s)");\nexport const make = (n) => load(n);\n',
+        ],
+      ] as const) {
+        const obfDir = makeFixtureDir({
+          "node_modules/brainfsm/package.json": JSON.stringify({
+            name: "brainfsm",
+            version: "0.1.0",
+          }),
+          "node_modules/fsm-kit/package.json": JSON.stringify({
+            name: "fsm-kit",
+            version: "1.0.0",
+            main: "index.js",
+          }),
+          "node_modules/fsm-kit/index.js": nmBody,
+          "src/lib/wrap.mjs": nmBody,
+          "src/machines/nm-call.ts":
+            'import { make } from "fsm-kit";\nexport const m = make("leaky");\n',
+          "src/machines/local-call.ts":
+            'import { make } from "../lib/wrap.mjs";\nexport const m = make("leaky2");\n',
+          "src/machines/cfg-call.ts":
+            'import { make } from "other-unknown";\nexport const m = make({ name: "leaky3", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        });
+        expect(
+          (
+            await scanCorrelatedMachines({
+              rootDir: join(obfDir, "src", "machines"),
+              include: ["nm-call.ts"],
+            })
+          ).offences.length,
+          `Expected nm-call offence for ${label}`,
+        ).toBeGreaterThan(0);
+        expect(
+          (
+            await scanCorrelatedMachines({
+              rootDir: join(obfDir, "src", "machines"),
+              include: ["local-call.ts"],
+            })
+          ).offences.length,
+          `Expected local-call offence for ${label}`,
+        ).toBeGreaterThan(0);
+        expect(
+          scanCorrelatedMachinesInSource(
+            "src/machines/cfg-call.ts",
+            'import { make } from "other-unknown";\nexport const m = make({ name: "leaky3", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          ).offences.length,
+        ).toBeGreaterThan(0);
+      }
+
+      // - Real-world npm idioms (`react` timers `module[requireString].call(module, "timers")`, `zod` `const F = Function`, `lodash` `function unescape`) pass with 0 offences
+      const realIdiomsDir = makeFixtureDir({
+        "node_modules/brainfsm/package.json": JSON.stringify({
+          name: "brainfsm",
+          version: "0.1.0",
+        }),
+        "node_modules/ui-kit/package.json": JSON.stringify({
+          name: "ui-kit",
+          version: "1.0.0",
+          main: "index.cjs",
+        }),
+        "node_modules/ui-kit/index.cjs": [
+          "function unescape(str) { return String(str); }",
+          'var requireString = ("require" + Math.random()).slice(0, 7);',
+          'var t = (module && module[requireString]).call(module, "timers").setImmediate;',
+          "const F = Function;",
+          'function compile(args, lines) { return new F(...args, lines.join("\\n")); }',
+          "module.exports = { unescape, t, compile };",
+        ].join("\n"),
+        "src/machines/app.ts": [
+          'import { context, defineMachine } from "brainfsm";',
+          'import * as ui from "ui-kit";',
+          "void ui;",
+          "export const corr = (c: { id: string }) => ({ rowId: c.id });",
+          'export const m = defineMachine({ name: "clean", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      });
+      expect(
+        (await scanCorrelatedMachines({ rootDir: join(realIdiomsDir, "src") })).offences,
+      ).toEqual([]);
     });
   });
 });

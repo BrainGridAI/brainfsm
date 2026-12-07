@@ -335,7 +335,10 @@ function evaluateTsPattern(currentState, currentEvent, ctx) {
 }
 
 function runSyncBench(fn, warmupCount, iterations, opsPerIter = 1) {
-  const runGc = typeof globalThis.gc === "function" ? globalThis.gc : () => {};
+  if (typeof globalThis.gc !== "function") {
+    throw new Error("scripts/bench-report.mjs requires --expose-gc");
+  }
+  const runGc = globalThis.gc;
   let sink = 0;
   for (let i = 0; i < warmupCount; i++) {
     if (fn()) sink++;

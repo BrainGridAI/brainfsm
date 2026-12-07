@@ -82,8 +82,6 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   const fallbackName = safeFallbackName(machine);
 
   const attached = internalDesc.value as MachineInternal<State, Event, Ctx, Effect> | undefined;
-  const protoKeys = new Set(Object.getOwnPropertyNames(Object.prototype));
-  protoKeys.add("__proto__");
   if (
     !attached ||
     !Object.isFrozen(machine) ||
@@ -117,8 +115,8 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   if (
     states.length === 0 ||
     events.length === 0 ||
-    !(states as readonly unknown[]).every((st) => typeof st === "string" && !protoKeys.has(st)) ||
-    !(events as readonly unknown[]).every((ev) => typeof ev === "string" && !protoKeys.has(ev))
+    !(states as readonly unknown[]).every((st) => typeof st === "string") ||
+    !(events as readonly unknown[]).every((ev) => typeof ev === "string")
   ) {
     throw createError(machine.name);
   }

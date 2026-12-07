@@ -187,7 +187,7 @@ const diagram = toMermaid(researchRunMachine);
 ```
 
 - **Mermaid guard labels**: named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
-- **Machine module root**: point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default; non-glob file paths in `exclude` include the file extension, such as `"lib/i18n.ts"` or `"**/i18n.ts"`) so static reflection and dynamic-import anti-evasion checks audit machine definitions without flagging unrelated UI components.
+- **Machine module root**: point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default; non-glob file paths in `exclude` include the file extension, such as `"lib/i18n.ts"` or `"**/i18n.ts"`) so static reflection and dynamic-import anti-evasion checks audit first-party machine modules, reachable local/workspace helpers, and direct `brainfsm` wrapper exports without flagging unrelated UI components (third-party `node_modules` internals are outside static source-scan scope; pass `exclude` to skip custom dynamic plugins).
 - **Projection exports**: author projections as top-level exports (`export const correlateX = (ctx: Ctx) => ({ ... })`, `export function correlateX(ctx: Ctx) { return { ... }; }`, or `export const correlateX = function (ctx: Ctx) { return { ... }; }` in ESM/TypeScript, and `const correlateX = ...; export = { correlateX, ... }` in `.cts` under `verbatimModuleSyntax`).
 
 ## Architecture and Measured Benchmarks
@@ -747,12 +747,21 @@ import { context, defineMachine } from "brainfsm";
 import { type AdapterFor, createRunner } from "brainfsm/runner";
 
 type StepState = "QUEUED" | "RUNNING" | "COMPLETED";
+type WorkflowEffect = "EMIT_STARTED" | "EMIT_COMPLETED";
+
+interface WorkflowRunReceipt {
+  stepId: string;
+  version: number;
+  effects: readonly WorkflowEffect[];
+}
+
 interface WorkflowRunRow {
   id: string;
   tenantId: string;
   status: StepState;
   version: number;
   leaseToken: number;
+  lastReceipt: WorkflowRunReceipt | null;
 }
 
 interface WorkflowStepTools {
@@ -789,9 +798,9 @@ export async function executeWorkflowSteps(
   key: { tenantId: string; id: string },
   leaseToken: number,
 ): Promise<void> {
-  // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`.
-  // Stage effects out of CAS into dedicated durable workflow steps so crash
-  // recovery replays each external call at most once per step ID.
+  // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
+  // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects }`
+  // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
   const runner = createRunner(workflowEntityMachine, {
     adapter,
     maxAttempts: 3,
@@ -801,16 +810,30 @@ export async function executeWorkflowSteps(
     },
   });
 
-  const transitioned = await step.run("cas-queued-to-running", async () =>
-    runner.dispatchOrThrow(key, "START", {
+  const stepId = "cas-queued-to-running";
+  const receipt = await step.run("cas-queued-to-running", async (): Promise<WorkflowRunReceipt> => {
+    const existing = await adapter.load(key);
+    if (
+      existing &&
+      existing.ctx.leaseToken === leaseToken &&
+      existing.row.lastReceipt?.stepId === stepId
+    ) {
+      return existing.row.lastReceipt;
+    }
+    const transitioned = await runner.dispatchOrThrow(key, "START", {
       isOwned: (snap) => snap.ctx.leaseToken === leaseToken,
-    }),
-  );
+    });
+    return {
+      stepId,
+      version: transitioned.row.version,
+      effects: transitioned.effects,
+    };
+  });
 
-  for (const effect of transitioned.effects) {
-    await step.run(`effect-${effect}-${transitioned.row.version}`, async () => {
+  for (const effect of receipt.effects) {
+    await step.run(`effect-${effect}-${receipt.version}`, async () => {
       // Key downstream calls by (key.id, effect, version) for idempotency.
-      return `${key.id}:${effect}:${transitioned.row.version}`;
+      return `${key.id}:${effect}:${receipt.version}`;
     });
   }
 }
