@@ -140,6 +140,11 @@ export interface MachineBase<
   readonly states: readonly State[];
   readonly terminal: readonly Terminal[];
   readonly events: readonly Event[];
+  /**
+   * Returns events declared from `state` in definition order.
+   * When `ctx` is supplied, events whose branches all carry context-only guards that fail against `ctx` are excluded;
+   * payload-requiring events remain included until checked with `can(state, event, ctx, payload)`.
+   */
   validEvents(state: State, ctx?: Ctx | undefined): readonly Event[];
   isTerminal(state: State): state is Terminal;
   /** Phantom type carrier; never set at runtime. Preserves MachineState/MachineEvent/etc. extractors across ESM and CJS boundaries. */

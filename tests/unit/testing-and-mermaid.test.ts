@@ -3228,6 +3228,22 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(customIncRes.summary.checkedFiles).toBe(1);
       expect(customIncRes.summary.checkedMachines).toBe(1);
 
+      const globFilterDir = makeFixtureDir({
+        "src/nested/order.machine.ts":
+          'import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ orderId: c.id });\nexport const m = defineMachine({ name: "ordGlob", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/nested/__evals__/sandbox/runner.cjs": 'const dyn = require(process.env.MOD + "");\n',
+        "src/nested/bad.generated.ts":
+          'import { defineMachine } from "brainfsm";\nexport const bad = defineMachine({ name: "genBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const globFilterRes = await scanCorrelatedMachines({
+        rootDir: join(globFilterDir, "src"),
+        include: ["**/*.machine.ts", "**/*.cjs", "**/*.generated.ts"],
+        exclude: ["**/__evals__/**", "**/*.generated.ts"],
+      });
+      expect(globFilterRes.offences).toEqual([]);
+      expect(globFilterRes.summary.checkedFiles).toBe(1);
+      expect(globFilterRes.summary.checkedMachines).toBe(1);
+
       // 5. Mermaid escapes remaining C0/DEL control characters (`\x00`, `\v`, `\f`, `\x7f`)
       const c0Mermaid = defineMachine({
         name: "c0Mermaid",
@@ -3246,6 +3262,179 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(c0Diagram).not.toContain("\x0b");
       expect(c0Diagram).not.toContain("\x0c");
       expect(c0Diagram).not.toContain("\x7f");
+
+      // 6. Round 21 regressions:
+      // - `package.json#imports` (`#fsm`, conditional `#fsm-cond`, wildcard `#lib/*`, and `#internal` inside `node_modules`) resolves and fails closed on uncorrelated machines
+      const hashImportsDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "hash-app",
+          type: "module",
+          imports: {
+            "#fsm": "./src/lib/fsm.ts",
+            "#lib/*": "./src/lib/*.ts",
+            "#fsm-cond": {
+              import: "./src/lib/safe-esm.ts",
+              require: "./src/lib/evil-cjs.ts",
+            },
+          },
+        }),
+        "src/lib/fsm.ts": 'export { defineMachine as build } from "brainfsm";\n',
+        "src/lib/wrap.ts":
+          'import { defineMachine } from "brainfsm";\nexport const make = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);\n',
+        "src/lib/safe-esm.ts": "export const noop = 1;\n",
+        "src/lib/evil-cjs.ts":
+          'import { defineMachine } from "brainfsm";\nexport const rogue = defineMachine({ name: "rogueCond", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/machines/m1.ts":
+          'import { build } from "#fsm?v=1";\nexport const m1 = build({ name: "uncorrHashReexport", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/machines/m2.ts":
+          'import { make } from "#lib/wrap";\nimport "#fsm-cond";\nexport const m2 = make({ name: "uncorrHashWrap", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const hashScan = await scanCorrelatedMachines({
+        rootDir: join(hashImportsDir, "src", "machines"),
+      });
+      expect(hashScan.offences.some((o) => o.machineName === "uncorrHashReexport")).toBe(true);
+      expect(hashScan.offences.some((o) => o.machineName === "rogueCond")).toBe(true);
+      expect(hashScan.offences.length).toBeGreaterThanOrEqual(3);
+
+      const hashValidDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "hash-valid-app",
+          type: "module",
+          imports: { "#constants": "./src/lib/constants.ts" },
+        }),
+        "src/lib/constants.ts": "export const MAX_RETRIES = 3;\n",
+        "src/machines/ok.ts":
+          'import { defineMachine } from "brainfsm";\nimport { MAX_RETRIES } from "#constants";\nexport const corr = (c: { id: string; retries: number }) => ({ runId: c.id });\nexport const ok = defineMachine({ name: "okHash", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B", guard: ({ ctx }) => ctx.retries < MAX_RETRIES }] }, B: {} } });\n',
+      });
+      const hashValidScan = await scanCorrelatedMachines({
+        rootDir: join(hashValidDir, "src", "machines"),
+      });
+      expect(hashValidScan.offences).toEqual([]);
+
+      // - Node.js host-package own-name self-reference (`"my-app/fsm"`, `"my-app/lib/*"`, and unresolvable `"my-app/missing"`)
+      const selfRefDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "@acme/self-app",
+          type: "module",
+          exports: {
+            "./fsm": "./src/lib/fsm.ts",
+            "./lib/*": "./src/lib/*.ts",
+          },
+        }),
+        "src/lib/fsm.ts": 'export { defineMachine as build } from "brainfsm";\n',
+        "src/lib/factory.ts":
+          'import { defineMachine } from "brainfsm";\nexport const wrap = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);\n',
+        "src/machines/bad.ts":
+          'import { build } from "@acme/self-app/fsm";\nimport { wrap } from "@acme/self-app/lib/factory";\nexport const b1 = build({ name: "uncorrSelfReexport", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const b2 = wrap({ name: "uncorrSelfFactory", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const selfRefScan = await scanCorrelatedMachines({
+        rootDir: join(selfRefDir, "src", "machines"),
+      });
+      expect(selfRefScan.offences.some((o) => o.machineName === "uncorrSelfReexport")).toBe(true);
+      expect(selfRefScan.offences.length).toBeGreaterThanOrEqual(2);
+
+      const selfRefMissingDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "@acme/self-missing",
+          exports: { "./fsm": "./src/lib/fsm.ts" },
+        }),
+        "src/machines/missing.ts":
+          'import { defineMachine } from "brainfsm";\nimport { nope } from "@acme/self-missing/nope";\nexport const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const x = nope;\n',
+      });
+      const selfRefMissingScan = await scanCorrelatedMachines({
+        rootDir: join(selfRefMissingDir, "src", "machines"),
+      });
+      expect(selfRefMissingScan.offences.some((o) => o.machineName === "<module-evasion>")).toBe(
+        true,
+      );
+
+      // - `eval` in TS interface/type method signatures and class/object method declarations allowed; runtime `eval(...)` blocked
+      const evalSigRes = scanCorrelatedMachinesInSource(
+        "redis-eval.ts",
+        `
+          import { defineMachine } from "brainfsm";
+          export interface ScriptRunner {
+            eval(script: string, numKeys: number): Promise<unknown>;
+          }
+          export type EvalBox = { readonly eval: (s: string) => void; eval2?(s: string): void };
+          export class RedisWrapper {
+            async eval(script: string): Promise<string> {
+              return script;
+            }
+          }
+          export const inlineClient = {
+            eval(script: string) {
+              return script;
+            },
+          };
+          export const corr = (c: { id: string }) => ({ runId: c.id });
+          export const m = defineMachine({
+            name: "redisMachine",
+            correlate: corr,
+            events: { GO: null },
+            initial: "A",
+            transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+          });
+        `,
+      );
+      expect(evalSigRes.offences).toEqual([]);
+      expect(
+        scanCorrelatedMachinesInSource("bad-eval.ts", 'if (eval("1")) {}\n').offences.some(
+          (o) => o.machineName === "<dynamic-evasion>",
+        ),
+      ).toBe(true);
+
+      // - Sloppy-mode `(function () { return this; })()` + `Object.getOwnPropertyDescriptors(g)` blocked
+      for (const sloppySrc of [
+        "const g = (function () { return this; })();\nObject.assign(new Proxy({}, { set() { return true; } }), Object.getOwnPropertyDescriptors(g));\n",
+        "function getGlobal() { return (this); }\nconst g = getGlobal();\nObject.getOwnPropertyDescriptors(g);\n",
+      ]) {
+        const sloppyRes = scanCorrelatedMachinesInSource("sloppy.cjs", sloppySrc);
+        expect(sloppyRes.offences.some((o) => o.machineName === "<dynamic-evasion>")).toBe(true);
+      }
+
+      // - `defineMachine` handles `["__proto__"]` state/event keys without touching `Object.prototype.__proto__`
+      const protoMachine = defineMachine({
+        name: "protoKeyMachine",
+        events: { ["__proto__"]: null, GO: null },
+        initial: "__proto__",
+        terminal: ["DONE"],
+        transitions: {
+          ["__proto__"]: {
+            ["__proto__"]: [{ to: "DONE" }],
+            GO: [{ to: "DONE", guard: () => false }],
+          },
+          DONE: {},
+        },
+      });
+      expect(protoMachine.transition("__proto__", "__proto__", {})).toEqual({
+        ok: true,
+        from: "__proto__",
+        to: "DONE",
+        event: "__proto__",
+        effects: [],
+      });
+      expect(protoMachine.transition("__proto__", "GO", {})).toEqual({
+        ok: false,
+        reason: "GUARD_BLOCKED",
+        from: "__proto__",
+        event: "GO",
+      });
+
+      // - Mermaid escapes backticks and braces in state labels and inline transition segments
+      const braceMermaid = defineMachine({
+        name: "braceMermaid",
+        events: { "EV`{1}": null },
+        initial: "S`{0}",
+        terminal: ["DONE"],
+        transitions: {
+          "S`{0}": { "EV`{1}": [{ to: "DONE" }] },
+          DONE: {},
+        },
+      });
+      const braceOut = toMermaid(braceMermaid);
+      expect(braceOut).toContain('state "S#96;#123;0#125;" as s0');
+      expect(braceOut).toContain("s0 --> s1: EV#96;#123;1#125;");
     });
   });
 });

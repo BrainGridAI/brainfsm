@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,308` B tree-shaken gzip, `3,064` B bundled ESM closure (`3,053` B `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
+- **Core Guarantees**: `0` runtime dependencies, `2,308` B tree-shaken gzip, `3,065` B bundled ESM closure (`3,053` B `dist/` closure, `<= 3,072` B budget), `13.45` ns/op (`74.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -72,7 +72,7 @@ During incident triage, transition logs without entity IDs (`runId`, `workspaceI
 pnpm add brainfsm
 ```
 
-### 1. Define one isomorphic machine (`machines/research-run.ts`)
+### 1. Define one isomorphic machine (`src/machines/research-run.ts`)
 
 Safe to import in `'use client'` React components, Edge routes, and Node workers:
 
@@ -215,7 +215,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.45`** | **`74,340,230`** | **`1.0x` (baseline)** | **`2,308`** | **`3,064`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.45`** | **`74,340,230`** | **`1.0x` (baseline)** | **`2,308`** | **`3,065`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `71.59` | `13,968,005` | `5.3x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `101.08` | `9,893,541` | `7.5x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `227.58` | `4,394,146` | `16.9x` | `1,816` | `2,680` |

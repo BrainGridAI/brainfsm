@@ -321,6 +321,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       let loadCalls = 0;
       let casCalls = 0;
       let effectCalls = 0;
+      const seenFroms: string[] = [];
 
       const runner = createRunner(runMachine, {
         maxAttempts: 2,
@@ -332,6 +333,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           },
           async compareAndSet({ key, from, to, token }) {
             casCalls += 1;
+            seenFroms.push(from);
             const nextContendedStatus = casCalls === 1 ? "DISPATCHING" : "RUNNING";
             store.forceTransition(key.tenantId, key.id, nextContendedStatus);
             if (store.casUpdate(key, from, to, token ?? -1)) {
@@ -363,6 +365,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       });
       expect(loadCalls).toBe(1);
       expect(casCalls).toBe(2);
+      expect(seenFroms).toEqual(["QUEUED", "DISPATCHING"]);
       expect(effectCalls).toBe(0);
       expect(store.readRow({ tenantId: "kernos", id: "r1" })?.status).toBe("RUNNING");
     });
@@ -1632,7 +1635,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     it("FSM-1 AC8.3: enforces synchronous deferEffects registration and disarms captured thunks on sync throw, async return, or hostile thenable", async () => {
       const { logger, fired, runner } = createHostileRunnerHarness();
 
-      // 1. deferEffects registration pushes fn then throws -> flushing queue afterwards runs 0 effects & 0 commit logs
+      // 1. deferEffects registration pushes fn then throws -> logs post-CAS warn immediately, and flushing queue afterwards runs 0 effects & 0 commit logs
       const leakedQueue: Array<() => Promise<void>> = [];
       await expect(
         runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
@@ -1643,13 +1646,19 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }),
       ).rejects.toThrow("tx-aborted-after-push");
       expect(leakedQueue).toHaveLength(1);
+      expect(
+        logger.warns.some((entry) =>
+          entry.message.includes("deferEffects registration failed after CAS write"),
+        ),
+      ).toBe(true);
       await leakedQueue[0]?.();
       expect(fired).toEqual([]);
       expect(
         logger.infos.filter((entry) => entry.message.includes("Transition committed")),
       ).toHaveLength(0);
 
-      // 2. async deferEffects passed via cast rejects synchronously with InvalidRunnerConfigError, suppresses unhandledRejection, and disarms thunk even across multiple microtasks
+      // 2. async deferEffects passed via cast rejects synchronously with InvalidRunnerConfigError, suppresses unhandledRejection, emits 0 post-CAS warns, and disarms thunk even across multiple microtasks
+      const warnsBeforeAsyncCase = logger.warns.length;
       const asyncLeakedQueue: Array<() => Promise<void>> = [];
       await expect(
         runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
@@ -1666,11 +1675,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       await asyncLeakedQueue[0]?.();
       expect(fired).toEqual([]);
       expect(logger.errors).toHaveLength(0);
-      expect(
-        logger.warns.some((entry) =>
-          entry.message.includes("deferEffects registration failed after CAS write"),
-        ),
-      ).toBe(true);
+      expect(logger.warns.length).toBe(warnsBeforeAsyncCase);
 
       // 3. Hostile thenable getter logs warn once and disarms effects
       const warnCountBeforeHostileThen = logger.warns.length;
@@ -2564,6 +2569,42 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(pinged).toBe(0);
       await deferredQueue[0]?.();
       expect(pinged).toBe(4);
+
+      // compareAndSet adapter errors include safe entity correlation fields (`runId`)
+      const corrCasErrLogs: Array<Record<string, unknown>> = [];
+      const corrCasMachine = defineMachine({
+        name: "corrCasErr",
+        context: context<{ id: string }>(),
+        correlate: (c) => ({ runId: c.id }),
+        events: { GO: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      });
+      const corrCasRunner = createRunner(corrCasMachine, {
+        adapter: {
+          load: async (_k: string) => ({ state: "A" as const, ctx: { id: "run-99" }, row: {} }),
+          compareAndSet: async () => {
+            throw new Error("db-cas-down");
+          },
+        },
+        logger: {
+          info: () => {},
+          warn: () => {},
+          error: (_m, meta) => {
+            if (meta) corrCasErrLogs.push(meta);
+          },
+        },
+      });
+      await expect(corrCasRunner.dispatch("k99", "GO")).rejects.toThrow("db-cas-down");
+      expect(corrCasErrLogs[0]).toMatchObject({
+        machineName: "corrCasErr",
+        runId: "run-99",
+        from: "A",
+        to: "B",
+        event: "GO",
+        attempts: 1,
+      });
     });
   });
 });

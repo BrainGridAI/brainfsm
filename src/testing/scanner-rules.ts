@@ -192,6 +192,12 @@ export const EXPRESSION_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
 ]);
 
 export function stripModuleQueryAndHash(spec: string): string {
+  if (spec.startsWith("#")) {
+    const qIdx = spec.indexOf("?");
+    const secondHash = spec.indexOf("#", 1);
+    const cut = qIdx === -1 ? secondHash : secondHash === -1 ? qIdx : Math.min(qIdx, secondHash);
+    return cut === -1 ? spec : spec.slice(0, cut);
+  }
   return spec.split(/[?#]/, 1)[0] ?? "";
 }
 

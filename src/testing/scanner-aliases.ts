@@ -61,6 +61,61 @@ function skipImportAttributesAfterSpecifier(
   return { nextIdx: afterSpecIdx, isJsonAttribute: false };
 }
 
+function functionExprReturnsThis(tokens: readonly CodeToken[], fnIdx: number): boolean {
+  if (tokens[fnIdx]?.text !== "function") return false;
+  let k = fnIdx + 1;
+  if (tokens[k]?.text === "*") k++;
+  if (tokens[k]?.kind === "id") k++;
+  k = skipBalancedAngleBrackets(tokens, k);
+  if (tokens[k]?.text !== "(") return false;
+  const closeParams = findMatchingIndex(tokens, k, "(", ")");
+  if (closeParams === -1) return false;
+  let openBrace = closeParams + 1;
+  while (
+    openBrace < tokens.length &&
+    tokens[openBrace]?.text !== "{" &&
+    tokens[openBrace]?.text !== ";"
+  ) {
+    openBrace++;
+  }
+  if (tokens[openBrace]?.text !== "{") return false;
+  const closeBrace = findMatchingIndex(tokens, openBrace, "{", "}");
+  if (closeBrace === -1) return false;
+  for (let p = openBrace + 1; p < closeBrace; p++) {
+    const pt = tokens[p];
+    if (!pt) continue;
+    if (pt.text === "function" || pt.text === "class") {
+      let nestedOpen = p + 1;
+      while (
+        nestedOpen < closeBrace &&
+        tokens[nestedOpen]?.text !== "{" &&
+        tokens[nestedOpen]?.text !== ";"
+      ) {
+        if (tokens[nestedOpen]?.text === "(") {
+          const nc = findMatchingIndex(tokens, nestedOpen, "(", ")");
+          if (nc === -1) break;
+          nestedOpen = nc + 1;
+        } else {
+          nestedOpen++;
+        }
+      }
+      if (tokens[nestedOpen]?.text === "{") {
+        const nestedClose = findMatchingIndex(tokens, nestedOpen, "{", "}");
+        if (nestedClose !== -1) {
+          p = nestedClose;
+          continue;
+        }
+      }
+    }
+    if (pt.text === "return") {
+      let r = p + 1;
+      while (tokens[r]?.text === "(") r++;
+      if (tokens[r]?.text === "this") return true;
+    }
+  }
+  return false;
+}
+
 export function collectDefineMachineAliases(
   tokens: readonly CodeToken[],
   typeIndices: ReadonlySet<number>,
@@ -74,6 +129,7 @@ export function collectDefineMachineAliases(
   const globalContainerAliases = new Set<string>(GLOBAL_CONTAINER_ROOTS);
   globalContainerAliases.add("process");
   const pureGlobalRootAliases = new Set<string>(["globalThis", "global", "window", "self"]);
+  const returnsThisFnNames = new Set<string>();
   const shadowedGlobalTokenIndices = new Set<number>();
   const taintedCallableNames = new Set<string>();
   const localFunctionNames = new Set<string>();
@@ -182,6 +238,9 @@ export function collectDefineMachineAliases(
       prev === "catch"
     ) {
       bindingDeclCount.set(tok.text, (bindingDeclCount.get(tok.text) ?? 0) + 1);
+      if (prev === "function" && functionExprReturnsThis(tokens, i - 1)) {
+        returnsThisFnNames.add(tok.text);
+      }
       if (prev === "const") {
         let eqIdx = i + 1;
         if (tokens[eqIdx]?.text === ":") {
@@ -912,7 +971,47 @@ export function collectDefineMachineAliases(
             const groupOpenStack: number[] = [];
             let foundGlobalAlias = false;
             let foundPureGlobalRoot = false;
-            for (let gIdx = rhs; gIdx < tokens.length; gIdx++) {
+            // Track sloppy-mode unbound `function () { return this; }` helpers and IIFEs (`const g = (function () { return this; })()`)
+            {
+              let fIdx = rhs;
+              let wrapParens = 0;
+              while (tokens[fIdx]?.text === "(") {
+                wrapParens++;
+                fIdx++;
+              }
+              if (tokens[fIdx]?.text === "function" && functionExprReturnsThis(tokens, fIdx)) {
+                if (wrapParens === 0) {
+                  if (!returnsThisFnNames.has(lhs)) {
+                    returnsThisFnNames.add(lhs);
+                    changed = true;
+                  }
+                } else {
+                  let closeOuter = -1;
+                  let curOpen = rhs;
+                  for (let w = 0; w < wrapParens; w++) {
+                    const c = findMatchingIndex(tokens, curOpen, "(", ")");
+                    if (c === -1) break;
+                    if (w === 0) closeOuter = c;
+                    curOpen++;
+                  }
+                  if (closeOuter !== -1 && tokens[closeOuter + 1]?.text === "(") {
+                    foundGlobalAlias = true;
+                    foundPureGlobalRoot = true;
+                  }
+                }
+              } else if (
+                tokens[fIdx]?.kind === "id" &&
+                returnsThisFnNames.has(tokens[fIdx]?.text ?? "")
+              ) {
+                const afterIdIdx =
+                  wrapParens > 0 ? findMatchingIndex(tokens, rhs, "(", ")") + 1 : fIdx + 1;
+                if (afterIdIdx > 0 && tokens[afterIdIdx]?.text === "(") {
+                  foundGlobalAlias = true;
+                  foundPureGlobalRoot = true;
+                }
+              }
+            }
+            for (let gIdx = rhs; !foundGlobalAlias && gIdx < tokens.length; gIdx++) {
               const gt = tokens[gIdx];
               if (!gt) break;
               if (pd === 0 && bd === 0 && kd === 0) {

@@ -507,37 +507,186 @@ export async function probeModuleFileCandidates(
   return null;
 }
 
+export interface EnclosingSelfPackage {
+  readonly name: string;
+  readonly dirReal: string;
+  readonly hasExports: boolean;
+  readonly exportsField: unknown;
+  readonly main?: unknown;
+  readonly module?: unknown;
+  readonly browser?: unknown;
+}
+
+function collectPackageExportCandidates(val: unknown, starReplacement?: string): string[] {
+  const results: string[] = [];
+  const visit = (cur: unknown): void => {
+    if (typeof cur === "string") {
+      const resolvedStr =
+        starReplacement !== undefined ? cur.split("*").join(starReplacement) : cur;
+      if (!/\.d\.[cm]?ts$/i.test(resolvedStr)) {
+        results.push(resolvedStr);
+      }
+    } else if (Array.isArray(cur)) {
+      for (const item of cur) visit(item);
+    } else if (cur !== null && typeof cur === "object") {
+      const rec = cur as Record<string, unknown>;
+      for (const preferred of ["import", "require", "node", "browser", "default"]) {
+        if (preferred in rec) visit(rec[preferred]);
+      }
+      for (const [condKey, sub] of Object.entries(rec)) {
+        if (condKey === "types") continue;
+        visit(sub);
+      }
+    }
+  };
+  visit(val);
+  return Array.from(new Set(results));
+}
+
 export async function resolvePathAliasOrSubpathSpecifier(
   spec: string,
   fromDir: string,
   rootReal: string,
   tsPaths: ResolvedTsConfigPaths | null,
-  subpathImports: ReadonlyMap<string, string>,
+  subpathImports: ReadonlyMap<string, readonly string[]>,
   statFn: (p: string) => Promise<{ isFile(): boolean }>,
   realpathFn: (p: string) => Promise<string>,
   resolveFn: (...parts: string[]) => string,
-): Promise<{ readonly realPath: string | null; readonly matchedRule: boolean }> {
+  selfPackages?: readonly EnclosingSelfPackage[],
+): Promise<{
+  readonly realPath: string | null;
+  readonly extraRealPaths?: readonly string[] | undefined;
+  readonly matchedRule: boolean;
+}> {
   // 1. Node `package.json#imports` (`#shim`, `#internal/*`)
   if (spec.startsWith("#")) {
-    const directTarget = subpathImports.get(spec);
-    if (directTarget !== undefined) {
-      const found = await probeModuleFileCandidates(directTarget, statFn, realpathFn);
-      return { realPath: found, matchedRule: true };
+    const directTargets = subpathImports.get(spec);
+    if (directTargets !== undefined) {
+      const resolvedAll: string[] = [];
+      for (const target of directTargets) {
+        const found = await probeModuleFileCandidates(target, statFn, realpathFn);
+        if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+      }
+      return {
+        realPath: resolvedAll[0] ?? null,
+        extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
+        matchedRule: true,
+      };
     }
-    for (const [pat, targetTpl] of subpathImports) {
+    for (const [pat, targetTpls] of subpathImports) {
       const star = pat.indexOf("*");
       if (star !== -1) {
         const pre = pat.slice(0, star);
         const suf = pat.slice(star + 1);
         if (spec.startsWith(pre) && spec.endsWith(suf) && spec.length >= pre.length + suf.length) {
           const mid = spec.slice(pre.length, spec.length - suf.length);
-          const expanded = targetTpl.replace("*", mid);
-          const found = await probeModuleFileCandidates(expanded, statFn, realpathFn);
-          return { realPath: found, matchedRule: true };
+          const resolvedAll: string[] = [];
+          for (const targetTpl of targetTpls) {
+            const expanded = targetTpl.split("*").join(mid);
+            const found = await probeModuleFileCandidates(expanded, statFn, realpathFn);
+            if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+          }
+          return {
+            realPath: resolvedAll[0] ?? null,
+            extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
+            matchedRule: true,
+          };
         }
       }
     }
     return { realPath: null, matchedRule: true };
+  }
+
+  // 1b. Node.js package own-name self-reference (`import { build } from "my-app/fsm"`)
+  if (selfPackages && spec !== "brainfsm" && !spec.startsWith("brainfsm/")) {
+    for (const selfPkg of selfPackages) {
+      if (spec !== selfPkg.name && !spec.startsWith(`${selfPkg.name}/`)) continue;
+      const subpath = spec.slice(selfPkg.name.length);
+      const relCandidates = new Set<string>();
+      if (selfPkg.hasExports) {
+        const expVal = selfPkg.exportsField;
+        if (subpath === "") {
+          if (expVal !== null && typeof expVal === "object" && !Array.isArray(expVal)) {
+            const expObj = expVal as Record<string, unknown>;
+            const hasSubpathKeys = Object.keys(expObj).some((k) => k.startsWith("."));
+            if (hasSubpathKeys) {
+              if ("." in expObj) {
+                for (const c of collectPackageExportCandidates(expObj["."])) relCandidates.add(c);
+              }
+            } else {
+              for (const c of collectPackageExportCandidates(expObj)) relCandidates.add(c);
+            }
+          } else {
+            for (const c of collectPackageExportCandidates(expVal)) relCandidates.add(c);
+          }
+        } else {
+          const dotSubpath = `.${subpath}`;
+          if (expVal !== null && typeof expVal === "object" && !Array.isArray(expVal)) {
+            const expObj = expVal as Record<string, unknown>;
+            if (dotSubpath in expObj) {
+              for (const c of collectPackageExportCandidates(expObj[dotSubpath])) {
+                relCandidates.add(c);
+              }
+            }
+            for (const [expKey, expSub] of Object.entries(expObj)) {
+              if (!expKey.startsWith(".") || !expKey.includes("*")) continue;
+              const starIdx = expKey.indexOf("*");
+              const prefix = expKey.slice(0, starIdx);
+              const suffix = expKey.slice(starIdx + 1);
+              if (
+                dotSubpath.startsWith(prefix) &&
+                dotSubpath.endsWith(suffix) &&
+                dotSubpath.length >= prefix.length + suffix.length
+              ) {
+                const captured = dotSubpath.slice(prefix.length, dotSubpath.length - suffix.length);
+                for (const c of collectPackageExportCandidates(expSub, captured)) {
+                  relCandidates.add(c);
+                }
+              }
+            }
+          }
+        }
+        const resolvedAll: string[] = [];
+        for (const relTarget of relCandidates) {
+          const found = await probeModuleFileCandidates(
+            resolveFn(selfPkg.dirReal, relTarget),
+            statFn,
+            realpathFn,
+          );
+          if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+        }
+        return {
+          realPath: resolvedAll[0] ?? null,
+          extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
+          matchedRule: true,
+        };
+      }
+      // Package without `exports`: resolve if a matching source/entry file exists inside `selfPkg.dirReal`
+      if (subpath === "") {
+        if (typeof selfPkg.module === "string") relCandidates.add(selfPkg.module);
+        if (typeof selfPkg.main === "string") relCandidates.add(selfPkg.main);
+        if (typeof selfPkg.browser === "string") relCandidates.add(selfPkg.browser);
+        if (relCandidates.size === 0) relCandidates.add("./index");
+      } else {
+        relCandidates.add(`.${subpath}`);
+      }
+      const resolvedAll: string[] = [];
+      for (const relTarget of relCandidates) {
+        const found = await probeModuleFileCandidates(
+          resolveFn(selfPkg.dirReal, relTarget),
+          statFn,
+          realpathFn,
+        );
+        if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+      }
+      if (resolvedAll.length > 0) {
+        return {
+          realPath: resolvedAll[0] ?? null,
+          extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
+          matchedRule: true,
+        };
+      }
+    }
   }
 
   // 2. `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` (including referenced configs)

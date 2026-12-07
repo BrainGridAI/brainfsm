@@ -22,8 +22,6 @@ const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
 const toStr = CONTEXT_MARKER.toString;
 const wsAdd = WeakSet.prototype.add;
-// Cross-copy machine registry stored as a non-writable, non-configurable WeakSet on `globalThis`.
-// Mutable descriptors are ignored (`0`) so untrusted code cannot swap the registry after load.
 let REGISTRY: unknown;
 try {
   const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
@@ -207,10 +205,10 @@ export function defineMachine<
       if (!isObj(rawMap)) throw inv(shared ? "shared" : `state "${sName}"`);
       const sIdx = stateLookup[sName] as number;
       for (const evName of Object.keys(rawMap))
-        install(sName, sIdx, evName, rawMap[evName], shared);
+        install(sName, sIdx, evName, own(rawMap, evName), shared);
     };
 
-    for (const sName of stateList) installMap(sName, rawTransitions[sName], false);
+    for (const sName of stateList) installMap(sName, own(rawTransitions, sName), false);
 
     const rawShared = own(config, "shared");
     if (rawShared !== undefined) {

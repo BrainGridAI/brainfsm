@@ -51,6 +51,8 @@ const RESERVED_LOG_KEYS: ReadonlySet<string> = new Set<string>([
   ...PROTECTED_KEYS,
   "error",
   "effect",
+  "__proto__",
+  ...Object.getOwnPropertyNames(Object.prototype),
 ]);
 
 export interface FsmLogger {
@@ -285,6 +287,11 @@ export interface Runner<M extends AnyMachine, Key, Token, Row> {
     event: E,
     ...options: DispatchOptionArgs<M, Token, Row, E, DeferRet>
   ): Promise<DispatchResult<MachineState<M>, E, MachineEffect<M>, Row>>;
+  /**
+   * Dispatches `event` and throws a typed `BrainFsmError` on failure or inline effect error.
+   * When `deferEffects` is passed in `options`, `dispatchOrThrow` resolves with `effectErrors: []` once staged,
+   * and post-commit effect failures reject the deferred `runPostCommit()` thunk with `EffectsFailedError`.
+   */
   dispatchOrThrow<E extends MachineEvent<M>, DeferRet = void>(
     key: Key,
     event: E,
@@ -306,7 +313,7 @@ function safeStr(v: unknown): string {
   }
 }
 
-/** Silences unhandled rejections when a synchronous callback (such as `isOwned`) accidentally returns a native Promise. */
+/** Silences unhandled rejections when a synchronous callback (such as `isOwned`) accidentally returns a native Promise without triggering lazy `.then` query builders. */
 function silencePromise(v: unknown): void {
   if (v !== null && typeof v === "object") {
     try {
@@ -999,8 +1006,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           );
         }
       } catch (err) {
-        safeLog("error", `[${machineName}] Adapter failed`, {
-          machineName,
+        logCorrelated("error", `[${machineName}] Adapter failed`, snapshot.ctx, {
           from: evalRes.from,
           to: evalRes.to,
           event,

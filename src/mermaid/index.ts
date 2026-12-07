@@ -70,10 +70,11 @@ function escapeMermaidQuotedLabel(value: string): string {
   // escaping `:` to `#58;` when the substring `style` or `classDef` appears in the label.
   const needsColonEntity = /style|classdef/i.test(value);
   // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
-  const escaped = value.replace(/%%|[#"\\:;<>[\]]|[\x00-\x1f\x7f\u2028\u2029]+/g, (match) => {
+  const escaped = value.replace(/%%|[#"`\\:;<>[\]{}]|[\x00-\x1f\x7f\u2028\u2029]+/g, (match) => {
     if (match === "%%") return "#37;#37;";
     if (match === "#") return "#35;";
     if (match === '"') return "#quot;";
+    if (match === "`") return "#96;";
     if (match === "\\") return "#92;";
     if (match === ":") return needsColonEntity ? "#58;" : ":";
     if (match === ";") return "#59;";
@@ -81,28 +82,36 @@ function escapeMermaidQuotedLabel(value: string): string {
     if (match === ">") return "#62;";
     if (match === "[") return "#91;";
     if (match === "]") return "#93;";
+    if (match === "{") return "#123;";
+    if (match === "}") return "#125;";
     return " ";
   });
   return escapeDirectionKeyword(escaped);
 }
 
 function sanitizeInlineSegment(value: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
-  const escaped = value.replace(/%%|-->|[#"\\:;<>[\]/]|[\x00-\x1f\x7f\u2028\u2029]+/g, (match) => {
-    if (match === "%%") return "#37;#37;";
-    if (match === "-->") return "--#62;";
-    if (match === "#") return "#35;";
-    if (match === '"') return "#quot;";
-    if (match === "\\") return "#92;";
-    if (match === "[") return "#91;";
-    if (match === "]") return "#93;";
-    if (match === "/") return "#47;";
-    if (match === ":") return "#58;";
-    if (match === ";") return "#59;";
-    if (match === "<") return "#60;";
-    if (match === ">") return "#62;";
-    return " ";
-  });
+  const escaped = value.replace(
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL control-character stripping for Mermaid syntax safety
+    /%%|-->|[#"`\\:;<>[\]{}/]|[\x00-\x1f\x7f\u2028\u2029]+/g,
+    (match) => {
+      if (match === "%%") return "#37;#37;";
+      if (match === "-->") return "--#62;";
+      if (match === "#") return "#35;";
+      if (match === '"') return "#quot;";
+      if (match === "`") return "#96;";
+      if (match === "\\") return "#92;";
+      if (match === "[") return "#91;";
+      if (match === "]") return "#93;";
+      if (match === "{") return "#123;";
+      if (match === "}") return "#125;";
+      if (match === "/") return "#47;";
+      if (match === ":") return "#58;";
+      if (match === ";") return "#59;";
+      if (match === "<") return "#60;";
+      if (match === ">") return "#62;";
+      return " ";
+    },
+  );
   const trimmed = escapeDirectionKeyword(escaped).trim();
   return trimmed.length === 0 ? "#32;" : trimmed;
 }
