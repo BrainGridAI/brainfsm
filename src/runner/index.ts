@@ -12,13 +12,13 @@ import {
 import type {
   AnyMachine,
   EventPayload,
+  EventPayloadTag,
   IntersectEventPayloads,
   MachineCtx,
   MachineEffect,
   MachineEvent,
   MachineEventsMap,
   MachineState,
-  PayloadMarker,
 } from "../core/types.js";
 import { unwrapDefinedMachine } from "../core/verify-internal.js";
 
@@ -168,19 +168,19 @@ export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
       readonly effects: EffectsFor<M, NoInfer<Key>, NoInfer<Row>>;
     });
 
-type DispatchPayloadField<EventsMap, E> = [
-  Extract<EventsMap[E & keyof EventsMap], PayloadMarker<unknown>>,
-] extends [never]
+type DispatchPayloadField<EventsMap, E> = [EventPayloadTag<EventsMap, E>] extends ["none"]
   ? { readonly payload?: undefined }
-  : [EventsMap[E & keyof EventsMap]] extends [PayloadMarker<unknown>]
+  : [EventPayloadTag<EventsMap, E>] extends ["payload"]
     ? { readonly payload: IntersectEventPayloads<EventsMap, E> }
     : { readonly payload: never };
+
+type ForbiddenDeferReturn = PromiseLike<unknown> | { readonly next: (...args: never[]) => unknown };
 
 export type NonPromiseDeferReturn<R> = 0 extends 1 & R
   ? R
   : [R] extends [never]
     ? R
-    : [Extract<R, PromiseLike<unknown>>] extends [never]
+    : [Extract<R, ForbiddenDeferReturn>] extends [never]
       ? R
       : never;
 
@@ -253,9 +253,7 @@ export type DispatchOptionArgs<
   Row,
   E extends MachineEvent<M>,
   DeferRet = void,
-> = [Extract<MachineEventsMap<M>[E & keyof MachineEventsMap<M>], PayloadMarker<unknown>>] extends [
-  never,
-]
+> = [EventPayloadTag<MachineEventsMap<M>, E>] extends ["none"]
   ? [
       options?:
         | DispatchOptions<
@@ -836,22 +834,36 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           (typeof regResult === "object" || typeof regResult === "function")
         ) {
           let thenFn: unknown;
+          let isGeneratorOrIterator = false;
           try {
+            const retTag = toStr.call(regResult);
             thenFn = (regResult as { then?: unknown }).then;
+            if (
+              retTag === "[object Generator]" ||
+              retTag === "[object AsyncGenerator]" ||
+              typeof (regResult as { next?: unknown }).next === "function"
+            ) {
+              isGeneratorOrIterator = true;
+            }
           } catch (getterErr) {
             onDeferRegFailure(getterErr);
             throw getterErr;
           }
-          if (typeof thenFn === "function") {
-            try {
-              (
-                thenFn as (onFulfilled: undefined, onRejected: (reason: unknown) => void) => unknown
-              ).call(regResult, undefined, () => {});
-            } catch {
-              // Ignore hostile .then invocation errors and reject synchronously below.
+          if (typeof thenFn === "function" || isGeneratorOrIterator) {
+            if (typeof thenFn === "function") {
+              try {
+                (
+                  thenFn as (
+                    onFulfilled: undefined,
+                    onRejected: (reason: unknown) => void,
+                  ) => unknown
+                ).call(regResult, undefined, () => {});
+              } catch {
+                // Ignore hostile .then invocation errors and reject synchronously below.
+              }
             }
             const asyncDeferErr = new InvalidRunnerConfigError(
-              `[${machineName}] deferEffects must register synchronously and must not return a Promise`,
+              `[${machineName}] deferEffects must register synchronously and must not return a Promise or generator`,
             );
             onDeferRegFailure(asyncDeferErr);
             throw asyncDeferErr;

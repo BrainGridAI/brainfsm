@@ -326,16 +326,54 @@ function main() {
     types: ["node"],
   };
 
+  const isPidAlive = (pid) => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return Boolean(err && typeof err === "object" && "code" in err && err.code === "EPERM");
+    }
+  };
+
+  const lockCacheDir = join(ROOT, "node_modules", ".cache");
+  mkdirSync(lockCacheDir, { recursive: true });
+  const buildLockDir = join(lockCacheDir, "brainfsm-build.lock");
+  const lockOwnerFile = join(buildLockDir, "pid");
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+  let lockAcquired = false;
+  for (let spin = 0; spin < 1200; spin++) {
+    try {
+      mkdirSync(buildLockDir);
+      writeFileSync(lockOwnerFile, String(process.pid), "utf8");
+      lockAcquired = true;
+      break;
+    } catch {
+      try {
+        const ownerPid = Number(readFileSync(lockOwnerFile, "utf8").trim());
+        if (Number.isInteger(ownerPid) && ownerPid > 0 && !isPidAlive(ownerPid)) {
+          rmSync(buildLockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        // Owner pid file may still be mid-write; wait briefly and retry.
+      }
+      Atomics.wait(sleepBuf, 0, 0, 50);
+    }
+  }
+
   for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
     if (
       entry.isDirectory() &&
       (entry.name.startsWith(".dist-stage-") || entry.name.startsWith(".dist-old-"))
     ) {
+      const m = /^\.dist-(?:stage|old)-(\d+)-/.exec(entry.name);
+      if (m && isPidAlive(Number(m[1]))) continue;
       rmSync(join(ROOT, entry.name), { recursive: true, force: true });
     }
   }
 
-  const stagedDistDir = mkdtempSync(join(ROOT, ".dist-stage-"));
+  const stagedDistDir = mkdtempSync(join(ROOT, `.dist-stage-${process.pid}-`));
   chmodSync(stagedDistDir, 0o755);
   let oldDistDir = null;
   let cleanupOldDist = false;
@@ -386,7 +424,7 @@ function main() {
       }
     }
     if (distExists) {
-      oldDistDir = mkdtempSync(join(ROOT, ".dist-old-"));
+      oldDistDir = mkdtempSync(join(ROOT, `.dist-old-${process.pid}-`));
       rmSync(oldDistDir, { recursive: true, force: true });
       renameSync(DIST_DIR, oldDistDir);
     }
@@ -412,6 +450,9 @@ function main() {
     rmSync(stagedDistDir, { recursive: true, force: true });
     if (oldDistDir && cleanupOldDist) {
       rmSync(oldDistDir, { recursive: true, force: true });
+    }
+    if (lockAcquired) {
+      rmSync(buildLockDir, { recursive: true, force: true });
     }
   }
 }

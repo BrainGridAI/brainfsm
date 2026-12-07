@@ -2015,6 +2015,7 @@ function extractModuleSpecifiersFast(sourceText: string): {
   readonly bare: string[];
   readonly nonCommentCode?: string | undefined;
   readonly hasBrainfsmStringLiteral?: boolean | undefined;
+  readonly hasDynamicModuleCall?: boolean | undefined;
 } {
   const relativeSpecs = new Set<string>();
   const subpathSpecs = new Set<string>();
@@ -2038,12 +2039,71 @@ function extractModuleSpecifiersFast(sourceText: string): {
   };
 }
 
+const POTENTIALLY_DYNAMIC_NM_LOADER_RE =
+  /(?<![.\w$])(?:import|require)\s*(?:\?\.\s*)?\(\s*(?!["'][^"'\r\n]+["']\s*[,)])|\bcreateRequire\s*\(/;
+
+function hasNonLiteralModuleOrCodeLoaderInTokens(
+  modTokens: readonly CodeToken[],
+  modTypeIndices: ReadonlySet<number>,
+): boolean {
+  for (let i = 0; i < modTokens.length; i++) {
+    const tk = modTokens[i];
+    if (!tk || modTypeIndices.has(i) || tk.kind !== "id") continue;
+    const prevText = modTokens[i - 1]?.text;
+    if (DYNAMIC_MODULE_OR_CODE_LOADER_IDS.has(tk.text)) {
+      if (tk.text === "Function" && prevText === "instanceof") {
+        continue;
+      }
+      if (prevText === "." || prevText === "?.") {
+        if (tk.text !== "createRequire") continue;
+      }
+      return true;
+    }
+    if (tk.text === "import" || tk.text === "require") {
+      if (
+        prevText === "function" ||
+        prevText === "async" ||
+        prevText === "class" ||
+        prevText === "interface" ||
+        prevText === "type"
+      ) {
+        continue;
+      }
+      if (prevText === "." || prevText === "?.") {
+        const objTok = modTokens[i - 2];
+        if (tk.text !== "require" || objTok?.kind !== "id" || objTok.text !== "module") {
+          continue;
+        }
+      }
+      if (tk.text === "import" && modTokens[i + 1]?.text === ".") {
+        continue;
+      }
+      let openIdx = -1;
+      if (modTokens[i + 1]?.text === "(") {
+        openIdx = i + 1;
+      } else if (modTokens[i + 1]?.text === "?." && modTokens[i + 2]?.text === "(") {
+        openIdx = i + 2;
+      }
+      if (openIdx !== -1) {
+        const argTok = modTokens[openIdx + 1];
+        const afterArg = modTokens[openIdx + 2]?.text;
+        const isPlainLiteral = argTok?.kind === "str" && (afterArg === ")" || afterArg === ",");
+        if (!isPlainLiteral) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function extractModuleSpecifiersLexed(sourceText: string): {
   readonly relative: string[];
   readonly subpath: string[];
   readonly bare: string[];
   readonly nonCommentCode: string;
   readonly hasBrainfsmStringLiteral: boolean;
+  readonly hasDynamicModuleCall: boolean;
 } {
   const relativeSpecs = new Set<string>();
   const subpathSpecs = new Set<string>();
@@ -2096,12 +2156,15 @@ function extractModuleSpecifiersLexed(sourceText: string): {
         }
       }
     }
+    const nmTokens = tokenizeCleanCode(code, lexed.stringLiterals);
+    const hasDynamicModuleCall = hasNonLiteralModuleOrCodeLoaderInTokens(nmTokens, new Set());
     return {
       relative: Array.from(relativeSpecs),
       subpath: Array.from(subpathSpecs),
       bare: Array.from(bareSpecs),
       nonCommentCode: code,
       hasBrainfsmStringLiteral,
+      hasDynamicModuleCall,
     };
   }
 
@@ -2136,6 +2199,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
     nonCommentCode: sourceText,
     hasBrainfsmStringLiteral:
       sourceText.includes("brainfsm.internal") || sourceText.includes("defineMachine"),
+    hasDynamicModuleCall: POTENTIALLY_DYNAMIC_NM_LOADER_RE.test(sourceText),
   };
 }
 
@@ -2711,6 +2775,41 @@ export async function scanCorrelatedMachines(
     "<lexer-parity>",
   ]);
 
+  const canResolveBrainfsmCache = new Map<string, boolean>();
+  const canResolveBrainfsmFromDir = async (startDir: string): Promise<boolean> => {
+    const cached = canResolveBrainfsmCache.get(startDir);
+    if (cached !== undefined) return cached;
+    const visitedDirs: string[] = [];
+    let cur = startDir;
+    let found = false;
+    while (true) {
+      const hit = canResolveBrainfsmCache.get(cur);
+      if (hit !== undefined) {
+        found = hit;
+        break;
+      }
+      visitedDirs.push(cur);
+      if (!cur.endsWith(`${sep}node_modules`) && cur !== "node_modules") {
+        try {
+          const stBf = await stat(join(cur, "node_modules", "brainfsm"));
+          if (stBf.isDirectory()) {
+            found = true;
+            break;
+          }
+        } catch {
+          // continue walking up
+        }
+      }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    for (const d of visitedDirs) {
+      canResolveBrainfsmCache.set(d, found);
+    }
+    return found;
+  };
+
   const isGenuineBrainfsmAliasDir = async (
     candidatePkgReal: string,
     pkgJsonName: unknown,
@@ -2809,6 +2908,7 @@ export async function scanCorrelatedMachines(
           dependencies?: Record<string, unknown>;
           peerDependencies?: Record<string, unknown>;
           optionalDependencies?: Record<string, unknown>;
+          devDependencies?: Record<string, unknown>;
         };
         try {
           const pkgJsonRaw = await readFile(candidatePkgJsonPath, "utf8");
@@ -2924,7 +3024,8 @@ export async function scanCorrelatedMachines(
         const declaresBrainfsmDep =
           Boolean(pkgJson.dependencies && "brainfsm" in pkgJson.dependencies) ||
           Boolean(pkgJson.peerDependencies && "brainfsm" in pkgJson.peerDependencies) ||
-          Boolean(pkgJson.optionalDependencies && "brainfsm" in pkgJson.optionalDependencies);
+          Boolean(pkgJson.optionalDependencies && "brainfsm" in pkgJson.optionalDependencies) ||
+          Boolean(pkgJson.devDependencies && "brainfsm" in pkgJson.devDependencies);
 
         const pkgProbeQueue = Array.from(entryPaths, (relEntry) =>
           resolve(candidatePkgDir, relEntry),
@@ -2989,15 +3090,40 @@ export async function scanCorrelatedMachines(
             ) {
               continue;
             }
+            const canReachBrainfsm =
+              declaresBrainfsmDep || (await canResolveBrainfsmFromDir(dirname(entryReal)));
+            const hasPotentialDynamicLoader = POTENTIALLY_DYNAMIC_NM_LOADER_RE.test(entrySrc);
             const mayContainDirectOrEscapedRef =
               declaresBrainfsmDep ||
               entrySrc.includes("brainfsm") ||
               entrySrc.includes("defineMachine") ||
               entrySrc.includes("\\u") ||
-              entrySrc.includes("\\x");
+              entrySrc.includes("\\x") ||
+              (canReachBrainfsm && hasPotentialDynamicLoader);
             const extractedSpecs = mayContainDirectOrEscapedRef
               ? extractModuleSpecifiersLexed(entrySrc)
               : extractModuleSpecifiersFast(entrySrc);
+            if (
+              hasPotentialDynamicLoader &&
+              visitedNmFiles.size < MAX_PACKAGE_WRAPPER_PROBE_FILES
+            ) {
+              const walkPkgSiblings = async (dir: string, d: number): Promise<void> => {
+                if (d > 4 || pkgProbeQueue.length >= MAX_PACKAGE_WRAPPER_PROBE_FILES) return;
+                const items = await readdir(dir, { withFileTypes: true }).catch(() => null);
+                if (!items || items.length > 32) return;
+                for (const it of items) {
+                  if (pkgProbeQueue.length >= MAX_PACKAGE_WRAPPER_PROBE_FILES) break;
+                  if (it.name === "node_modules" || it.name.startsWith(".")) continue;
+                  const full = join(dir, it.name);
+                  if (it.isDirectory()) {
+                    await walkPkgSiblings(full, d + 1);
+                  } else if (/\.(?:[cm]?[jt]sx?)$/i.test(it.name) && !isDeclarationFile(it.name)) {
+                    pkgProbeQueue.push(full);
+                  }
+                }
+              };
+              await walkPkgSiblings(candidatePkgReal, 0);
+            }
             let codeMentionsBrainfsm = false;
             if (mayContainDirectOrEscapedRef && extractedSpecs.nonCommentCode !== undefined) {
               const decodedCode = decodeCodePointEscapes(extractedSpecs.nonCommentCode);
@@ -3007,6 +3133,7 @@ export async function scanCorrelatedMachines(
               codeMentionsBrainfsm =
                 specMentionsBrainfsm ||
                 Boolean(extractedSpecs.hasBrainfsmStringLiteral) ||
+                (canReachBrainfsm && Boolean(extractedSpecs.hasDynamicModuleCall)) ||
                 decodedCode.includes("brainfsm") ||
                 decodedCode.includes("defineMachine");
             }
@@ -3403,12 +3530,12 @@ export async function scanCorrelatedMachines(
           if (!isPureTypeImportOrExport) touchesBrainfsm = true;
         }
       }
-      if (tk.kind === "id") {
-        if (tk.text === "defineMachine") touchesBrainfsm = true;
-        if (!discoveredInRoot && DYNAMIC_MODULE_OR_CODE_LOADER_IDS.has(tk.text)) {
-          touchesDynamicLoader = true;
-        }
+      if (tk.kind === "id" && tk.text === "defineMachine") {
+        touchesBrainfsm = true;
       }
+    }
+    if (!discoveredInRoot) {
+      touchesDynamicLoader = hasNonLiteralModuleOrCodeLoaderInTokens(modTokens, modTypeIndices);
     }
     return { touchesBrainfsm, touchesDynamicLoader };
   };

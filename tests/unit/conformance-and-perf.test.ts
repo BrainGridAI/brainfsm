@@ -89,12 +89,15 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
       return count;
     };
 
-    // Warmup JIT compiler (including OSR / TurboFan tier-up of runWindow itself)
+    // Warmup JIT compiler (including OSR / concurrent TurboFan tier-up of runWindow itself)
     for (let i = 0; i < 50_000; i++) {
       researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
       researchRunMachine.transition("RUNNING", "ALL_PROVIDERS_DONE", benchCtx);
     }
-    expect(runWindow()).toBe(iterations);
+    for (let w = 0; w < 3; w++) {
+      expect(runWindow()).toBe(iterations);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
 
     runGc();
     runGc();

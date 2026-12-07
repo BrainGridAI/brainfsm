@@ -1819,6 +1819,28 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(
         logger.infos.filter((entry) => entry.message.includes("Transition committed")),
       ).toHaveLength(0);
+
+      // 7. Plain arrow returning a Generator / Iterator (`(run) => stage(run)`) is rejected at compile time and runtime
+      function* stageGen(run: () => Promise<void>) {
+        yield run;
+      }
+      if (false as boolean) {
+        await runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          // @ts-expect-error deferEffects returning a Generator/Iterator must fail type-checking
+          deferEffects: (run) => stageGen(run),
+        });
+      }
+      await expect(
+        runner.dispatch({ tenantId: "kernos", id: "1" }, "GO", {
+          deferEffects: ((run: () => Promise<void>) => stageGen(run)) as unknown as (
+            fn: () => Promise<void>,
+          ) => void,
+        }),
+      ).rejects.toThrow(/must not return a Promise or generator/);
+      expect(fired).toEqual([]);
+      expect(
+        logger.infos.filter((entry) => entry.message.includes("Transition committed")),
+      ).toHaveLength(0);
     });
 
     it("FSM-1 AC13.2: isolates hostile Error.message getters in effects and adapters, fails closed on async isOwned, and preserves GuardBlockedError.cause", async () => {

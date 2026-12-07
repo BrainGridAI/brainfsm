@@ -1097,6 +1097,47 @@ export function startEsmWorker(m: typeof CjsMachineType) {
       const diags = ts.getPreEmitDiagnostics(prog);
       expect(diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual([]);
 
+      // Verify `strict: false` / `strictNullChecks: false` consumer code compiles `null` events cleanly too
+      writeFileSync(
+        join(tmpDir, "non-strict.mts"),
+        `import { defineMachine, payload } from "brainfsm";
+import { createRunner, type AdapterFor } from "brainfsm/runner";
+export const correlateDoc = (ctx: { id: string }) => ({ docId: ctx.id });
+export const docMachine = defineMachine({
+  name: "doc",
+  correlate: correlateDoc,
+  events: { SUBMIT: null, REJECT: payload<{ reason: string }>() },
+  initial: "DRAFT",
+  terminal: ["DONE"],
+  transitions: { DRAFT: { SUBMIT: [{ to: "DONE" }], REJECT: [{ to: "DONE" }] }, DONE: {} },
+});
+export const r1 = docMachine.transition("DRAFT", "SUBMIT", { id: "d1" });
+export const r2 = docMachine.transition("DRAFT", "REJECT", { id: "d1" }, { reason: "bad" });
+declare const adapter: AdapterFor<typeof docMachine, string>;
+const docRunner = createRunner(docMachine, { adapter });
+export const p1 = docRunner.dispatch("d1", "SUBMIT");
+export const p2 = docRunner.dispatch("d1", "REJECT", { payload: { reason: "bad" } });
+// @ts-expect-error REJECT requires payload even under strict: false
+export const pBad1 = docRunner.dispatch("d1", "REJECT");
+declare const mixedEv: "SUBMIT" | "REJECT";
+// @ts-expect-error mixed payload/non-payload union is rejected even under strict: false
+export const pBad2 = docRunner.dispatch("d1", mixedEv);
+`,
+      );
+      const nonStrictProg = ts.createProgram([join(tmpDir, "non-strict.mts")], {
+        strict: false,
+        strictNullChecks: false,
+        module: ts.ModuleKind.NodeNext,
+        moduleResolution: ts.ModuleResolutionKind.NodeNext,
+        target: ts.ScriptTarget.ES2022,
+        noEmit: true,
+        skipLibCheck: false,
+      });
+      const nonStrictDiags = ts.getPreEmitDiagnostics(nonStrictProg);
+      expect(
+        nonStrictDiags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")),
+      ).toEqual([]);
+
       const rawPkg = JSON.parse(
         readFileSync(join(process.cwd(), "package.json"), "utf8"),
       ) as Record<string, unknown>;

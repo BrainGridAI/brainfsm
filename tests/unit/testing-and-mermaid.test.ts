@@ -3746,6 +3746,103 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         );
         expect(cjsHijackRes.offences.length).toBeGreaterThan(0);
       }
+
+      // - External helper outside `rootDir` and `node_modules` wrapper packages loading `brainfsm` via computed `import(spec)` / `require(spec)` fail closed,
+      //   while `v instanceof Function` in an external helper outside `rootDir` passes with 0 false positives
+      const extDynamicDir = makeFixtureDir({
+        "node_modules/brainfsm/package.json": JSON.stringify({
+          name: "brainfsm",
+          version: "0.1.0",
+        }),
+        "node_modules/kernos-fsm/package.json": JSON.stringify({
+          name: "kernos-fsm",
+          main: "index.js",
+          devDependencies: { brainfsm: "0.1.0" },
+        }),
+        "node_modules/kernos-fsm/index.js":
+          'exports.createMachine = require("brain" + "fsm")["define" + "Machine"];\n',
+        "node_modules/rel-fsm/package.json": JSON.stringify({
+          name: "rel-fsm",
+          main: "index.js",
+        }),
+        "node_modules/rel-fsm/index.js": 'module.exports = require("./lib/" + "impl.js");\n',
+        "node_modules/rel-fsm/lib/impl.js":
+          'exports.createMachine = require("brainfsm").defineMachine;\n',
+        "node_modules/fsm-kit/package.json": JSON.stringify({
+          name: "fsm-kit",
+          type: "module",
+          main: "index.mjs",
+        }),
+        "node_modules/fsm-kit/index.mjs": [
+          'const spec = ["brain", "fsm"].join("");',
+          "export async function buildMachine(name) {",
+          "  const lib = await import(spec);",
+          '  return lib[["define", "Machine"].join("")]({ name, correlate: (ctx) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          "}",
+        ].join("\n"),
+        "src/lib/fsm-factory.mjs": [
+          'const spec = ["brain", "fsm"].join("");',
+          "export async function buildMachine(name) {",
+          "  const lib = await import(spec);",
+          '  return lib[["define", "Machine"].join("")]({ name, correlate: (ctx) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          "}",
+        ].join("\n"),
+        "src/machines/a.ts": [
+          'import { createMachine } from "kernos-fsm";',
+          'export const m1 = createMachine({ name: "o1", correlate: (ctx: { id: string }) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+        "src/machines/b.ts": [
+          'import { createMachine } from "rel-fsm";',
+          'export const m2 = createMachine({ name: "o2", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+        "src/machines/c.mjs": [
+          'import { buildMachine } from "../lib/fsm-factory.mjs";',
+          'export const payoutMachine = await buildMachine("payout");',
+        ].join("\n"),
+        "src/machines/d.mjs": [
+          'import { buildMachine } from "fsm-kit";',
+          'export const kitMachine = await buildMachine("kit");',
+        ].join("\n"),
+      });
+      const extDynScanA = await scanCorrelatedMachines({
+        rootDir: join(extDynamicDir, "src", "machines"),
+        include: ["a.ts"],
+      });
+      expect(extDynScanA.offences.length).toBeGreaterThan(0);
+      const extDynScanB = await scanCorrelatedMachines({
+        rootDir: join(extDynamicDir, "src", "machines"),
+        include: ["b.ts"],
+      });
+      expect(extDynScanB.offences.length).toBeGreaterThan(0);
+      const extDynScanC = await scanCorrelatedMachines({
+        rootDir: join(extDynamicDir, "src", "machines"),
+        include: ["c.mjs"],
+      });
+      expect(extDynScanC.offences.length).toBeGreaterThan(0);
+      const extDynScanD = await scanCorrelatedMachines({
+        rootDir: join(extDynamicDir, "src", "machines"),
+        include: ["d.mjs"],
+      });
+      expect(extDynScanD.offences.length).toBeGreaterThan(0);
+
+      const cleanInstanceofFnDir = makeFixtureDir({
+        "src/lib/is.mjs": [
+          "export const isFn = (v) => v instanceof Function;",
+          "export const isPlain = (v) => { const p = Object.getPrototypeOf(v); return p === null || p === Object.prototype; };",
+        ].join("\n"),
+        "src/machines/good.mjs": [
+          'import { defineMachine } from "brainfsm";',
+          'import { isPlain } from "../lib/is.mjs";',
+          "void isPlain;",
+          "export const correlateGood = (ctx) => ({ id: ctx.id });",
+          'export const goodMachine = defineMachine({ name: "good", correlate: correlateGood, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        ].join("\n"),
+      });
+      const cleanInstanceofRes = await scanCorrelatedMachines({
+        rootDir: join(cleanInstanceofFnDir, "src", "machines"),
+      });
+      expect(cleanInstanceofRes.summary.checkedMachines).toBe(1);
+      expect(cleanInstanceofRes.offences).toEqual([]);
     });
   });
 });

@@ -9,27 +9,41 @@ export interface PayloadMarker<P> {
 
 export type EventsRecord = Record<string, PayloadMarker<unknown> | null>;
 
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+export type EventPayloadTag<EventsMap, E> = E extends keyof EventsMap
+  ? IsAny<EventsMap[E]> extends true
+    ? "none"
+    : [Extract<EventsMap[E], PayloadMarker<unknown>>] extends [never]
+      ? "none"
+      : [EventsMap[E]] extends [PayloadMarker<unknown>]
+        ? "payload"
+        : "mixed"
+  : "none";
+
 export type EventPayload<EventsMap, E> = E extends keyof EventsMap
-  ? EventsMap[E] extends PayloadMarker<infer P>
-    ? P
-    : undefined
+  ? IsAny<EventsMap[E]> extends true
+    ? undefined
+    : EventsMap[E] extends PayloadMarker<infer P>
+      ? P
+      : undefined
   : undefined;
 
 export type IntersectEventPayloads<EventsMap, E> = (
   E extends keyof EventsMap
-    ? EventsMap[E] extends PayloadMarker<infer P>
-      ? (arg: P) => void
-      : never
+    ? IsAny<EventsMap[E]> extends true
+      ? never
+      : EventsMap[E] extends PayloadMarker<infer P>
+        ? (arg: P) => void
+        : never
     : never
 ) extends (arg: infer I) => void
   ? I
   : never;
 
-export type PayloadArgs<EventsMap, E> = [
-  Extract<EventsMap[E & keyof EventsMap], PayloadMarker<unknown>>,
-] extends [never]
+export type PayloadArgs<EventsMap, E> = [EventPayloadTag<EventsMap, E>] extends ["none"]
   ? []
-  : [EventsMap[E & keyof EventsMap]] extends [PayloadMarker<unknown>]
+  : [EventPayloadTag<EventsMap, E>] extends ["payload"]
     ? [payload: IntersectEventPayloads<EventsMap, E>]
     : [payload: never];
 
