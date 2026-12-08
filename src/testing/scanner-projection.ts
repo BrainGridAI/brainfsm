@@ -2783,12 +2783,25 @@ function doesPrevContinueTypeAssertionAcrossNewline(
     tokens[prevIdx - 2]?.text !== "." &&
     tokens[prevIdx - 2]?.text !== "?." &&
     tokens[prevIdx - 2]?.text !== "#";
-  if (afterTypeofKeyword && prevTok.kind === "id") return false;
+  if (afterTypeofKeyword && prevTok.kind === "id" && prevText !== "import") return false;
   if (prevText === "as" || prevText === "satisfies") {
     return doesTokenForceLineContinuation(tokens, prevIdx, undefined, isJsOnlyFile);
   }
   if (prevText === "abstract") return nextText === "new";
+  if (prevText === "import") return nextText === "(";
   if (prevText === ")" && nextText === "=>") return true;
+  if (prevText === ">" && nextText === "(" && closesBalancedAngleBrackets(tokens, prevIdx)) {
+    return true;
+  }
+  if (prevText === "-" && tokens[nextIdx]?.kind === "num") return true;
+  if (
+    nextText === "is" &&
+    (prevText === "this" || prevTok.kind === "id") &&
+    beforePrevText === "asserts" &&
+    tokens[prevIdx - 2]?.text === "=>"
+  ) {
+    return true;
+  }
   if (
     prevText === "is" &&
     (tokens[prevIdx - 2]?.text === "=>" ||
@@ -2893,13 +2906,26 @@ function advanceClassMemberFieldState(
             }
           } else if (t === ":" && frame.assertionCondColonDebt > 0) {
             frame.assertionCondColonDebt--;
-          } else if (
-            frame.assertionCondColonDebt === 0 &&
-            ((t === "&" && nextText === "&") ||
+          } else if (frame.assertionCondColonDebt === 0) {
+            const prevTypeTxt = tokens[idx - 1]?.text ?? "";
+            const isUnaryNegInAssert =
+              t === "-" &&
+              tokens[idx + 1]?.kind === "num" &&
+              (prevTypeTxt === "as" ||
+                prevTypeTxt === "satisfies" ||
+                prevTypeTxt === "|" ||
+                prevTypeTxt === "&" ||
+                prevTypeTxt === "extends" ||
+                prevTypeTxt === "=" ||
+                prevTypeTxt === "?" ||
+                prevTypeTxt === ":" ||
+                prevTypeTxt === "=>");
+            if (
+              (t === "&" && nextText === "&") ||
               (t === "|" && nextText === "|") ||
               isNullishPart ||
               t === "+" ||
-              t === "-" ||
+              (t === "-" && !isUnaryNegInAssert) ||
               t === "*" ||
               t === "/" ||
               t === "%" ||
@@ -2911,10 +2937,11 @@ function advanceClassMemberFieldState(
               t === "?." ||
               t === "in" ||
               t === "instanceof" ||
-              (t === ":" && frame.ternaryDepth > 0))
-          ) {
-            frame.inFieldTypeAssertion = false;
-            frame.assertionHasUnmatchedExtends = false;
+              (t === ":" && frame.ternaryDepth > 0)
+            ) {
+              frame.inFieldTypeAssertion = false;
+              frame.assertionHasUnmatchedExtends = false;
+            }
           }
         }
       }

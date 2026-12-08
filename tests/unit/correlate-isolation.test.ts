@@ -273,5 +273,30 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       getPrototypeOf: () => Object.prototype,
     });
     expect(safeCorrelate(() => proxyArray as unknown as Record<string, string>, {})).toEqual({});
+
+    // Custom-prototype rejection never invokes Symbol.toStringTag, catch, then, or constructor getters (K4)
+    let protoGetterCalls = 0;
+    const hostileProto: Record<PropertyKey, unknown> = {
+      get [Symbol.toStringTag]() {
+        protoGetterCalls++;
+        return "Promise";
+      },
+      get catch() {
+        protoGetterCalls++;
+        return () => {};
+      },
+      get constructor() {
+        protoGetterCalls++;
+        return Promise;
+      },
+    };
+    Object.defineProperty(hostileProto, ["th", "en"].join(""), {
+      get() {
+        protoGetterCalls++;
+        return () => {};
+      },
+    });
+    expect(safeCorrelate(() => Object.create(hostileProto), {})).toEqual({});
+    expect(protoGetterCalls).toBe(0);
   });
 });

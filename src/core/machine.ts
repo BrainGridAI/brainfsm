@@ -20,7 +20,7 @@ const defSym = <T extends object>(o: T, value: unknown): T =>
 const EMPTY_FROZEN: readonly never[] = freeze([]);
 const CONTEXT_MARKER = freeze({});
 const PAYLOAD_MARKER = freeze({ __payload: true as const });
-const toStr = CONTEXT_MARKER.toString;
+const pThen = Promise.prototype.then;
 const wsAdd = WeakSet.prototype.add;
 let REGISTRY: unknown;
 try {
@@ -259,9 +259,7 @@ export function defineMachine<
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
               try {
-                if (toStr.call(ok) === "[object Promise]") {
-                  (ok as Promise<unknown>).catch(() => {});
-                }
+                pThen.call(ok, 0 as never, () => {});
               } catch {}
               throw new TypeError("non-boolean guard");
             }

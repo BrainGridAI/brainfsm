@@ -5574,6 +5574,26 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as unique\n    [string] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
+          "r55-multiline-as-import-paren": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as import\n    ("./t") ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r55-multiline-as-typeof-import-paren": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as typeof import\n    ("./t") ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r55-multiline-as-generic-fn-paren": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as <T>\n    (v: T) => T ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r55-multiline-as-asserts-newline-is": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as (v: unknown) => asserts v\n    is string ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r55-multiline-as-neg-num": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as -\n    1 ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });

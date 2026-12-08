@@ -568,9 +568,22 @@ export function collectTypeTokenIndices(
       tokens[prevIdx - 2]?.text !== "." &&
       tokens[prevIdx - 2]?.text !== "?." &&
       tokens[prevIdx - 2]?.text !== "#";
-    if (afterTypeofKeyword && tokens[prevIdx]?.kind === "id") return false;
+    if (afterTypeofKeyword && tokens[prevIdx]?.kind === "id" && prevTxt !== "import") return false;
     if (prevTxt === "abstract") return nextTxt === "new";
+    if (prevTxt === "import") return nextTxt === "(";
     if (prevTxt === ")" && nextTxt === "=>") return true;
+    if (prevTxt === ">" && nextTxt === "(" && closesBalancedAngleBrackets(tokens, prevIdx)) {
+      return true;
+    }
+    if (prevTxt === "-" && tokens[nextIdx]?.kind === "num") return true;
+    if (
+      nextTxt === "is" &&
+      (prevTxt === "this" || tokens[prevIdx]?.kind === "id") &&
+      beforePrevTxt === "asserts" &&
+      tokens[prevIdx - 2]?.text === "=>"
+    ) {
+      return true;
+    }
     return TYPE_ASSERT_PREV_CONTINUATIONS.has(prevTxt) || isPrevTypePredicateIs(prevIdx);
   };
 
@@ -942,13 +955,26 @@ export function collectTypeTokenIndices(
                       }
                     } else if (mt === ":" && assertionCondColonDebt > 0) {
                       assertionCondColonDebt--;
-                    } else if (
-                      assertionCondColonDebt === 0 &&
-                      ((mt === "&" && nextMt === "&") ||
+                    } else if (assertionCondColonDebt === 0) {
+                      const prevTypeMt = tokens[m - 1]?.text ?? "";
+                      const isUnaryNegInAssert =
+                        mt === "-" &&
+                        tokens[m + 1]?.kind === "num" &&
+                        (prevTypeMt === "as" ||
+                          prevTypeMt === "satisfies" ||
+                          prevTypeMt === "|" ||
+                          prevTypeMt === "&" ||
+                          prevTypeMt === "extends" ||
+                          prevTypeMt === "=" ||
+                          prevTypeMt === "?" ||
+                          prevTypeMt === ":" ||
+                          prevTypeMt === "=>");
+                      if (
+                        (mt === "&" && nextMt === "&") ||
                         (mt === "|" && nextMt === "|") ||
                         isNullishPart ||
                         mt === "+" ||
-                        mt === "-" ||
+                        (mt === "-" && !isUnaryNegInAssert) ||
                         mt === "*" ||
                         mt === "/" ||
                         mt === "%" ||
@@ -960,10 +986,11 @@ export function collectTypeTokenIndices(
                         mt === "?." ||
                         mt === "in" ||
                         mt === "instanceof" ||
-                        (mt === ":" && ternaryDepth > 0))
-                    ) {
-                      inFieldTypeAssertion = false;
-                      assertionHasUnmatchedExtends = false;
+                        (mt === ":" && ternaryDepth > 0)
+                      ) {
+                        inFieldTypeAssertion = false;
+                        assertionHasUnmatchedExtends = false;
+                      }
                     }
                   }
                 }
@@ -1188,7 +1215,8 @@ export function collectTypeTokenIndices(
                 prevInType === "extends" ||
                 prevInType === "=" ||
                 prevInType === "?" ||
-                prevInType === ":");
+                prevInType === ":" ||
+                prevInType === "=>");
             if (
               kt === "," ||
               kt === ";" ||

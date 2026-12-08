@@ -37,7 +37,7 @@ const SKIP_KEYS: ReadonlySet<string> = new Set<string>([
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
-const toStr = Object.prototype.toString;
+const pThen = Promise.prototype.then;
 
 export const safeCorrelate = <Ctx>(
   correlate: ((ctx: Ctx) => object) | undefined,
@@ -51,7 +51,7 @@ export const safeCorrelate = <Ctx>(
     const p = getProto(c);
     if (p !== Object.prototype && p !== null) {
       try {
-        if (toStr.call(c) === "[object Promise]") (c as Promise<unknown>).catch(() => {});
+        pThen.call(c, 0 as never, () => {});
       } catch {}
       return {};
     }
