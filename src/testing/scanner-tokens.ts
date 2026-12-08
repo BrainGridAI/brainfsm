@@ -784,9 +784,28 @@ function findBalancedOpenAngle(tokens: readonly CodeToken[], closeIdx: number): 
   return -1;
 }
 
-function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: number): number {
+function findOpenParenAndColonBeforeBodyOrArrow(
+  tokens: readonly CodeToken[],
+  endIdx: number,
+): { readonly openParen: number; readonly colonAfterParen: number } {
   const brackets = getBracketLookupTable(tokens);
-  if (tokens[endIdx]?.text === ")") return brackets.closeParen[endIdx] ?? -1;
+  let directOpen = -1;
+  if (tokens[endIdx]?.text === ")") {
+    directOpen = brackets.closeParen[endIdx] ?? -1;
+    if (directOpen < 0) return { openParen: -1, colonAfterParen: -1 };
+    const b = tokens[directOpen - 1]?.text;
+    if (
+      b !== ":" &&
+      b !== "|" &&
+      b !== "&" &&
+      b !== "?" &&
+      b !== "extends" &&
+      b !== "=>" &&
+      b !== "is"
+    ) {
+      return { openParen: directOpen, colonAfterParen: -1 };
+    }
+  }
   let retAd = 0;
   for (let j = endIdx; j >= 0; j--) {
     const jt = tokens[j]?.text;
@@ -811,8 +830,13 @@ function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: nu
       continue;
     }
     if (jt === ")") {
-      if (retAd === 0 && tokens[j + 1]?.text === ":" && j + 1 <= endIdx) {
-        return brackets.closeParen[j] ?? -1;
+      if (
+        retAd === 0 &&
+        tokens[j + 1]?.text === ":" &&
+        j + 1 <= endIdx &&
+        !hasUnmatchedTernaryQuestionBeforeColon(tokens, j + 1)
+      ) {
+        return { openParen: brackets.closeParen[j] ?? -1, colonAfterParen: j + 1 };
       }
       const o = brackets.closeParen[j] ?? -1;
       if (o === -1) break;
@@ -842,7 +866,11 @@ function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: nu
       break;
     }
   }
-  return -1;
+  return { openParen: directOpen, colonAfterParen: -1 };
+}
+
+function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: number): number {
+  return findOpenParenAndColonBeforeBodyOrArrow(tokens, endIdx).openParen;
 }
 
 function isArrowAsyncBeforeFatArrow(tokens: readonly CodeToken[], arrowIdx: number): boolean {
@@ -896,6 +924,16 @@ function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
   const brackets = getBracketLookupTable(tokens);
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text;
+    const prevTxt = tokens[i - 1]?.text;
+    const notProp = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+    if (
+      notProp &&
+      t === "import" &&
+      tokens[i + 1]?.text === "." &&
+      tokens[i + 2]?.text === "meta"
+    ) {
+      return true;
+    }
     if (t === "{") {
       const c = brackets.brace[i] ?? -1;
       if (c === -1) break;
@@ -914,8 +952,7 @@ function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
       i = c;
       continue;
     }
-    const prevTxt = tokens[i - 1]?.text;
-    if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") continue;
+    if (!notProp) continue;
     if (t === "export" && tokens[i + 1]?.text !== "=") return true;
     if (t === "import") {
       const next = tokens[i + 1];
@@ -937,8 +974,8 @@ function isRuntimeArrowAtFatArrow(tokens: readonly CodeToken[], arrowIdx: number
       if (oa >= 0) cur = oa - 1;
     }
     const prev = tokens[cur]?.text;
+    if (prev === ":") return hasUnmatchedTernaryQuestionBeforeColon(tokens, cur);
     return (
-      prev !== ":" &&
       prev !== "|" &&
       prev !== "&" &&
       prev !== "=>" &&
@@ -948,11 +985,10 @@ function isRuntimeArrowAtFatArrow(tokens: readonly CodeToken[], arrowIdx: number
   }
   if (tokens[arrowIdx - 1]?.kind === "id") {
     const prev = tokens[arrowIdx - 2]?.text;
+    if (prev === ":") return hasUnmatchedTernaryQuestionBeforeColon(tokens, arrowIdx - 2);
     return (
-      prev !== ":" &&
       prev !== "|" &&
       prev !== "&" &&
-      prev !== "?" &&
       prev !== "type" &&
       prev !== "." &&
       prev !== "?." &&
@@ -1086,6 +1122,37 @@ function findEnclosingOpenBraceAt(tokens: readonly CodeToken[], idx: number): nu
   return -1;
 }
 
+function isPostfixIncDecAt(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
+  if (!tok || (tok.text !== "+" && tok.text !== "-")) return false;
+  const txt = tok.text;
+  const first = tokens[idx - 1];
+  if (!first || first.text !== txt || first.pos + 1 !== tok.pos || first.lineBreakBefore) {
+    return false;
+  }
+  const before = tokens[idx - 2];
+  if (!before) return false;
+  const beforeWasProp =
+    before.kind === "id" &&
+    (tokens[idx - 3]?.text === "." ||
+      tokens[idx - 3]?.text === "?." ||
+      tokens[idx - 3]?.text === "#");
+  const isPrefixBefore =
+    before.kind === "punc"
+      ? before.text !== ")" &&
+        before.text !== "]" &&
+        before.text !== "}" &&
+        !(before.text === ">" && isClosingNonCastGenericAnglesAt(tokens, idx - 2))
+      : before.kind === "id" &&
+        !beforeWasProp &&
+        REAL_EXPR_PREFIX_KEYWORDS.has(before.text) &&
+        !(
+          (before.text === "await" || before.text === "yield") &&
+          !isContextualAwaitOrYieldKeywordAt(tokens, idx - 2)
+        );
+  return !isPrefixBefore;
+}
+
 function conciseArrowReachesIndex(
   tokens: readonly CodeToken[],
   arrowIdx: number,
@@ -1093,9 +1160,19 @@ function conciseArrowReachesIndex(
   arrowIsAsync: boolean,
 ): boolean {
   const brackets = getBracketLookupTable(tokens);
+  let ternaryDepth = 0;
   for (let k = arrowIdx + 1; k <= targetIdx; k++) {
     const tok = tokens[k];
     const kt = tok?.text ?? "";
+    if (kt === "?") {
+      const adjQ =
+        (tokens[k + 1]?.text === "?" && tokens[k + 1]?.pos === (tok?.pos ?? -2) + 1) ||
+        (tokens[k - 1]?.text === "?" && (tokens[k - 1]?.pos ?? -2) + 1 === tok?.pos);
+      if (!adjQ) ternaryDepth++;
+    } else if (kt === ":" && k < targetIdx) {
+      if (ternaryDepth === 0) return false;
+      ternaryDepth--;
+    }
     if (k > arrowIdx + 1) {
       if (kt === ";" || kt === ",") return false;
       if (
@@ -1123,34 +1200,38 @@ function conciseArrowReachesIndex(
               ? isUnaryBangRunAt(tokens, prevIdx)
               : prevTxt === ">"
                 ? !isClosingNonCastGenericAnglesAt(tokens, prevIdx)
-                : prevTxt === "as" || prevTxt === "satisfies"
-                  ? canOpenTypeAssertionAt(tokens, prevIdx)
-                  : (prevTxt === "await" && arrowIsAsync) ||
-                    prevTxt === "+" ||
-                    prevTxt === "-" ||
-                    prevTxt === "*" ||
-                    prevTxt === "/" ||
-                    prevTxt === "%" ||
-                    prevTxt === "|" ||
-                    prevTxt === "&" ||
-                    prevTxt === "^" ||
-                    prevTxt === "~" ||
-                    prevTxt === "<" ||
-                    prevTxt === "?" ||
-                    prevTxt === ":" ||
-                    prevTxt === "=" ||
-                    prevTxt === "." ||
-                    prevTxt === "?." ||
-                    prevTxt === "=>" ||
-                    prevTxt === "typeof" ||
-                    prevTxt === "void" ||
-                    prevTxt === "delete" ||
-                    prevTxt === "new" ||
-                    prevTxt === "in" ||
-                    prevTxt === "instanceof"));
+                : prevTxt === "+" || prevTxt === "-"
+                  ? !isPostfixIncDecAt(tokens, prevIdx)
+                  : prevTxt === "as" || prevTxt === "satisfies"
+                    ? canOpenTypeAssertionAt(tokens, prevIdx)
+                    : (prevTxt === "await" && arrowIsAsync) ||
+                      prevTxt === "*" ||
+                      prevTxt === "/" ||
+                      prevTxt === "%" ||
+                      prevTxt === "|" ||
+                      prevTxt === "&" ||
+                      prevTxt === "^" ||
+                      prevTxt === "~" ||
+                      prevTxt === "<" ||
+                      prevTxt === "?" ||
+                      prevTxt === ":" ||
+                      prevTxt === "=" ||
+                      prevTxt === "." ||
+                      prevTxt === "?." ||
+                      prevTxt === "=>" ||
+                      prevTxt === "typeof" ||
+                      prevTxt === "void" ||
+                      prevTxt === "delete" ||
+                      prevTxt === "new" ||
+                      prevTxt === "in" ||
+                      prevTxt === "instanceof"));
         const nextEqAdj =
           (kt === "=" || kt === "!") &&
           tokens[k + 1]?.text === "=" &&
+          tokens[k + 1]?.pos === (tok?.pos ?? -2) + 1;
+        const nextIncDecAdj =
+          (kt === "+" || kt === "-") &&
+          tokens[k + 1]?.text === kt &&
           tokens[k + 1]?.pos === (tok?.pos ?? -2) + 1;
         const currContinues =
           nextEqAdj ||
@@ -1159,8 +1240,7 @@ function conciseArrowReachesIndex(
           tok?.isTemplate === true ||
           kt === "." ||
           kt === "?." ||
-          kt === "+" ||
-          kt === "-" ||
+          ((kt === "+" || kt === "-") && !nextIncDecAdj) ||
           kt === "*" ||
           kt === "/" ||
           kt === "%" ||
@@ -1189,6 +1269,10 @@ function conciseArrowReachesIndex(
       const c = brackets.brace[k] ?? -1;
       if (c >= targetIdx) return true;
       if (c > k) k = c;
+    } else if (kt === "<") {
+      const skipped = skipBalancedAngleBrackets(tokens, k);
+      if (skipped > targetIdx) return true;
+      if (skipped > k) k = skipped - 1;
     }
   }
   return true;
@@ -1654,70 +1738,10 @@ function canEndBraceExprBeforeTypeAssertion(
   }
 
   // 2. Callable / method / control-flow header `(params) [: Ret] { ... }`
-  const fnCur = openBrace - 1;
-  let openParen = -1;
-  let colonAfterParen = -1;
-  if (tokens[fnCur]?.text === ")") {
-    openParen = brackets.closeParen[fnCur] ?? -1;
-  } else {
-    let retAd = 0;
-    for (let j = fnCur; j >= 0; j--) {
-      const jt = tokens[j]?.text;
-      if (jt === "}") {
-        const o = brackets.closeBrace[j] ?? -1;
-        if (o === -1) break;
-        if (retAd === 0) {
-          const beforeRetBrace = tokens[o - 1]?.text;
-          if (
-            beforeRetBrace !== ":" &&
-            beforeRetBrace !== "|" &&
-            beforeRetBrace !== "&" &&
-            beforeRetBrace !== "?" &&
-            beforeRetBrace !== "extends" &&
-            beforeRetBrace !== "=>" &&
-            beforeRetBrace !== "is"
-          ) {
-            break;
-          }
-        }
-        j = o;
-        continue;
-      }
-      if (jt === ")") {
-        if (retAd === 0 && tokens[j + 1]?.text === ":" && j + 1 < openBrace - 1) {
-          openParen = brackets.closeParen[j] ?? -1;
-          colonAfterParen = j + 1;
-          break;
-        }
-        const o = brackets.closeParen[j] ?? -1;
-        if (o === -1) break;
-        j = o;
-        continue;
-      }
-      if (jt === "]") {
-        const o = brackets.closeBracket[j] ?? -1;
-        if (o === -1) break;
-        j = o;
-        continue;
-      }
-      if (jt === ">") retAd++;
-      else if (jt === "<" && retAd > 0) retAd--;
-      else if (
-        retAd === 0 &&
-        (jt === ";" ||
-          jt === "{" ||
-          jt === "(" ||
-          jt === "=" ||
-          jt === "return" ||
-          jt === "throw" ||
-          jt === "await" ||
-          jt === "yield" ||
-          (jt === "=>" && tokens[j - 1]?.text !== ")"))
-      ) {
-        break;
-      }
-    }
-  }
+  const { openParen, colonAfterParen } = findOpenParenAndColonBeforeBodyOrArrow(
+    tokens,
+    openBrace - 1,
+  );
   if (
     openParen >= 0 &&
     (colonAfterParen === -1 || !hasUnmatchedTernaryQuestionBeforeColon(tokens, colonAfterParen))
@@ -2026,9 +2050,8 @@ export function collectTypeTokenIndices(
     const txt = tokens[prevIdx]?.text;
     if (txt === "!") return isUnaryBangRunAt(tokens, prevIdx);
     if (txt === ">") return !isClosingNonCastGenericAnglesAt(tokens, prevIdx);
+    if (txt === "+" || txt === "-") return !isPostfixIncDecAt(tokens, prevIdx);
     return (
-      txt === "+" ||
-      txt === "-" ||
       txt === "*" ||
       txt === "/" ||
       txt === "%" ||
@@ -2061,6 +2084,9 @@ export function collectTypeTokenIndices(
     const txt = tok?.text;
     if (txt === "=" || txt === "!") {
       return tokens[idx + 1]?.text === "=" && tokens[idx + 1]?.pos === (tok?.pos ?? -2) + 1;
+    }
+    if (txt === "+" || txt === "-") {
+      return !(tokens[idx + 1]?.text === txt && tokens[idx + 1]?.pos === (tok?.pos ?? -2) + 1);
     }
     if (!afterTypeAssertion) {
       if (txt === "(" || txt === "[") return true;
