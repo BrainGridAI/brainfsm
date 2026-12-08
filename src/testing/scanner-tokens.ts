@@ -679,6 +679,70 @@ function hasUnmatchedTernaryQuestionBeforeColon(
   return false;
 }
 
+const REAL_EXPR_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "in",
+  "instanceof",
+  "case",
+  "else",
+  "do",
+  "new",
+  "default",
+  "extends",
+]);
+
+const CLASS_HEADER_STOP_KEYWORDS: ReadonlySet<string> = new Set([
+  "function",
+  "if",
+  "while",
+  "for",
+  "switch",
+  "catch",
+  "with",
+  "else",
+  "try",
+  "finally",
+  "do",
+  "return",
+  "throw",
+  "const",
+  "let",
+  "var",
+  "import",
+  "export",
+]);
+
+function isClosingNonCastGenericAnglesAt(tokens: readonly CodeToken[], closeIdx: number): boolean {
+  if (!closesBalancedAngleBrackets(tokens, closeIdx)) return false;
+  const openAngle = stepBackPastAngleBrackets(tokens, closeIdx);
+  if (openAngle <= 0) return false;
+  const beforeAngle = tokens[openAngle - 1];
+  if (!beforeAngle) return false;
+  const beforeAngleWasProp =
+    beforeAngle.kind === "id" &&
+    (tokens[openAngle - 2]?.text === "." ||
+      tokens[openAngle - 2]?.text === "?." ||
+      tokens[openAngle - 2]?.text === "#");
+  const isAngleCastPrefix =
+    beforeAngle.kind === "punc"
+      ? (beforeAngle.text !== ")" &&
+          beforeAngle.text !== "]" &&
+          beforeAngle.text !== "}" &&
+          beforeAngle.text !== "!" &&
+          beforeAngle.text !== "?") ||
+        (beforeAngle.text === "}" && !canEndBraceExprBeforeTypeAssertion(tokens, openAngle - 1))
+      : beforeAngle.kind === "id" &&
+        !beforeAngleWasProp &&
+        REAL_EXPR_PREFIX_KEYWORDS.has(beforeAngle.text);
+  return !isAngleCastPrefix;
+}
+
 function isBraceExprPrefixAt(
   tokens: readonly CodeToken[],
   prefixIdx: number,
@@ -698,7 +762,7 @@ function isBraceExprPrefixAt(
   ) {
     return false;
   }
-  if (pt === ">" && closesBalancedAngleBrackets(tokens, prefixIdx)) return false;
+  if (pt === ">" && isClosingNonCastGenericAnglesAt(tokens, prefixIdx)) return false;
   if (
     (pt === "+" || pt === "-") &&
     tokens[prefixIdx - 1]?.text === pt &&
@@ -707,29 +771,38 @@ function isBraceExprPrefixAt(
     return false;
   }
   if (pt === "!") {
-    const beforeBang = tokens[prefixIdx - 1];
-    const beforeBangWasProp =
-      beforeBang?.kind === "id" &&
-      (tokens[prefixIdx - 2]?.text === "." ||
-        tokens[prefixIdx - 2]?.text === "?." ||
-        tokens[prefixIdx - 2]?.text === "#");
-    if (
-      beforeBang &&
-      (beforeBang.kind === "str" ||
-        beforeBang.kind === "num" ||
-        beforeBang.text === ")" ||
-        beforeBang.text === "]" ||
-        beforeBang.text === "}" ||
-        (beforeBang.text === ">" && closesBalancedAngleBrackets(tokens, prefixIdx - 1)) ||
-        (beforeBang.kind === "id" &&
-          (beforeBangWasProp || !NON_TYPE_ASSERT_EXPR_END_KEYWORDS.has(beforeBang.text))))
+    let bangStart = prefixIdx;
+    while (
+      bangStart > 0 &&
+      !tokens[bangStart]?.lineBreakBefore &&
+      tokens[bangStart - 1]?.text === "!"
     ) {
-      return false;
+      bangStart--;
+    }
+    if (!tokens[bangStart]?.lineBreakBefore) {
+      const beforeBang = tokens[bangStart - 1];
+      const beforeBangWasProp =
+        beforeBang?.kind === "id" &&
+        (tokens[bangStart - 2]?.text === "." ||
+          tokens[bangStart - 2]?.text === "?." ||
+          tokens[bangStart - 2]?.text === "#");
+      const isPrefixBeforeBang =
+        bangStart === 0 ||
+        (beforeBang !== undefined &&
+          (beforeBang.kind === "punc"
+            ? beforeBang.text !== ")" &&
+              beforeBang.text !== "]" &&
+              beforeBang.text !== "}" &&
+              !(beforeBang.text === ">" && isClosingNonCastGenericAnglesAt(tokens, bangStart - 1))
+            : beforeBang.kind === "id" &&
+              !beforeBangWasProp &&
+              REAL_EXPR_PREFIX_KEYWORDS.has(beforeBang.text)));
+      if (!isPrefixBeforeBang) return false;
     }
   }
   if (
     tokens[prefixIdx + 1]?.lineBreakBefore &&
-    (pt === ">" || pt === "<" || pt === "yield" || pt === "return" || pt === "throw")
+    (pt === "<" || pt === "yield" || pt === "return" || pt === "throw")
   ) {
     return false;
   }
@@ -797,6 +870,25 @@ function canEndBraceExprBeforeTypeAssertion(
     if (jt === "}") {
       const o = brackets.closeBrace[j] ?? -1;
       if (o === -1) break;
+      if (ad === 0) {
+        if (j !== openBrace - 1 && tokens[j + 1]?.text !== "implements") break;
+        let inner = o - 1;
+        if (tokens[inner]?.text === ">") {
+          const oa = stepBackPastAngleBrackets(tokens, inner);
+          if (oa > 0) inner = oa - 1;
+        }
+        if (tokens[inner]?.kind === "id" && tokens[inner]?.text !== "class") inner--;
+        if (tokens[inner]?.text !== "class") break;
+        let extIdx = inner - 1;
+        while (extIdx >= 0) {
+          const decAt = findDecoratorAtSignEndingAt(tokens, extIdx);
+          if (decAt === -1) break;
+          extIdx = decAt - 1;
+        }
+        if (tokens[extIdx]?.text !== "extends") break;
+        j = extIdx;
+        continue;
+      }
       j = o;
       continue;
     }
@@ -845,6 +937,9 @@ function canEndBraceExprBeforeTypeAssertion(
       }
       const prevHdr = tokens[j - 1]?.text;
       const isUnprefixedKw = prevHdr !== "." && prevHdr !== "?." && prevHdr !== "#";
+      if (isUnprefixedKw && CLASS_HEADER_STOP_KEYWORDS.has(jt ?? "")) {
+        break;
+      }
       if (
         isUnprefixedKw &&
         (jt === "interface" || jt === "enum" || jt === "namespace" || jt === "module")
@@ -877,6 +972,20 @@ function canEndBraceExprBeforeTypeAssertion(
       if (jt === "}") {
         const o = brackets.closeBrace[j] ?? -1;
         if (o === -1) break;
+        if (retAd === 0) {
+          const beforeRetBrace = tokens[o - 1]?.text;
+          if (
+            beforeRetBrace !== ":" &&
+            beforeRetBrace !== "|" &&
+            beforeRetBrace !== "&" &&
+            beforeRetBrace !== "?" &&
+            beforeRetBrace !== "extends" &&
+            beforeRetBrace !== "=>" &&
+            beforeRetBrace !== "is"
+          ) {
+            break;
+          }
+        }
         j = o;
         continue;
       }

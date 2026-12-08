@@ -5662,6 +5662,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./yield-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "yield-blk.cts": `const as = (v: unknown) => v\nfunction* gen() {\n  yield\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\ngen().next(); gen().next()\n`,
           },
+          "r60-class-expr-before-fn-decl-or-block-and-callee-named-as": {
+            "machine.cjs": `require("./cls-fn.cts")\nrequire("./cls-blk.cts")\nrequire("./fn-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "cls-fn.cts": `const as = (v: unknown) => v\nconst C = class {}\nfunction f() {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C; void f\n`,
+            "cls-blk.cts": `const as = (v: unknown) => v\nconst C = class {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
+            "fn-blk.cts": `const as = (v: unknown) => v\nconst fn = function (): void {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid fn\n`,
+          },
+          "r60-double-nonnull-and-contextual-nonnull-before-block-as": {
+            "machine.cjs": `require("./bang2.cts")\nrequire("./type-bang.cts")\nrequire("./cls-ext-cls.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "bang2.cts": `const as = (v: unknown) => v\nlet y: number | undefined = 0\ny!!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+            "type-bang.cts": `const as = (v: unknown) => v\nlet type: number | undefined = 0\ntype!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+            "cls-ext-cls.cts": `const as = (v: unknown) => v\nclass A extends class {} {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });
@@ -5681,7 +5693,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "r53-clean-abstract-new-ctor": `export class BoxE {\n  z = 0 as abstract\n    new () => object\n}\n`,
           "r54-clean-typeof-unique": `const unique = 1\nconst key = "f" as const\nexport class BoxF {\n  x = 0 as typeof unique\n  [key]: Function = () => {}\n}\n`,
           "r56-clean-numeric-literal-type-before-computed": `export class BoxG {\n  x = 0 as 1 | 0\n  [Symbol.iterator]() { return [][Symbol.iterator]() }\n}\n`,
-          "r57-clean-contextual-get-var-and-prop-as": `const get = 1\nget as number\nconst holder = { static: 2, get: 3 }\nexport const castGet = get as number\nexport const castMultiline =\n  get as number\nexport const castProp = holder.static as number\nexport const fnExpr = function () { return 1 } as () => number\nexport const clsExpr = class {} as new () => object\nexport const objExpr = { k: { a: 1 } as { a: number } }\nexport const promCatch = Promise.resolve(1).catch(() => 0) as Promise<number>\n`,
+          "r57-clean-contextual-get-var-and-prop-as": `const get = 1\nget as number\nconst holder = { static: 2, get: 3 }\nexport const castGet = get as number\nexport const castMultiline =\n  get as number\nexport const castProp = holder.static as number\nexport const fnExpr = function () { return 1 } as () => number\nexport const clsExpr = class {} as new () => object\nexport const clsExtClsExpr = class extends class {} {} as new () => object\nexport const objExpr = { k: { a: 1 } as { a: number } }\nexport const promCatch = Promise.resolve(1).catch(() => 0) as Promise<number>\nexport function angleCastExpr() { return <any>{} as typeof globalThis["Number"] }\nlet lineBangY = 1\nlineBangY\n!{} as boolean\n`,
         })) {
           const cleanDir = join(multiCycleRoot, cleanName);
           mkdirSync(join(cleanDir, "node_modules"), { recursive: true });
