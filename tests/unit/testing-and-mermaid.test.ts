@@ -5423,6 +5423,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "bare-arrow-param-module-and-nested-destruct",
             `export const getModId = (m: any) => m;\nconst readName = module => module.id;\nfunction pick({ a: [module] }: any) { return module; }\nexport const objWithTernary = { a: true ? 1 : 2, arguments: 3 };\nvoid readName; void pick;\n`,
           ],
+          [
+            "heritage-inner-class-and-lt-call-and-member-modifiers",
+            `function choose(_ok: boolean) { return class {}; }\nexport class DerivedFromClass extends class {} {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromLt extends choose(1 < 2) {\n  m() { return arguments[0]; }\n}\nconst o = { get: 1, public: 2 };\nexport class MemberModField {\n  x = o.get\n  m() { return arguments[0]; }\n}\nexport class MemberPublicFieldErr extends Error {\n  x = o.public\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberPublicFieldErr.prototype);\n  }\n}\nfunction dec(c: any) { return c; }\nexport class MultilineClassExprs {\n  kind = typeof\n    class { m() { return arguments[0]; } }\n  decorated =\n    @dec\n    class { m() { return arguments[0]; } }\n}\n`,
+          ],
         ] as const) {
           expect(
             scanCorrelatedMachinesInSource("clean.ts", src).offences,
@@ -5437,7 +5441,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "errors.cjs": `class MyError extends Error {\n  name = "MyError"\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nmodule.exports = { MyError }\n`,
           },
           "r45-colocated-machine": {
-            "machine.cjs": `const { defineMachine } = require("brainfsm")\nclass BaseError extends Error {\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nclass MyError extends BaseError {\n  name = "MyError"\n  constructor(message, code) {\n    super(message)\n    this.code = code\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nexports.MyError = MyError\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `const { defineMachine } = require("brainfsm")\nclass BaseError extends Error {\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nclass MyError extends BaseError {\n  name = "MyError"\n  constructor(message, code) {\n    super(message)\n    this.code = code\n    Error.captureStackTrace?.(this, MyError)\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nclass Helper {\n  kind = typeof\n    class { m() { return arguments[0] } }\n}\nexports.Helper = Helper\nexports.MyError = MyError\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           },
         })) {
           const cleanDir = join(multiCycleRoot, cleanCase);

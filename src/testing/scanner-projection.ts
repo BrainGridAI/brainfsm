@@ -2569,7 +2569,14 @@ function isClassOrObjectMethodHeader(
 
   let memberStartIdx = k + 1;
   while (k >= 0) {
-    if (METHOD_MODIFIERS.has(tokens[k]?.text ?? "")) {
+    const beforeMod = tokens[k - 1]?.text ?? "";
+    if (
+      METHOD_MODIFIERS.has(tokens[k]?.text ?? "") &&
+      beforeMod !== "." &&
+      beforeMod !== "?." &&
+      beforeMod !== "#" &&
+      !(tokens[memberStartIdx]?.lineBreakBefore && beforeMod === "=")
+    ) {
       memberStartIdx = k;
       k--;
       continue;
@@ -2615,35 +2622,42 @@ function findClassBodyOpenBrace(
   tokens: readonly CodeToken[],
   classIdx: number,
   atDirectClassOrObjMember: boolean,
+  isJsOnlyFile = false,
 ): number {
-  const prevTok = tokens[classIdx - 1];
-  const prev = prevTok?.text ?? "";
-  if (prev === "." || prev === "?." || prev === "#") return -1;
+  const immediatePrev = tokens[classIdx - 1]?.text ?? "";
+  if (immediatePrev === "." || immediatePrev === "?." || immediatePrev === "#") return -1;
+
+  let firstMemberTokIdx = classIdx;
+  let beforeClassIdx = classIdx - 1;
+  while (beforeClassIdx >= 0) {
+    const next = skipBackwardDecorator(tokens, beforeClassIdx);
+    if (next === beforeClassIdx) break;
+    firstMemberTokIdx = next + 1;
+    beforeClassIdx = next;
+  }
+
   if (atDirectClassOrObjMember) {
+    const prevTok = tokens[beforeClassIdx];
+    const prev = prevTok?.text ?? "";
+    const beforePrev = tokens[beforeClassIdx - 1]?.text ?? "";
+    const prevIsMemberProp =
+      prevTok?.kind === "id" && (beforePrev === "." || beforePrev === "?." || beforePrev === "#");
     if (
       prev === "{" ||
       prev === ";" ||
       prev === "}" ||
       prev === "," ||
-      METHOD_MODIFIERS.has(prev) ||
-      prev === "accessor" ||
-      prev === "declare"
+      (!prevIsMemberProp &&
+        beforePrev !== "=" &&
+        (METHOD_MODIFIERS.has(prev) || prev === "accessor" || prev === "declare"))
     ) {
       return -1;
     }
-    const prevIsMemberProp =
-      prevTok?.kind === "id" &&
-      (tokens[classIdx - 2]?.text === "." ||
-        tokens[classIdx - 2]?.text === "?." ||
-        tokens[classIdx - 2]?.text === "#");
-    const isPostfixIncDec =
-      (prev === "+" || prev === "-") &&
-      prevTok !== undefined &&
-      tokens[classIdx - 2]?.text === prev &&
-      (tokens[classIdx - 2]?.pos ?? -2) + 1 === prevTok.pos;
     if (
-      tokens[classIdx]?.lineBreakBefore &&
-      (prevIsMemberProp || !NON_ASI_FIELD_END_TOKENS.has(prev) || isPostfixIncDec)
+      tokens[firstMemberTokIdx]?.lineBreakBefore &&
+      !doesTokenForceLineContinuation(tokens, beforeClassIdx) &&
+      prev !== "(" &&
+      prev !== "["
     ) {
       return -1;
     }
@@ -2661,34 +2675,81 @@ function findClassBodyOpenBrace(
   if (hdrTok === "{") return cur;
   if (hdrTok !== "extends" && hdrTok !== "implements") return -1;
   cur++;
-  let pd = 0;
-  let kd = 0;
   let bd = 0;
   let ad = 0;
   while (cur < tokens.length) {
     const bt = tokens[cur]?.text ?? "";
-    if (pd === 0 && kd === 0 && bd === 0 && ad === 0) {
+    if (bd === 0 && ad === 0) {
+      if (bt === "class") {
+        const innerOpen = findClassBodyOpenBrace(tokens, cur, false, isJsOnlyFile);
+        if (innerOpen === -1) return -1;
+        const innerClose = findMatchingIndex(tokens, innerOpen, "{", "}");
+        if (innerClose === -1) return -1;
+        cur = innerClose + 1;
+        continue;
+      }
+      if (
+        bt === "function" &&
+        tokens[cur - 1]?.text !== "." &&
+        tokens[cur - 1]?.text !== "?." &&
+        tokens[cur - 1]?.text !== "#"
+      ) {
+        let fCur = cur + 1;
+        if (tokens[fCur]?.text === "*") fCur++;
+        if (tokens[fCur]?.kind === "id") fCur++;
+        fCur = skipBalancedAngleBrackets(tokens, fCur);
+        if (tokens[fCur]?.text !== "(") return -1;
+        const closeFP = findMatchingIndex(tokens, fCur, "(", ")");
+        if (closeFP === -1) return -1;
+        const fnBody = findNonArrowBodyBraceAfterCloseParen(tokens, closeFP, isJsOnlyFile);
+        if (fnBody === -1) return -1;
+        const fnClose = findMatchingIndex(tokens, fnBody, "{", "}");
+        if (fnClose === -1) return -1;
+        cur = fnClose + 1;
+        continue;
+      }
+      if (bt === "(") {
+        const closeP = findMatchingIndex(tokens, cur, "(", ")");
+        if (closeP === -1) return -1;
+        cur = closeP + 1;
+        continue;
+      }
+      if (bt === "[") {
+        const closeK = findMatchingIndex(tokens, cur, "[", "]");
+        if (closeK === -1) return -1;
+        cur = closeK + 1;
+        continue;
+      }
       if (bt === "{") {
         const beforeBrace = tokens[cur - 1]?.text ?? "";
-        return beforeBrace !== "extends" &&
-          beforeBrace !== "implements" &&
+        if (beforeBrace === "extends") {
+          const objClose = findMatchingIndex(tokens, cur, "{", "}");
+          if (objClose === -1) return -1;
+          cur = objClose + 1;
+          continue;
+        }
+        return beforeBrace !== "implements" &&
           beforeBrace !== ":" &&
           beforeBrace !== "|" &&
           beforeBrace !== "&"
           ? cur
           : -1;
       }
-      if (bt === ";" || bt === "}" || bt === "=") return -1;
+      if (bt === ";" || bt === "}" || bt === ")" || bt === "]" || bt === "=") return -1;
     }
-    if (bt === "(") pd++;
-    else if (bt === ")") {
-      if (pd === 0) return -1;
-      pd--;
-    } else if (bt === "[") kd++;
-    else if (bt === "]") {
-      if (kd === 0) return -1;
-      kd--;
-    } else if (bt === "{") bd++;
+    if (bt === "(") {
+      const closeP = findMatchingIndex(tokens, cur, "(", ")");
+      if (closeP === -1) return -1;
+      cur = closeP + 1;
+      continue;
+    }
+    if (bt === "[") {
+      const closeK = findMatchingIndex(tokens, cur, "[", "]");
+      if (closeK === -1) return -1;
+      cur = closeK + 1;
+      continue;
+    }
+    if (bt === "{") bd++;
     else if (bt === "}") {
       if (bd === 0) return -1;
       bd--;
@@ -2722,7 +2783,12 @@ export function collectParamListSpans(
       totalParenDepth === topBrace.parenDepth &&
       totalBracketDepth === topBrace.bracketDepth;
     if (t === "class") {
-      const openClassBrace = findClassBodyOpenBrace(tokens, i, atDirectClassOrObjMember);
+      const openClassBrace = findClassBodyOpenBrace(
+        tokens,
+        i,
+        atDirectClassOrObjMember,
+        isJsOnlyFile,
+      );
       if (openClassBrace !== -1) {
         classBodyOpenBraces.add(openClassBrace);
       }
@@ -2984,7 +3050,12 @@ export function collectNonArrowFunctionBodiesAndBraces(
       totalParenDepth === topBrace.parenDepth &&
       totalBracketDepth === topBrace.bracketDepth;
     if (t === "class") {
-      const openClassBrace = findClassBodyOpenBrace(tokens, i, atDirectClassOrObjMember);
+      const openClassBrace = findClassBodyOpenBrace(
+        tokens,
+        i,
+        atDirectClassOrObjMember,
+        isJsOnlyFile,
+      );
       if (openClassBrace !== -1) {
         classBodyOpenBraces.add(openClassBrace);
       }
@@ -3090,6 +3161,7 @@ const CONCISE_ARROW_CONTINUATION_SET = new Set([
   ":",
   ".",
   "?.",
+  "...",
   "=>",
   "~",
   "typeof",
@@ -3562,7 +3634,14 @@ function isInstanceClassConstructorHeader(
   let memberStartIdx = openParenIdx - 1;
   while (k >= 0) {
     const mod = tokens[k]?.text ?? "";
-    if (mod === "public" || mod === "protected" || mod === "private") {
+    const beforeMod = tokens[k - 1]?.text ?? "";
+    if (
+      (mod === "public" || mod === "protected" || mod === "private") &&
+      beforeMod !== "." &&
+      beforeMod !== "?." &&
+      beforeMod !== "#" &&
+      !(tokens[memberStartIdx]?.lineBreakBefore && beforeMod === "=")
+    ) {
       memberStartIdx = k;
       k--;
       continue;
@@ -3677,18 +3756,24 @@ export function collectSafeErrorConstructorRanges(
       if (tokens[bodyScan]?.text === "implements") {
         bodyScan++;
         let ad = 0;
-        let pd = 0;
-        let kd = 0;
         while (bodyScan < tokens.length) {
           const bt = tokens[bodyScan]?.text ?? "";
-          if (ad === 0 && pd === 0 && kd === 0 && bt === "{") break;
-          if (ad === 0 && pd === 0 && kd === 0 && (bt === ";" || bt === "}" || bt === "=")) break;
+          if (ad === 0 && bt === "{") break;
+          if (ad === 0 && (bt === ";" || bt === "}" || bt === "=")) break;
+          if (bt === "(") {
+            const closeP = findMatchingIndex(tokens, bodyScan, "(", ")");
+            if (closeP === -1) break;
+            bodyScan = closeP + 1;
+            continue;
+          }
+          if (bt === "[") {
+            const closeK = findMatchingIndex(tokens, bodyScan, "[", "]");
+            if (closeK === -1) break;
+            bodyScan = closeK + 1;
+            continue;
+          }
           if (bt === "<") ad++;
           else if (bt === ">" && ad > 0) ad--;
-          else if (bt === "(") pd++;
-          else if (bt === ")" && pd > 0) pd--;
-          else if (bt === "[") kd++;
-          else if (bt === "]" && kd > 0) kd--;
           bodyScan++;
         }
       } else if (tokens[bodyScan]?.text !== "{") {

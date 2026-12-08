@@ -538,35 +538,68 @@ export function collectTypeTokenIndices(
       }
     }
 
-    if (t === "class" && prev !== "." && prev !== "?.") {
+    if (t === "class" && prev !== "." && prev !== "?." && prev !== "#") {
       let openClass = i + 1;
-      while (openClass < n && tokens[openClass]?.text !== "{" && tokens[openClass]?.text !== ";") {
-        if (tokens[openClass]?.text === "extends" || tokens[openClass]?.text === "implements") {
-          let scanExt = openClass + 1;
-          while (
-            scanExt < n &&
-            tokens[scanExt]?.text !== "{" &&
-            tokens[scanExt]?.text !== ";" &&
-            tokens[scanExt]?.text !== "implements"
-          ) {
-            if (tokens[scanExt]?.text === "<") {
-              const afterGen = skipBalancedAngleBrackets(tokens, scanExt);
+      if (
+        tokens[openClass]?.kind === "id" &&
+        tokens[openClass]?.text !== "extends" &&
+        tokens[openClass]?.text !== "implements"
+      ) {
+        openClass++;
+      }
+      if (tokens[openClass]?.text === "<") {
+        const afterGen = skipBalancedAngleBrackets(tokens, openClass);
+        if (afterGen > openClass) {
+          for (let g = openClass; g < afterGen; g++) typeIndices.add(g);
+          openClass = afterGen;
+        }
+      }
+      if (tokens[openClass]?.text === "extends" || tokens[openClass]?.text === "implements") {
+        let scanExt = openClass + 1;
+        while (
+          scanExt < n &&
+          tokens[scanExt]?.text !== ";" &&
+          tokens[scanExt]?.text !== "}" &&
+          tokens[scanExt]?.text !== "="
+        ) {
+          const st = tokens[scanExt]?.text ?? "";
+          if (st === "(") {
+            const closeP = findMatchingIndex(tokens, scanExt, "(", ")");
+            if (closeP === -1) break;
+            scanExt = closeP + 1;
+            continue;
+          }
+          if (st === "[") {
+            const closeK = findMatchingIndex(tokens, scanExt, "[", "]");
+            if (closeK === -1) break;
+            scanExt = closeK + 1;
+            continue;
+          }
+          if (st === "<") {
+            const afterGen = skipBalancedAngleBrackets(tokens, scanExt);
+            if (afterGen > scanExt) {
               for (let g = scanExt; g < afterGen; g++) typeIndices.add(g);
               scanExt = afterGen;
               continue;
             }
-            scanExt++;
           }
-          openClass = scanExt;
-          continue;
+          if (st === "{") {
+            const beforeSt = tokens[scanExt - 1]?.text ?? "";
+            if (
+              beforeSt === "class" ||
+              beforeSt === "extends" ||
+              (tokens[scanExt - 2]?.text === "class" && tokens[scanExt - 1]?.kind === "id")
+            ) {
+              const innerClose = findMatchingIndex(tokens, scanExt, "{", "}");
+              if (innerClose === -1) break;
+              scanExt = innerClose + 1;
+              continue;
+            }
+            break;
+          }
+          scanExt++;
         }
-        if (tokens[openClass]?.text === "<") {
-          const afterGen = skipBalancedAngleBrackets(tokens, openClass);
-          for (let g = openClass; g < afterGen; g++) typeIndices.add(g);
-          openClass = afterGen;
-          continue;
-        }
-        openClass++;
+        openClass = scanExt;
       }
       if (openClass < n && tokens[openClass]?.text === "{") {
         const closeClass = findMatchingIndex(tokens, openClass, "{", "}");
