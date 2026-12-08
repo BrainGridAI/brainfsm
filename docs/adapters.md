@@ -27,7 +27,7 @@ Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `Adap
 1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` (or `undefined`) when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
 2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`).
    - If `1` row updated, return `{ applied: true, row: updatedRow }` (with an explicit `row` property).
-   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` whenever `maxAttempts > 1` or `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
+   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` on retry attempts (`attempt < maxAttempts`) or whenever `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
 
 Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound.
 

@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Script } from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { context, defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
@@ -4570,6 +4571,180 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       expect(bareSubpathOkRes.summary.checkedMachines).toBe(1);
       expect(bareSubpathOkRes.offences).toEqual([]);
+
+      // - Conditional/ternary RHS after parenthesized condition (`(ctx) ? bad : (ctx: Ctx) => ...`),
+      //   TypeScript `this` parameter (`function corr(this: Ctx)`), and function overload signatures
+      const ternaryProjectionBypass = scanCorrelatedMachinesInSource(
+        "ternary-proj.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "interface Ctx { id: string; organizationId: string }",
+          "const bad = (c: Ctx) => ({ id: c.id, organizationId: c.organizationId });",
+          "export const corr = (true) ? bad : (c: Ctx) => ({ id: c.id });",
+          "export const m = defineMachine({",
+          '  name: "ternaryProjLeak",',
+          "  context: context<Ctx>(),",
+          "  correlate: corr,",
+          '  events: { GO: null }, initial: "A", terminal: ["B"],',
+          '  transitions: { A: { GO: [{ to: "B" }] }, B: {} },',
+          "});",
+        ].join("\n"),
+      );
+      expect(ternaryProjectionBypass.offences.map((o) => o.machineName)).toEqual([
+        "ternaryProjLeak",
+      ]);
+
+      const thisParamBypass = scanCorrelatedMachinesInSource(
+        "this-param-proj.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "interface Ctx { id: string }",
+          "export function corr(this: Ctx) { return { id: this.id }; }",
+          "export const m = defineMachine({",
+          '  name: "thisParamProj",',
+          "  context: context<Ctx>(),",
+          "  correlate: corr,",
+          '  events: { GO: null }, initial: "A", terminal: ["B"],',
+          '  transitions: { A: { GO: [{ to: "B" }] }, B: {} },',
+          "});",
+        ].join("\n"),
+      );
+      expect(thisParamBypass.offences.map((o) => o.machineName)).toEqual(["thisParamProj"]);
+
+      const overloadedValidProj = scanCorrelatedMachinesInSource(
+        "overload-proj-ok.ts",
+        [
+          'import { context, defineMachine } from "brainfsm";',
+          "interface Ctx { id: string }",
+          "export function corr(c: Ctx): { readonly id: string };",
+          "export function corr(c: Ctx) { return { id: c.id }; }",
+          "export const m = defineMachine({",
+          '  name: "overloadProjOk",',
+          "  context: context<Ctx>(),",
+          "  correlate: corr,",
+          '  events: { GO: null }, initial: "A", terminal: ["B"],',
+          '  transitions: { A: { GO: [{ to: "B" }] }, B: {} },',
+          "});",
+        ].join("\n"),
+      );
+      expect(overloadedValidProj.offences).toEqual([]);
+
+      // - ASI regex-vs-division parity across uninitialized declarators (JS + TS), bodiless TS function/method
+      //   signatures, shorthand `declare module "..."`, and `defineMachine?.({` / `defineMachine!({`
+      for (const [label, ext, preamble] of [
+        ["js-let-uninit", "uninit.mjs", "let pending"],
+        ["js-var-multi-uninit", "multi.cjs", "var a = 1, pending"],
+        ["ts-export-let-uninit", "exp-let.ts", "export let pending"],
+        ["ts-declare-const-uninit", "decl-const.ts", "declare const pending"],
+        [
+          "ts-fn-overload-no-ret",
+          "fn-ov.ts",
+          "function helper(x: number)\nfunction helper(x: number) { return x; }\ndeclare function bareSig()",
+        ],
+        [
+          "ts-class-method-overload-no-ret",
+          "cls-ov.ts",
+          'class C {\n  m()\n  /`/;\n  m() {}\n}\ndeclare module "shorthand-mod"',
+        ],
+      ] as const) {
+        for (const callExpr of ["defineMachine({", "defineMachine?.({", "defineMachine!({"]) {
+          if (ext.endsWith("js") && callExpr.includes("!")) continue;
+          const src = [
+            ext.endsWith(".cjs")
+              ? 'const { defineMachine } = require("brainfsm");'
+              : 'import { defineMachine } from "brainfsm";',
+            preamble,
+            `/\`/; export const hidden = ${callExpr} name: "${label}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /\`/;`,
+          ].join("\n");
+          const report = scanCorrelatedMachinesInSource(ext, src);
+          expect(
+            report.offences.length,
+            `Expected ${label} (${ext}, ${callExpr}) to catch uncorrelated machine`,
+          ).toBeGreaterThan(0);
+        }
+      }
+
+      // - Differential oracle against TypeScript 5.9 AST (`ts.createSourceFile`) and V8 (`new Script`)
+      //   across statement-ending and expression-continuing prefixes + all 5 ECMAScript line terminators
+      const tsPrefixes = [
+        "let x",
+        "var a = 0, b",
+        "let a = foo<number, string>(1), b",
+        "let a = 1\nfoo(), bar",
+        "let x = 10",
+        "const f = (x: number) => x",
+        "declare function sig(a: string)",
+        "function ov()\nfunction ov() {}",
+        'declare module "mod-x"',
+        "type T = string",
+        "let typed: number",
+        "const cast = 1 as number",
+        "import X = Ns.Sub",
+        "export as namespace FooLib",
+      ];
+      const lineBreaks = ["\n", "\r\n", "\r", "\u2028", "\u2029"];
+      for (const prefix of tsPrefixes) {
+        for (const lb of lineBreaks) {
+          const probe = `${prefix}${lb}/\`/;\nconst afterProbe = 1;\n/\`/;\n`;
+          const sf = ts.createSourceFile(
+            "oracle.ts",
+            probe,
+            ts.ScriptTarget.Latest,
+            true,
+            ts.ScriptKind.TS,
+          );
+          let tsSawAfterProbeDecl = false;
+          const visit = (node: ts.Node): void => {
+            if (
+              ts.isVariableDeclaration(node) &&
+              ts.isIdentifier(node.name) &&
+              node.name.text === "afterProbe"
+            ) {
+              tsSawAfterProbeDecl = true;
+            }
+            ts.forEachChild(node, visit);
+          };
+          ts.forEachChild(sf, visit);
+
+          const lexed = lexTypeScriptNonCode(probe, { ts: true, jsx: false, cjs: false });
+          expect(lexed.ok).toBe(true);
+          const lexSawAfterProbeInCode = lexed.code.includes("afterProbe");
+          expect(
+            lexSawAfterProbeInCode,
+            `TS vs lexer divergence for prefix=${JSON.stringify(prefix)} lb=${JSON.stringify(lb)}`,
+          ).toBe(tsSawAfterProbeDecl);
+        }
+      }
+
+      const jsPrefixes = [
+        "let x",
+        "var x",
+        "let a = 0, b",
+        "let a = (1, 2)",
+        "let a = 1\nMath.abs(1), a",
+        "function fn() {}",
+        "const fnExpr = function() {}",
+        "if (true) {}",
+      ];
+      for (const prefix of jsPrefixes) {
+        for (const lb of lineBreaks) {
+          const probe = `var a = 1, x = 2;\n${prefix}${lb}/\`/;\nvar afterJsProbe = 42;\n/\`/;\n`;
+          let v8ParsedAsRegexPair = true;
+          try {
+            new Script(probe);
+          } catch {
+            v8ParsedAsRegexPair = false;
+          }
+          const lexedJs = lexTypeScriptNonCode(probe, { ts: false, jsx: false, cjs: true });
+          if (v8ParsedAsRegexPair) {
+            expect(lexedJs.ok).toBe(true);
+            expect(
+              lexedJs.code.includes("afterJsProbe"),
+              `V8 vs JS lexer divergence for prefix=${JSON.stringify(prefix)} lb=${JSON.stringify(lb)}`,
+            ).toBe(true);
+          }
+        }
+      }
     });
   });
 });

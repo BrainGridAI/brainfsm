@@ -1188,6 +1188,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     seenParams: boolean;
     typeBraceDepth: number;
     awaitingArrowBody: boolean;
+    isDeclStmt: boolean;
   };
   const fnScopeStack: FnScopeFrame[] = [];
   const braceKindStack: Array<{
@@ -1232,6 +1233,10 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   let inImportEqualsDepth: number | null = null;
   let importEqualsSeenEq = false;
   let exportAsNamespaceStage: 0 | 1 | 2 | 3 = 0;
+  let declareModuleStage: 0 | 1 | 2 = 0;
+  let afterShorthandDeclareModule = false;
+  let varDeclDepth: number | null = null;
+  let varDeclaratorState: "awaiting-name" | "after-name" | "in-init" = "awaiting-name";
   let typeAliasSeenEq = false;
   let typeAliasAngleDepth = 0;
   let ternaryQuestionDepth = 0;
@@ -1582,113 +1587,220 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       topFrame.hadTokenInContainer = true;
     }
 
-    if (tsEnabled && sawNewlineSinceToken) {
+    if (sawNewlineSinceToken) {
       for (const closeIdx of typeArgCloseIndices) {
         if (closeIdx < i) typeArgCloseIndices.delete(closeIdx);
       }
+      for (const closeIdx of typeCastCloseIndices) {
+        if (closeIdx < i) typeCastCloseIndices.delete(closeIdx);
+      }
       const curAsiDepth = currentTotalDepth();
       const nextAtAsi = source[i + 1] ?? "";
-      const topFnAtAsi = fnScopeStack[fnScopeStack.length - 1];
-      const topBraceAtAsi = braceKindStack[braceKindStack.length - 1];
-      const topMhAtAsi = memberHeaderStack[memberHeaderStack.length - 1];
-      const isMemberBodyBrace =
-        ch === "{" &&
-        topBraceAtAsi !== undefined &&
-        topMhAtAsi !== undefined &&
-        topMhAtAsi.braceStackIdx === braceKindStack.length - 1 &&
-        topBraceAtAsi.depth + 1 === curAsiDepth &&
-        topMhAtAsi.seenParens;
-      const isFnBodyBrace =
-        ch === "{" &&
-        ((topFnAtAsi !== undefined && topFnAtAsi.braceLevel === null && topFnAtAsi.seenParams) ||
-          exprDeclHeader !== null ||
-          isMemberBodyBrace);
-
+      if (varDeclDepth !== null && curAsiDepth < varDeclDepth) {
+        varDeclDepth = null;
+      }
       if (
+        varDeclDepth !== null &&
+        curAsiDepth === varDeclDepth &&
         typeArgCloseIndices.size === 0 &&
-        !TYPE_ALIAS_CONTINUATION_TOKENS.has(prevSigToken) &&
-        ((inColonTypeDepth !== null && curAsiDepth === inColonTypeDepth) ||
-          (inTypeAliasDepth !== null &&
-            curAsiDepth === inTypeAliasDepth &&
-            typeAliasAngleDepth === 0 &&
-            typeAliasSeenEq))
+        typeCastCloseIndices.size === 0 &&
+        inColonTypeDepth === null &&
+        inTypeAssertionDepth === null
       ) {
-        const continuesType =
-          (ch === "|" && nextAtAsi !== "|") ||
-          (ch === "&" && nextAtAsi !== "&") ||
-          (ch === "?" && nextAtAsi !== "?" && nextAtAsi !== ".") ||
-          ch === ":" ||
-          (ch === "." && nextAtAsi !== "." && !(nextAtAsi >= "0" && nextAtAsi <= "9")) ||
-          ch === "=" ||
-          ch === ";" ||
-          ch === "," ||
-          ch === ")" ||
-          ch === "]" ||
-          ch === "}" ||
-          isFnBodyBrace;
-        if (!continuesType) {
-          inColonTypeDepth = null;
-          inTypeAliasDepth = null;
-          typeAliasSeenEq = false;
-          prevSigToken = ";";
+        if (varDeclaratorState === "after-name") {
+          const continuesDeclarator =
+            (ch === "=" && nextAtAsi !== "=" && nextAtAsi !== ">") ||
+            ch === "," ||
+            ch === ";" ||
+            (tsEnabled && ch === ":");
+          if (!continuesDeclarator) {
+            varDeclDepth = null;
+            prevSigToken = ";";
+          }
+        } else if (varDeclaratorState === "in-init" && !isObjectLiteralOpener(prevSigToken)) {
+          let nextWord = "";
+          if (isIdentStart(readCodePoint(source, i))) {
+            let wEnd = i + 1;
+            while (wEnd < n && isIdentPart(readCodePoint(source, wEnd))) wEnd++;
+            nextWord = source.slice(i, wEnd);
+          }
+          const continuesInitExpr =
+            ch === "," ||
+            ch === ";" ||
+            ch === "(" ||
+            ch === "[" ||
+            ch === "`" ||
+            ch === "*" ||
+            ch === "/" ||
+            ch === "%" ||
+            (ch === "+" && nextAtAsi !== "+") ||
+            (ch === "-" && nextAtAsi !== "-") ||
+            (ch === "." && nextAtAsi !== ".") ||
+            ch === "?" ||
+            ch === ":" ||
+            ch === "<" ||
+            ch === ">" ||
+            ch === "=" ||
+            (ch === "!" && nextAtAsi === "=") ||
+            ch === "&" ||
+            ch === "|" ||
+            ch === "^" ||
+            nextWord === "in" ||
+            nextWord === "instanceof";
+          if (!continuesInitExpr) {
+            varDeclDepth = null;
+          }
         }
       }
+      if (tsEnabled) {
+        const topFnAtAsi = fnScopeStack[fnScopeStack.length - 1];
+        const topBraceAtAsi = braceKindStack[braceKindStack.length - 1];
+        const topMhAtAsi = memberHeaderStack[memberHeaderStack.length - 1];
+        const isMemberBodyBrace =
+          ch === "{" &&
+          topBraceAtAsi !== undefined &&
+          topMhAtAsi !== undefined &&
+          topMhAtAsi.braceStackIdx === braceKindStack.length - 1 &&
+          topBraceAtAsi.depth + 1 === curAsiDepth &&
+          topMhAtAsi.seenParens;
+        const isFnBodyBrace =
+          ch === "{" &&
+          ((topFnAtAsi !== undefined && topFnAtAsi.braceLevel === null && topFnAtAsi.seenParams) ||
+            exprDeclHeader !== null ||
+            isMemberBodyBrace);
 
-      if (
-        inImportEqualsDepth !== null &&
-        curAsiDepth === inImportEqualsDepth &&
-        importEqualsSeenEq &&
-        prevSigToken !== "=" &&
-        prevSigToken !== "."
-      ) {
-        const continuesImportEquals =
-          (ch === "." && nextAtAsi !== "." && !(nextAtAsi >= "0" && nextAtAsi <= "9")) ||
-          (prevSigToken === "require" && ch === "(") ||
-          ch === ";";
-        if (!continuesImportEquals) {
-          inImportEqualsDepth = null;
-          importEqualsSeenEq = false;
+        if (
+          typeArgCloseIndices.size === 0 &&
+          !TYPE_ALIAS_CONTINUATION_TOKENS.has(prevSigToken) &&
+          ((inColonTypeDepth !== null && curAsiDepth === inColonTypeDepth) ||
+            (inTypeAliasDepth !== null &&
+              curAsiDepth === inTypeAliasDepth &&
+              typeAliasAngleDepth === 0 &&
+              typeAliasSeenEq))
+        ) {
+          const continuesType =
+            (ch === "|" && nextAtAsi !== "|") ||
+            (ch === "&" && nextAtAsi !== "&") ||
+            (ch === "?" && nextAtAsi !== "?" && nextAtAsi !== ".") ||
+            ch === ":" ||
+            (ch === "." && nextAtAsi !== "." && !(nextAtAsi >= "0" && nextAtAsi <= "9")) ||
+            ch === "=" ||
+            ch === ";" ||
+            ch === "," ||
+            ch === ")" ||
+            ch === "]" ||
+            ch === "}" ||
+            isFnBodyBrace;
+          if (!continuesType) {
+            if (inColonTypeDepth !== null && varDeclDepth !== null && curAsiDepth <= varDeclDepth) {
+              varDeclDepth = null;
+            }
+            inColonTypeDepth = null;
+            inTypeAliasDepth = null;
+            typeAliasSeenEq = false;
+            prevSigToken = ";";
+          }
+        }
+
+        if (
+          inImportEqualsDepth !== null &&
+          curAsiDepth === inImportEqualsDepth &&
+          importEqualsSeenEq &&
+          prevSigToken !== "=" &&
+          prevSigToken !== "."
+        ) {
+          const continuesImportEquals =
+            (ch === "." && nextAtAsi !== "." && !(nextAtAsi >= "0" && nextAtAsi <= "9")) ||
+            (prevSigToken === "require" && ch === "(") ||
+            ch === ";";
+          if (!continuesImportEquals) {
+            inImportEqualsDepth = null;
+            importEqualsSeenEq = false;
+            prevSigToken = ";";
+          }
+        }
+
+        if (exportAsNamespaceStage === 3 && ch !== ";") {
+          exportAsNamespaceStage = 0;
           prevSigToken = ";";
         }
-      }
 
-      if (exportAsNamespaceStage === 3 && ch !== ";") {
-        exportAsNamespaceStage = 0;
-        prevSigToken = ";";
-      }
-
-      if (
-        inTypeAssertionDepth !== null &&
-        curAsiDepth === inTypeAssertionDepth &&
-        typeArgCloseIndices.size === 0 &&
-        !TYPE_ALIAS_CONTINUATION_TOKENS.has(prevSigToken)
-      ) {
-        if (ch === "`" || ch === "{") {
-          inTypeAssertionDepth = null;
+        if (afterShorthandDeclareModule && ch !== "{" && ch !== ";") {
+          afterShorthandDeclareModule = false;
           prevSigToken = ";";
-        } else if (isIdentStart(readCodePoint(source, i))) {
-          let wEnd = i + 1;
-          while (wEnd < n && isIdentPart(readCodePoint(source, wEnd))) wEnd++;
-          const nextWord = source.slice(i, wEnd);
-          if (
-            nextWord !== "in" &&
-            nextWord !== "instanceof" &&
-            nextWord !== "as" &&
-            nextWord !== "satisfies"
-          ) {
+        }
+
+        if (
+          topFnAtAsi?.isDeclStmt &&
+          topFnAtAsi.braceLevel === null &&
+          topFnAtAsi.seenParams &&
+          topFnAtAsi.headerGroupDepth === curAsiDepth &&
+          inColonTypeDepth === null &&
+          ch !== "{" &&
+          ch !== ":" &&
+          ch !== ";"
+        ) {
+          fnScopeStack.pop();
+          prevSigToken = ";";
+        }
+
+        if (
+          topBraceAtAsi !== undefined &&
+          (topBraceAtAsi.kind === "class" || topBraceAtAsi.kind === "type") &&
+          topMhAtAsi !== undefined &&
+          topMhAtAsi.braceStackIdx === braceKindStack.length - 1 &&
+          topBraceAtAsi.depth + 1 === curAsiDepth &&
+          topMhAtAsi.seenParens &&
+          inColonTypeDepth === null &&
+          ch !== "{" &&
+          ch !== ":" &&
+          ch !== ";"
+        ) {
+          topMhAtAsi.seenParens = false;
+          topMhAtAsi.isAsync = false;
+          topMhAtAsi.isGenerator = false;
+          prevSigToken = ";";
+        }
+
+        if (
+          inTypeAssertionDepth !== null &&
+          curAsiDepth === inTypeAssertionDepth &&
+          typeArgCloseIndices.size === 0 &&
+          !TYPE_ALIAS_CONTINUATION_TOKENS.has(prevSigToken)
+        ) {
+          if (ch === "`" || ch === "{") {
             inTypeAssertionDepth = null;
             prevSigToken = ";";
+          } else if (isIdentStart(readCodePoint(source, i))) {
+            let wEnd = i + 1;
+            while (wEnd < n && isIdentPart(readCodePoint(source, wEnd))) wEnd++;
+            const nextWord = source.slice(i, wEnd);
+            if (
+              nextWord !== "in" &&
+              nextWord !== "instanceof" &&
+              nextWord !== "as" &&
+              nextWord !== "satisfies"
+            ) {
+              inTypeAssertionDepth = null;
+              prevSigToken = ";";
+            }
           }
         }
       }
     }
 
+    afterShorthandDeclareModule = false;
     if (!isIdentStart(readCodePoint(source, i))) {
       exportAsNamespaceStage = 0;
+      if (ch !== '"' && ch !== "'") {
+        declareModuleStage = 0;
+      }
     }
 
     // String literal '...' or "..."
     if (ch === '"' || ch === "'") {
+      const wasDeclareModuleName = tsEnabled && declareModuleStage === 2 && !sawNewlineSinceToken;
+      declareModuleStage = 0;
       const quote = ch;
       const start = i;
       i++;
@@ -1737,6 +1849,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       stringLiterals.set(start, decoded);
       spans.push({ kind: "string", start, end: i });
       blankRange(start + 1, i - 1);
+      afterShorthandDeclareModule = wasDeclareModuleName;
       prevSigToken = prevSigToken === "import" || prevSigToken === "from" ? "module-spec" : '""';
       identAtStmtStart = false;
       sawNewlineSinceToken = false;
@@ -1916,6 +2029,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         inImportEqualsDepth = null;
         importEqualsSeenEq = false;
       }
+      if (varDeclDepth !== null && depthAfterParen < varDeclDepth) {
+        varDeclDepth = null;
+      }
       prevSigToken = regexAfter || closesImportEquals ? "()regex" : ")";
       identAtStmtStart = false;
       sawNewlineSinceToken = false;
@@ -2015,6 +2131,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           seenParams: true,
           typeBraceDepth: 0,
           awaitingArrowBody: false,
+          isDeclStmt: false,
         });
         topMh.isAsync = false;
         topMh.isGenerator = false;
@@ -2181,6 +2298,14 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
 
       const regexAfterBrace = braceRegexStack.pop() ?? false;
       braceKindStack.pop();
+      const depthAfterBrace = currentTotalDepth();
+      if (varDeclDepth !== null) {
+        if (depthAfterBrace < varDeclDepth) {
+          varDeclDepth = null;
+        } else if (depthAfterBrace === varDeclDepth && varDeclaratorState === "awaiting-name") {
+          varDeclaratorState = "after-name";
+        }
+      }
       while (memberHeaderStack.length > 0) {
         const mh = memberHeaderStack[memberHeaderStack.length - 1];
         if (mh !== undefined && mh.braceStackIdx >= braceKindStack.length) {
@@ -2197,7 +2322,6 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           break;
         }
       }
-      const depthAfterBrace = currentTotalDepth();
       while (fnScopeStack.length > 0) {
         const tf = fnScopeStack[fnScopeStack.length - 1];
         if (
@@ -2550,6 +2674,47 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           } else {
             exportAsNamespaceStage = 0;
           }
+
+          if (word === "declare" && (atStmtStart || prevSigToken === "export")) {
+            declareModuleStage = 1;
+          } else if (word === "module" && declareModuleStage === 1 && !sawNewlineSinceToken) {
+            declareModuleStage = 2;
+          } else {
+            declareModuleStage = 0;
+          }
+        }
+        {
+          let openedVarDecl = false;
+          if (
+            (word === "var" || word === "let" || word === "const") &&
+            (atStmtStart || prevSigToken === "export" || prevSigToken === "declare")
+          ) {
+            const afterKw = skipWsAndCommentsInSource(source, i);
+            const nextChAfterKw = afterKw >= 0 ? (source[afterKw] ?? "") : "";
+            const isConstEnum =
+              tsEnabled &&
+              word === "const" &&
+              afterKw >= 0 &&
+              source.slice(afterKw, afterKw + 4) === "enum" &&
+              !isIdentPart(readCodePoint(source, afterKw + 4));
+            const isLetBindingStart =
+              word !== "let" ||
+              nextChAfterKw === "{" ||
+              nextChAfterKw === "[" ||
+              (afterKw >= 0 && isIdentStart(readCodePoint(source, afterKw)));
+            if (!isConstEnum && isLetBindingStart) {
+              varDeclDepth = curDepthAtWord;
+              varDeclaratorState = "awaiting-name";
+              openedVarDecl = true;
+            }
+          }
+          if (!openedVarDecl && varDeclDepth !== null && curDepthAtWord === varDeclDepth) {
+            if (varDeclaratorState === "awaiting-name") {
+              varDeclaratorState = "after-name";
+            } else if (varDeclaratorState === "after-name" && inColonTypeDepth === null) {
+              varDeclDepth = null;
+            }
+          }
         }
         if (
           tsEnabled &&
@@ -2622,6 +2787,9 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
             }
           }
         } else if (word === "function" || word === "class") {
+          const isExprDecl =
+            (isObjectLiteralOpener(prevSigToken) && prevSigToken !== "export-default") ||
+            (prevSigToken === "async" && asyncInExprPos);
           const isInTypeSig =
             inColonTypeDepth !== null || (inTypeAliasDepth !== null && typeAliasSeenEq);
           if (!isInTypeSig) {
@@ -2636,14 +2804,12 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
                 seenParams: false,
                 typeBraceDepth: 0,
                 awaitingArrowBody: false,
+                isDeclStmt: !isExprDecl,
               });
             } else {
               pendingClassDepth = curDepthAtWord;
             }
           }
-          const isExprDecl =
-            (isObjectLiteralOpener(prevSigToken) && prevSigToken !== "export-default") ||
-            (prevSigToken === "async" && asyncInExprPos);
           if (isExprDecl) {
             exprDeclHeader = {
               kind: word === "class" ? "class" : "fn",
@@ -2708,6 +2874,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           seenParams: true,
           typeBraceDepth: 0,
           awaitingArrowBody: true,
+          isDeclStmt: false,
         });
       }
       pendingAsyncArrowIdent = false;
@@ -2816,6 +2983,37 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
     ) {
       topFnForPunct.isGenerator = true;
     }
+    for (const closeIdx of typeArgCloseIndices) {
+      if (closeIdx < i) typeArgCloseIndices.delete(closeIdx);
+    }
+    for (const closeIdx of typeCastCloseIndices) {
+      if (closeIdx < i) typeCastCloseIndices.delete(closeIdx);
+    }
+    if (varDeclDepth !== null && curDepth === varDeclDepth) {
+      if (ch === ";") {
+        varDeclDepth = null;
+      } else if (
+        ch === "," &&
+        typeArgCloseIndices.size === 0 &&
+        typeCastCloseIndices.size === 0 &&
+        inColonTypeDepth === null &&
+        inTypeAssertionDepth === null
+      ) {
+        varDeclaratorState = "awaiting-name";
+      } else if (
+        ch === "=" &&
+        next !== "=" &&
+        next !== ">" &&
+        typeArgCloseIndices.size === 0 &&
+        typeCastCloseIndices.size === 0
+      ) {
+        varDeclaratorState = "in-init";
+      } else if (!(tsEnabled && ch === ":" && varDeclaratorState === "after-name")) {
+        if (varDeclaratorState === "after-name" && inColonTypeDepth === null) {
+          varDeclDepth = null;
+        }
+      }
+    }
     if (ch === ";" || ch === ",") {
       while (fnScopeStack.length > 0) {
         const tf = fnScopeStack[fnScopeStack.length - 1];
@@ -2919,6 +3117,13 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         inTypeAliasDepth = null;
         typeAliasSeenEq = false;
         typeAliasAngleDepth = 0;
+      }
+      if (varDeclDepth !== null) {
+        if (depthAfterBracket < varDeclDepth) {
+          varDeclDepth = null;
+        } else if (depthAfterBracket === varDeclDepth && varDeclaratorState === "awaiting-name") {
+          varDeclaratorState = "after-name";
+        }
       }
       const topCase = caseColonStack[caseColonStack.length - 1];
       if (topCase && topCase.groupDepth > 0) topCase.groupDepth--;

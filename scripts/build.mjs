@@ -132,6 +132,14 @@ function assertIsomorphicPurity(parsedIsoConfig) {
         const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
         const isRequireCall =
           ts.isIdentifier(node.expression) && node.expression.text === "require";
+        if (
+          ts.isIdentifier(node.expression) &&
+          (node.expression.text === "eval" || node.expression.text === "Function")
+        ) {
+          throw new Error(
+            `Forbidden dynamic code evaluation (${node.expression.text}) in isomorphic module ${relPath}`,
+          );
+        }
         if (isDynamicImport || isRequireCall) {
           const arg0 = node.arguments[0];
           if (!arg0 || !ts.isStringLiteralLike(arg0)) {
@@ -154,6 +162,16 @@ function assertIsomorphicPurity(parsedIsoConfig) {
             throw new Error(`Forbidden Reflect.get(${targetArg.text}, ...) in ${relPath}`);
           }
         }
+      } else if (
+        ts.isNewExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "Function"
+      ) {
+        throw new Error(`Forbidden new Function(...) in isomorphic module ${relPath}`);
+      } else if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+        throw new Error(
+          `Forbidden MetaProperty (${node.getText(sf)}) in isomorphic module ${relPath}`,
+        );
       } else if (
         ts.isImportTypeNode(node) &&
         ts.isLiteralTypeNode(node.argument) &&

@@ -78,6 +78,15 @@ function parseProjectionParams(
   }
 
   if (first.kind === "id") {
+    if (first.text === "this") {
+      return {
+        ok: false,
+        rootParam: null,
+        destructuredVars: new Set(),
+        reason:
+          'TypeScript "this" parameter is erased at runtime and cannot be used in correlation projections',
+      };
+    }
     const remErr = validateSingleParamTypeAnnotation(inner.slice(1));
     if (remErr !== null) {
       return {
@@ -1262,7 +1271,12 @@ function parseArrowProjectionFromRhs(
   let paramSpec: ParsedParamSpec | null = null;
   let arrowIdx = -1;
 
-  if (tokens[rhs]?.kind === "id" && tokens[rhs + 1]?.text === "=>") {
+  if (
+    tokens[rhs]?.kind === "id" &&
+    tokens[rhs]?.text !== "this" &&
+    tokens[rhs + 1]?.text === "=>" &&
+    !tokens[rhs + 1]?.lineBreakBefore
+  ) {
     paramSpec = {
       ok: true,
       rootParam: tokens[rhs]?.text ?? null,
@@ -1272,24 +1286,40 @@ function parseArrowProjectionFromRhs(
   } else if (tokens[rhs]?.text === "(") {
     const closeParen = findMatchingIndex(tokens, rhs, "(", ")");
     if (closeParen !== -1) {
-      let scanArrow = closeParen + 1;
-      let ad = 0;
-      let bd = 0;
-      let pd = 0;
-      while (scanArrow < tokens.length) {
-        const st = tokens[scanArrow]?.text ?? "";
-        if (st === "=>" && ad === 0 && bd === 0 && pd === 0) {
-          arrowIdx = scanArrow;
-          break;
+      const afterClose = tokens[closeParen + 1];
+      if (afterClose?.text === "=>" && !afterClose.lineBreakBefore) {
+        arrowIdx = closeParen + 1;
+      } else if (afterClose?.text === ":") {
+        let scanArrow = closeParen + 2;
+        let ad = 0;
+        let bd = 0;
+        let pd = 0;
+        let brd = 0;
+        while (scanArrow < tokens.length) {
+          const st = tokens[scanArrow]?.text ?? "";
+          if (st === "=>" && ad === 0 && bd === 0 && pd === 0 && brd === 0) {
+            if (
+              scanArrow > closeParen + 2 &&
+              !tokens[scanArrow]?.lineBreakBefore &&
+              isStrictTypeAnnotationSpan(tokens, closeParen + 2, scanArrow - 1, 0)
+            ) {
+              arrowIdx = scanArrow;
+            }
+            break;
+          }
+          if ((st === ";" || st === ",") && ad === 0 && bd === 0 && pd === 0 && brd === 0) {
+            break;
+          }
+          if (st === "<") ad++;
+          else if (st === ">" && ad > 0) ad--;
+          else if (st === "{") bd++;
+          else if (st === "}") bd--;
+          else if (st === "(") pd++;
+          else if (st === ")") pd--;
+          else if (st === "[") brd++;
+          else if (st === "]") brd--;
+          scanArrow++;
         }
-        if ((st === ";" || st === ",") && ad === 0 && bd === 0 && pd === 0) break;
-        if (st === "<") ad++;
-        else if (st === ">" && ad > 0) ad--;
-        else if (st === "{") bd++;
-        else if (st === "}") bd--;
-        else if (st === "(") pd++;
-        else if (st === ")") pd--;
-        scanArrow++;
       }
       if (arrowIdx !== -1) {
         paramSpec = parseProjectionParams(tokens, rhs, closeParen);
@@ -1631,8 +1661,19 @@ export function parseExportedProjections(
           cursor++;
         }
       }
-      while (cursor < tokens.length && tokens[cursor]?.text !== "{") {
-        cursor++;
+      if (tokens[cursor]?.text === ";") {
+        continue;
+      }
+      if (tokens[cursor]?.text === "{") {
+        // Direct implementation body
+      } else {
+        projections.set(fnName, {
+          declIdx,
+          bodySpan: null,
+          valid: false,
+          reason: `exported projection "${fnName}" must return a plain object literal with no trailing expressions`,
+        });
+        continue;
       }
       const blockClose = findMatchingIndex(tokens, cursor, "{", "}");
       const bodySpan: readonly [number, number] | null =
@@ -2352,7 +2393,13 @@ export function isProjectionNameShadowed(
   exportedDeclIdx: number,
   typeIndices?: ReadonlySet<number>,
 ): boolean {
+  let braceDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
+    const curText = tokens[i]?.text;
+    if (!typeIndices?.has(i)) {
+      if (curText === "{") braceDepth++;
+      else if (curText === "}" && braceDepth > 0) braceDepth--;
+    }
     if (i === exportedDeclIdx) continue;
     if (typeIndices?.has(i)) continue;
     const tok = tokens[i];
@@ -2362,6 +2409,15 @@ export function isProjectionNameShadowed(
     const next = tokens[i + 1]?.text;
 
     if (prev === "." || prev === "?.") continue;
+
+    if (prev === "function" && braceDepth === 0 && i < exportedDeclIdx) {
+      const sigOpenP = skipBalancedAngleBrackets(tokens, i + 1);
+      const sigCloseP =
+        tokens[sigOpenP]?.text === "(" ? findMatchingIndex(tokens, sigOpenP, "(", ")") : -1;
+      if (sigCloseP !== -1 && isBodylessSignatureParamSpan(tokens, sigOpenP, sigCloseP)) {
+        continue;
+      }
+    }
 
     // Direct declaration (`const`, `let`, `var`, `using`, `await using`), import alias, single-arg arrow parameter, prefix/postfix update, or any `=` / `op=` assignment
     if (

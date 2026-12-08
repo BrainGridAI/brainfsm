@@ -700,17 +700,16 @@ function getCompiledParityPatterns(directAlt: string, nsAlt: string): CompiledPa
   const wsOrComment = `(?:${wsCommentAtom})*`;
   const wsOrCloseParens = `(?:${wsCommentAtom}|\\))*`;
   const wsOrOpenParens = `(?:${wsCommentAtom}|\\()*`;
+  const callPrefixDecorators = `(?:${wsCommentAtom}|!|\\?\\.|<[^>]*>|\\)|\\()*`;
 
-  const suspiciousSpanRegexParts = [
-    `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(`,
-  ];
+  const suspiciousSpanRegexParts = [`(?:${directAlt})${callPrefixDecorators}\\(`];
   const stringMachineConfigParts = [
-    `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(${wsOrOpenParens}\\{`,
+    `(?:${directAlt})${callPrefixDecorators}\\(${wsOrOpenParens}\\{`,
   ];
   if (nsAlt.length > 0) {
-    suspiciousSpanRegexParts.push(`(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)`);
+    suspiciousSpanRegexParts.push(`(?:${nsAlt})${wsOrCloseParens}(?:!)?(?:\\.|\\?\\.|\\[)`);
     stringMachineConfigParts.push(
-      `(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrOpenParens}\\{`,
+      `(?:${nsAlt})${wsOrCloseParens}(?:!)?(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${callPrefixDecorators}\\(${wsOrOpenParens}\\{`,
     );
   }
   const suspiciousRegexParts = [
@@ -858,10 +857,19 @@ function scanLexedCorrelatedMachines(
     } else if (span.kind === "string" || span.kind === "template") {
       const rawSlice = source.slice(span.start, span.end);
       const decodedSlice = decodeCodePointEscapes(rawSlice);
+      let precededBySameLineSlash = false;
+      for (let backIdx = span.start - 1; backIdx >= 0; backIdx--) {
+        const bc = lexed.code[backIdx] ?? "";
+        if (bc === "\n" || bc === "\r" || bc === ";") break;
+        if (bc === "/") {
+          precededBySameLineSlash = true;
+          break;
+        }
+      }
       if (
         stringMachineConfigPattern.test(rawSlice) ||
         stringMachineConfigPattern.test(decodedSlice) ||
-        (checkCommentsForHiddenMachine &&
+        ((checkCommentsForHiddenMachine || precededBySameLineSlash) &&
           (suspiciousSpanPattern.test(rawSlice) || suspiciousSpanPattern.test(decodedSlice)))
       ) {
         offences.push({

@@ -2832,6 +2832,25 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           deferPostCasRunner.dispatch("k101", "GO", badOpts as never),
         ).rejects.toThrowError(/\[corrCasErr\] dispatch options must be an object/);
       }
+
+      // Proxy trap throwing on config.effects wraps in InvalidRunnerConfigError
+      const throwingEffectsProxy = new Proxy(
+        {},
+        {
+          getOwnPropertyDescriptor() {
+            throw new Error("effects-proxy-boom");
+          },
+        },
+      );
+      expect(() =>
+        createRunner(toStringEffectMachine, {
+          adapter: {
+            load: async () => null,
+            compareAndSet: async () => ({ applied: false }),
+          },
+          effects: throwingEffectsProxy as Record<"toString", () => void>,
+        }),
+      ).toThrowError(InvalidRunnerConfigError);
     });
   });
 });

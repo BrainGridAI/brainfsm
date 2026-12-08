@@ -518,10 +518,41 @@ function assertContenderGraphParity() {
 async function runWorkerMessageChannelBench(warmupCount, iterations) {
   const workerScript = `
     const { parentPort } = require("node:worker_threads");
+    function step(state, event, synthAttempts) {
+      if (
+        event === "CANCEL" &&
+        state !== "COMPLETED" &&
+        state !== "FAILED" &&
+        state !== "CANCELLED"
+      ) {
+        return { ok: true, to: "CANCELLED" };
+      }
+      switch (state) {
+        case "DRAFT":
+          return event === "ENQUEUE" ? { ok: true, to: "QUEUED" } : { ok: false, to: state };
+        case "QUEUED":
+          return event === "CLAIMED" ? { ok: true, to: "DISPATCHING" } : { ok: false, to: state };
+        case "DISPATCHING":
+          return event === "PROVIDERS_STARTED"
+            ? { ok: true, to: "RUNNING" }
+            : { ok: false, to: state };
+        case "RUNNING":
+          return event === "ALL_PROVIDERS_DONE"
+            ? { ok: true, to: "SYNTHESIZING" }
+            : { ok: false, to: state };
+        case "SYNTHESIZING":
+          if (event === "SYNTH_OK") return { ok: true, to: "COMPLETED" };
+          if (event === "SYNTH_FAILED") {
+            return { ok: true, to: synthAttempts < 3 ? "SYNTHESIZING" : "FAILED" };
+          }
+          return { ok: false, to: state };
+        default:
+          return { ok: false, to: state };
+      }
+    }
     parentPort.on("message", ({ port }) => {
       port.on("message", (msg) => {
-        const to = msg.state === "QUEUED" && msg.event === "CLAIMED" ? "DISPATCHING" : msg.state;
-        port.postMessage({ ok: true, to });
+        port.postMessage(step(msg.state, msg.event, msg.synthAttempts));
       });
     });
   `;
@@ -529,36 +560,51 @@ async function runWorkerMessageChannelBench(warmupCount, iterations) {
   const { port1, port2 } = new MessageChannel();
   worker.postMessage({ port: port2 }, [port2]);
 
-  const sendRoundTrip = () =>
+  const sendStep = (state, event, synthAttempts) =>
     new Promise((resolvePromise) => {
-      port1.once("message", (reply) => resolvePromise(reply.ok));
-      port1.postMessage({ state: "QUEUED", event: "CLAIMED", synthAttempts: 1 });
+      port1.once("message", (reply) => resolvePromise(reply.to));
+      port1.postMessage({ state, event, synthAttempts });
     });
+
+  const runFiveStepLifecycle = async () => {
+    const s1 = await sendStep("DRAFT", "ENQUEUE", 1);
+    const s2 = await sendStep(s1, "CLAIMED", 1);
+    const s3 = await sendStep(s2, "PROVIDERS_STARTED", 1);
+    const s4 = await sendStep(s3, "ALL_PROVIDERS_DONE", 1);
+    return sendStep(s4, "SYNTH_OK", 1);
+  };
 
   try {
     const runGc = typeof globalThis.gc === "function" ? globalThis.gc : () => {};
-    for (let i = 0; i < warmupCount; i++) {
-      await sendRoundTrip();
+    const warmupLifecycles = Math.max(1, Math.floor(warmupCount / 5));
+    let liveGuard = 0;
+    for (let i = 0; i < warmupLifecycles; i++) {
+      const doneState = await runFiveStepLifecycle();
+      if (doneState === "COMPLETED") liveGuard++;
     }
     runGc();
     runGc();
     const heapBefore = process.memoryUsage().heapUsed;
-    const passIterations = Math.max(1, Math.floor(iterations / 3));
+    const passLifecycles = Math.max(1, Math.floor(iterations / 25));
     const samples = [];
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
       const startNs = process.hrtime.bigint();
-      for (let i = 0; i < passIterations; i++) {
-        await sendRoundTrip();
+      for (let i = 0; i < passLifecycles; i++) {
+        const doneState = await runFiveStepLifecycle();
+        if (doneState === "COMPLETED") liveGuard++;
       }
       const elapsedNs = Number(process.hrtime.bigint() - startNs);
-      samples.push(elapsedNs / passIterations);
+      samples.push(elapsedNs / (passLifecycles * 5));
     }
     runGc();
     runGc();
     const heapAfter = process.memoryUsage().heapUsed;
+    if (liveGuard === 0) {
+      throw new Error("worker_threads benchmark failed to reach COMPLETED");
+    }
 
     samples.sort((a, b) => a - b);
-    const medianNs = samples[1];
+    const medianNs = samples[2];
     const nsPerOp = Number(medianNs.toFixed(2));
     const opsPerSec = Math.round(1_000_000_000 / medianNs);
     const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);

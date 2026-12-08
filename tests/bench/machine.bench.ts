@@ -1,3 +1,4 @@
+import { MessageChannel, Worker } from "node:worker_threads";
 import { createStore } from "@xstate/store";
 import { createMachine as createZagMachine, findTransition } from "@zag-js/core";
 import {
@@ -191,6 +192,12 @@ describe("8-state researchRun full 5-step lifecycle benchmark", () => {
         if (!r4.ok) return;
         researchRunMachine.transition(r4.to, "SYNTH_OK", benchCtx);
       }),
+      bench("brainfsm (transition guarded SYNTH_FAILED)", () => {
+        researchRunMachine.transition("SYNTHESIZING", "SYNTH_FAILED", benchCtx);
+      }),
+      bench("brainfsm (validEvents)", () => {
+        researchRunMachine.validEvents("RUNNING");
+      }),
       bench("xstate v5 (stateless transition)", () => {
         let snap = xstateDraft;
         for (const ev of xstateEvents) {
@@ -270,5 +277,71 @@ describe("8-state researchRun full 5-step lifecycle benchmark", () => {
     expect(brain).toBeFasterThan(xstateStateless);
     // 800,000 5-step lifecycles/sec = 4,000,000 individual transitions/sec (K5 floor: <= 250 ns/op)
     expect(brain?.throughput.mean).toBeGreaterThan(800_000);
+  });
+
+  test("compares brainfsm against Node worker_threads MessageChannel IPC on 5-step lifecycle", async ({
+    bench,
+  }) => {
+    const workerScript = `
+      const { parentPort } = require("node:worker_threads");
+      function step(state, event, synthAttempts) {
+        if (event === "CANCEL" && state !== "COMPLETED" && state !== "FAILED" && state !== "CANCELLED") {
+          return { ok: true, to: "CANCELLED" };
+        }
+        switch (state) {
+          case "DRAFT": return event === "ENQUEUE" ? { ok: true, to: "QUEUED" } : { ok: false, to: state };
+          case "QUEUED": return event === "CLAIMED" ? { ok: true, to: "DISPATCHING" } : { ok: false, to: state };
+          case "DISPATCHING": return event === "PROVIDERS_STARTED" ? { ok: true, to: "RUNNING" } : { ok: false, to: state };
+          case "RUNNING": return event === "ALL_PROVIDERS_DONE" ? { ok: true, to: "SYNTHESIZING" } : { ok: false, to: state };
+          case "SYNTHESIZING":
+            if (event === "SYNTH_OK") return { ok: true, to: "COMPLETED" };
+            if (event === "SYNTH_FAILED") return { ok: true, to: synthAttempts < 3 ? "SYNTHESIZING" : "FAILED" };
+            return { ok: false, to: state };
+          default: return { ok: false, to: state };
+        }
+      }
+      parentPort.on("message", ({ port }) => {
+        port.on("message", (msg) => port.postMessage(step(msg.state, msg.event, msg.synthAttempts)));
+      });
+    `;
+    const worker = new Worker(workerScript, { eval: true });
+    const { port1, port2 } = new MessageChannel();
+    worker.postMessage({ port: port2 }, [port2]);
+    const sendStep = (state: string, event: string) =>
+      new Promise<string>((resolvePromise) => {
+        port1.once("message", (reply: { to: string }) => resolvePromise(reply.to));
+        port1.postMessage({ state, event, synthAttempts: 1 });
+      });
+
+    try {
+      const results = await bench.compare(
+        bench("brainfsm (transition, 5-step lifecycle)", () => {
+          const r1 = researchRunMachine.transition("DRAFT", "ENQUEUE", benchCtx);
+          if (!r1.ok) return;
+          const r2 = researchRunMachine.transition(r1.to, "CLAIMED", benchCtx);
+          if (!r2.ok) return;
+          const r3 = researchRunMachine.transition(r2.to, "PROVIDERS_STARTED", benchCtx);
+          if (!r3.ok) return;
+          const r4 = researchRunMachine.transition(r3.to, "ALL_PROVIDERS_DONE", benchCtx);
+          if (!r4.ok) return;
+          researchRunMachine.transition(r4.to, "SYNTH_OK", benchCtx);
+        }),
+        bench("node:worker_threads (MessageChannel, 5-step lifecycle)", async () => {
+          const s1 = await sendStep("DRAFT", "ENQUEUE");
+          const s2 = await sendStep(s1, "CLAIMED");
+          const s3 = await sendStep(s2, "PROVIDERS_STARTED");
+          const s4 = await sendStep(s3, "ALL_PROVIDERS_DONE");
+          await sendStep(s4, "SYNTH_OK");
+        }),
+        { time: 120, warmupTime: 40 },
+      );
+
+      const brain = results.get("brainfsm (transition, 5-step lifecycle)");
+      const workerIpc = results.get("node:worker_threads (MessageChannel, 5-step lifecycle)");
+      expect(brain).toBeFasterThan(workerIpc);
+    } finally {
+      port1.close();
+      await worker.terminate();
+    }
   });
 });

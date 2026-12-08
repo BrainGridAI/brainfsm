@@ -491,7 +491,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     for (const ef of edge.effects) {
       if (seenEffects.has(ef)) continue;
       seenEffects.add(ef);
-      const candidate = lookupEffectHandler(rawEffects, ef);
+      let candidate: unknown;
+      try {
+        candidate = lookupEffectHandler(rawEffects, ef);
+      } catch (cause) {
+        throw new InvalidRunnerConfigError(
+          `[${machineName}] failed to read effect handler "${ef}": ${formatErr(cause)}`,
+        );
+      }
       if (typeof candidate !== "function") {
         throw new InvalidRunnerConfigError(`[${machineName}] missing effect handler for "${ef}"`);
       }
