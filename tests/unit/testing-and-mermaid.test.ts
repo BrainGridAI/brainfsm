@@ -5564,11 +5564,15 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as ()\n    => void ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r53-abstract-type-alias-computed-key-shadow": {
-            "machine.cts": `import { defineMachine } from "brainfsm"\ntype abstract = number\nexport let corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport class A {\n  x = 0 as abstract\n  [(corr = (ctx: any) => ({ ...ctx }), "f")]: number = 1\n}\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cts": `import { defineMachine } from "brainfsm"\ntype abstract = number\nexport function corr(ctx: { id: string }) { return { runId: ctx.id } }\nexport class A {\n  x = 0 as abstract\n  [(corr = (ctx: any) => ({ ...ctx }), "f")]: number = 1\n}\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           },
           "r53-multiline-interpolated-template-tag": {
             "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const tag: any = () => false, c = 0\nclass A {\n  r = tag\n    \`a\n    \${0}\n    b\` ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r54-multiline-as-unique-tuple": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as unique\n    [string] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
@@ -5581,16 +5585,25 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           expect(r49Res.offences.length, `expected offence for ${r49Case}`).toBeGreaterThan(0);
         }
 
-        const r52CleanDir = join(multiCycleRoot, "r52-clean-qualified-as-and-union-tuple");
-        mkdirSync(join(r52CleanDir, "node_modules"), { recursive: true });
-        writeFileSync(
-          join(r52CleanDir, "machine.cts"),
-          `import { defineMachine } from "brainfsm"\nnamespace Types { export type Value = number }\ntype Foo = number\ntype abstract = number\nconst key = "f" as const\nconst key2 = "g" as const\nconst a: unknown = 1\nexport class BoxA {\n  x = 0 as Types.Value\n  [key]: Function = () => {}\n  y = 0 as Types.Value\n  [key2]() { return arguments[0] }\n}\nexport class BoxB {\n  x = a as Foo |\n    [string] || class {\n      m() { return arguments[0] }\n    }\n}\nexport class BoxC {\n  x = 0 as abstract\n  [key]: Function = () => {}\n  w = a as ()\n    => Function\n  z = 0 as abstract\n    new () => object\n}\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({\n  name: "m",\n  correlate: corr,\n  events: { GO: null },\n  initial: "A",\n  transitions: { A: { GO: [{ to: "B" }] }, B: {} },\n})\n`,
-          "utf8",
-        );
-        symlinkSync(process.cwd(), join(r52CleanDir, "node_modules", "brainfsm"));
-        const r52CleanRes = await scanCorrelatedMachines({ rootDir: r52CleanDir });
-        expect(r52CleanRes.offences).toEqual([]);
+        for (const [cleanName, cleanBody] of Object.entries({
+          "r52-clean-qualified-as-computed": `namespace Types { export type Value = number }\nconst key = "f" as const\nconst key2 = "g" as const\nexport class BoxA {\n  x = 0 as Types.Value\n  [key]: Function = () => {}\n  y = 0 as Types.Value\n  [key2]() { return arguments[0] }\n}\n`,
+          "r52-clean-union-tuple-member-class": `type Foo = number\nconst a: unknown = 1\nexport class BoxB {\n  x = a as Foo |\n    [string] || class {\n      m() { return arguments[0] }\n    }\n}\n`,
+          "r53-clean-abstract-type-alias": `type abstract = number\nconst key = "f" as const\nexport class BoxC {\n  x = 0 as abstract\n  [key]: Function = () => {}\n}\n`,
+          "r53-clean-newline-fat-arrow": `const a: unknown = 1\nexport class BoxD {\n  w = a as ()\n    => Function\n}\n`,
+          "r53-clean-abstract-new-ctor": `export class BoxE {\n  z = 0 as abstract\n    new () => object\n}\n`,
+          "r54-clean-typeof-unique": `const unique = 1\nconst key = "f" as const\nexport class BoxF {\n  x = 0 as typeof unique\n  [key]: Function = () => {}\n}\n`,
+        })) {
+          const cleanDir = join(multiCycleRoot, cleanName);
+          mkdirSync(join(cleanDir, "node_modules"), { recursive: true });
+          writeFileSync(
+            join(cleanDir, "machine.cts"),
+            `import { defineMachine } from "brainfsm"\n${cleanBody}export const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({\n  name: "m",\n  correlate: corr,\n  events: { GO: null },\n  initial: "A",\n  transitions: { A: { GO: [{ to: "B" }] }, B: {} },\n})\n`,
+            "utf8",
+          );
+          symlinkSync(process.cwd(), join(cleanDir, "node_modules", "brainfsm"));
+          const cleanRes = await scanCorrelatedMachines({ rootDir: cleanDir });
+          expect(cleanRes.offences, `expected 0 offences for ${cleanName}`).toEqual([]);
+        }
       } finally {
         rmSync(multiCycleRoot, { recursive: true, force: true });
       }

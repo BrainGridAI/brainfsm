@@ -551,6 +551,7 @@ export function collectTypeTokenIndices(
     "typeof",
     "readonly",
     "infer",
+    "unique",
     "new",
     ".",
   ]);
@@ -561,8 +562,14 @@ export function collectTypeTokenIndices(
   const doesPrevContinueTypeAssert = (prevIdx: number, nextIdx: number): boolean => {
     const prevTxt = tokens[prevIdx]?.text ?? "";
     const nextTxt = tokens[nextIdx]?.text ?? "";
+    const beforePrevTxt = tokens[prevIdx - 1]?.text ?? "";
+    const afterTypeofKeyword =
+      beforePrevTxt === "typeof" &&
+      tokens[prevIdx - 2]?.text !== "." &&
+      tokens[prevIdx - 2]?.text !== "?." &&
+      tokens[prevIdx - 2]?.text !== "#";
+    if (afterTypeofKeyword && tokens[prevIdx]?.kind === "id") return false;
     if (prevTxt === "abstract") return nextTxt === "new";
-    if (prevTxt === "unique") return nextTxt === "symbol";
     if (prevTxt === ")" && nextTxt === "=>") return true;
     return TYPE_ASSERT_PREV_CONTINUATIONS.has(prevTxt) || isPrevTypePredicateIs(prevIdx);
   };

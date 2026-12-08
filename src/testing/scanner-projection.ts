@@ -32,6 +32,7 @@ const TYPE_ASSERTION_CONTINUATION_PREV: ReadonlySet<string> = new Set([
   "typeof",
   "readonly",
   "infer",
+  "unique",
   "new",
   ".",
 ]);
@@ -897,7 +898,7 @@ function extractArrowReturnedObjectRange(
           ad === 0 &&
           !(
             tokens[scan - 1]?.kind !== "str" &&
-            TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "")
+            doesPrevContinueTypeAssertionAcrossNewline(tokens, scan - 1, scan, false)
           ) &&
           isArrowStatementEndToken(tokens, scan)
         ) {
@@ -1790,7 +1791,7 @@ function parseFunctionExprProjectionFromRhs(
         ad === 0 &&
         !(
           tokens[scan - 1]?.kind !== "str" &&
-          TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "")
+          doesPrevContinueTypeAssertionAcrossNewline(tokens, scan - 1, scan, false)
         ) &&
         isArrowStatementEndToken(tokens, scan)
       ) {
@@ -2776,11 +2777,17 @@ function doesPrevContinueTypeAssertionAcrossNewline(
       tokens[prevIdx - 1]?.text === "?." ||
       tokens[prevIdx - 1]?.text === "#");
   if (prevWasProp) return false;
+  const beforePrevText = tokens[prevIdx - 1]?.text ?? "";
+  const afterTypeofKeyword =
+    beforePrevText === "typeof" &&
+    tokens[prevIdx - 2]?.text !== "." &&
+    tokens[prevIdx - 2]?.text !== "?." &&
+    tokens[prevIdx - 2]?.text !== "#";
+  if (afterTypeofKeyword && prevTok.kind === "id") return false;
   if (prevText === "as" || prevText === "satisfies") {
     return doesTokenForceLineContinuation(tokens, prevIdx, undefined, isJsOnlyFile);
   }
   if (prevText === "abstract") return nextText === "new";
-  if (prevText === "unique") return nextText === "symbol";
   if (prevText === ")" && nextText === "=>") return true;
   if (
     prevText === "is" &&
