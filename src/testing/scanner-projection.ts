@@ -930,10 +930,28 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
   const validCjsAssigned = new Set<string>();
   let hasDynamicExportsWrite = false;
 
+  const destructuringLhsSpans: Array<[number, number]> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i]?.text;
+    if (tk === "{" || tk === "[") {
+      const closeIdx = findMatchingIndex(tokens, i, tk, tk === "{" ? "}" : "]");
+      if (
+        closeIdx !== -1 &&
+        tokens[closeIdx + 1]?.text === "=" &&
+        tokens[closeIdx + 2]?.text !== "="
+      ) {
+        destructuringLhsSpans.push([i, closeIdx]);
+      }
+    }
+  }
+
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text;
-    // Refuse trusting `exports.<id>` if `arguments` (CJS wrapper `arguments[0] === exports`) appears in code
-    if (t === "arguments" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
+    // Refuse trusting `exports.<id>` if `arguments` or `caller` (`arguments[0] === exports`, `f.caller.arguments[0]`) appears in code
+    if (
+      t === "arguments" ||
+      (t === "caller" && (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?."))
+    ) {
       hasDynamicExportsWrite = true;
     }
     // Refuse trusting `exports.<id>` if `Object.assign`, `Object.defineProperties`, or `Reflect.set` can mutate exports dynamically
@@ -969,41 +987,37 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
         }
       }
     }
-    // Refuse trusting `exports.<id>` if `this.<id> = ...` or `this[...] = ...` mutates the CJS top-level `this` (`module.exports`)
-    if (t === "this") {
-      if (tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id") {
-        if (isDirectAssignmentOrUpdateAt(tokens, i + 3)) {
-          hasDynamicExportsWrite = true;
-        }
-      } else if (tokens[i + 1]?.text === "[") {
-        const closeThisB = findMatchingIndex(tokens, i + 1, "[", "]");
-        if (closeThisB !== -1 && isDirectAssignmentOrUpdateAt(tokens, closeThisB + 1)) {
-          hasDynamicExportsWrite = true;
-        }
-      } else if (
-        tokens[i - 1]?.text === "(" &&
-        (tokens[i - 2]?.text === "assign" ||
-          tokens[i - 2]?.text === "defineProperty" ||
-          tokens[i - 2]?.text === "defineProperties" ||
-          tokens[i - 2]?.text === "set")
-      ) {
+    // Refuse trusting `exports.<id>` if `this` is aliased, passed, or mutated (`const ex = this`, `this.<id> = ...`, `this[...] = ...`)
+    if (t === "this" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
+      const isPlainMethodOrPropRead =
+        tokens[i + 1]?.text === "." &&
+        tokens[i + 2]?.kind === "id" &&
+        !isDirectAssignmentOrUpdateAt(tokens, i + 3);
+      if (!isPlainMethodOrPropRead) {
         hasDynamicExportsWrite = true;
       }
     }
-    // Inspect every occurrence of `exports` (not preceded by non-`module` `.`) so aliasing (`const ex = module.exports`)
-    // or bulk mutation (`Object.assign(exports, ...)`) invalidates `exports.<id>` single-assignment trust
+    // Inspect every occurrence of `exports` (identifier or string literal key, not preceded by non-`module` `.`)
+    // so aliasing (`const ex = module.exports`, `const { "exports": ex } = module`) or bulk mutation invalidates single-assignment trust
     if (
-      t === "exports" &&
+      tokenStringValue(tokens[i]) === "exports" &&
       tokens[i - 1]?.text !== "?." &&
       (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module")
     ) {
-      const isDotIdAccess = tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id";
+      const isDotIdAccess =
+        tokens[i]?.kind === "id" && tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id";
       const isEsModuleDefineProp =
+        tokens[i]?.kind === "id" &&
         tokens[i - 1]?.text === "(" &&
         tokens[i - 2]?.text === "defineProperty" &&
         tokens[i + 1]?.text === "," &&
         tokens[i + 2]?.kind === "str";
+      const inDestructLhs = destructuringLhsSpans.some(([s, e]) => i > s && i < e);
+      const inForInOf =
+        isDotIdAccess && (tokens[i + 3]?.text === "in" || tokens[i + 3]?.text === "of");
       if (!isDotIdAccess && !isEsModuleDefineProp) {
+        hasDynamicExportsWrite = true;
+      } else if (inDestructLhs || inForInOf) {
         hasDynamicExportsWrite = true;
       }
     }

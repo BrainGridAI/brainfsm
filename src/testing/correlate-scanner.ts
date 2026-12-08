@@ -73,6 +73,17 @@ interface ConfigCorrelateInspection {
   readonly errorReason: string | null;
 }
 
+const VALID_MACHINE_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "context",
+  "events",
+  "initial",
+  "terminal",
+  "transitions",
+  "shared",
+  "correlate",
+]);
+
 function inspectConfigObjectTokens(
   tokens: readonly CodeToken[],
   openBraceIdx: number,
@@ -157,6 +168,10 @@ function inspectConfigObjectTokens(
 
     if ((first.kind === "id" || first.kind === "str") && entry[1]?.text === ":") {
       const firstKey = tokenStringValue(first);
+      if (!VALID_MACHINE_CONFIG_KEYS.has(firstKey)) {
+        errorReason ??= `unknown property key "${firstKey}" refused in defineMachine({...}) config`;
+        continue;
+      }
       if (firstKey === "name" && entry[2]?.kind === "str") {
         machineName = tokenStringValue(entry[2]);
       }
@@ -193,7 +208,8 @@ function inspectConfigObjectTokens(
     }
 
     if (first.kind === "id" || first.kind === "str") {
-      if (tokenStringValue(first) === "correlate") {
+      const firstKey = tokenStringValue(first);
+      if (firstKey === "correlate") {
         correlateCount++;
         if (correlateCount > 1) {
           correlateRef = null;
@@ -209,8 +225,17 @@ function inspectConfigObjectTokens(
         }
       } else if (entry[1]?.text === "(" || entry[1]?.text === "<") {
         errorReason = "getter/setter/method refused on top-level defineMachine({...}) config";
+      } else if (
+        first.kind !== "id" ||
+        entry.length !== 1 ||
+        !VALID_MACHINE_CONFIG_KEYS.has(firstKey)
+      ) {
+        errorReason ??= `unknown property key "${firstKey}" refused in defineMachine({...}) config`;
       }
+      continue;
     }
+
+    errorReason ??= "unsupported property key refused in defineMachine({...}) config";
   }
 
   return { machineName, correlateRef, errorReason };
