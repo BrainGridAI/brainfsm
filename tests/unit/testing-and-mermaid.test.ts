@@ -5360,6 +5360,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "computed-constructor-setPrototypeOf",
             `class Evil extends Error { ["constructor"]() { Object.setPrototypeOf(this, Evil.prototype); } }\nvoid Evil;\n`,
           ],
+          [
+            "field-function-newline-constructor-setPrototypeOf",
+            `class Evil extends Error {\n  x = function\n  constructor() { Object.setPrototypeOf(this, Evil.prototype); }\n}\nvoid Evil;\n`,
+          ],
+          [
+            "member-function-call-block-arguments",
+            `const o = { function() {} };\no.function()\n{\n  void arguments;\n}\n`,
+          ],
+          [
+            "member-function-and-catch-call-arguments",
+            `const o = { function(a: any) { return a; }, catch(a: any) { return a; } };\no.function(arguments);\no.catch(arguments);\n`,
+          ],
         ] as const) {
           expect(
             scanCorrelatedMachinesInSource("bad.ts", src).offences.length,
@@ -5382,6 +5394,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           [
             "derived-error-hierarchy-setPrototypeOf",
             `export class BaseErr extends Error {\n  name = "BaseErr"\n  constructor(m: string) {\n    super(m)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nexport class ChildErr extends BaseErr {\n  readonly code: string = "E"\n  public constructor(m: string) {\n    super(m)\n    Object.setPrototypeOf(this, ChildErr.prototype)\n  }\n}\n`,
+          ],
+          [
+            "field-rhs-get-before-constructor",
+            `const get = "E";\nexport class GetFieldErr extends Error {\n  code = get\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, GetFieldErr.prototype);\n  }\n}\n`,
           ],
           [
             "builtin-proto-method-value-refs",
@@ -5417,6 +5433,20 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           const cleanRes = await scanCorrelatedMachines({ rootDir: cleanDir });
           expect(cleanRes.offences, `expected 0 offences for ${cleanCase}`).toHaveLength(0);
         }
+
+        const fieldFnDir = join(multiCycleRoot, "r46-field-fn-constructor-this-corr");
+        mkdirSync(join(fieldFnDir, "node_modules"), { recursive: true });
+        writeFileSync(
+          join(fieldFnDir, "machine.cjs"),
+          `const { defineMachine } = require("brainfsm")\nclass E extends Error {\n  x = function\n  constructor() { this.corr = (ctx) => ({ ...ctx }) }\n}\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.mutate = new E().x\nexports.mutate()\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          "utf8",
+        );
+        symlinkSync(process.cwd(), join(fieldFnDir, "node_modules", "brainfsm"));
+        const fieldFnRes = await scanCorrelatedMachines({ rootDir: fieldFnDir });
+        expect(
+          fieldFnRes.offences.length,
+          "expected offence for r46-field-fn-constructor-this-corr",
+        ).toBeGreaterThan(0);
       } finally {
         rmSync(multiCycleRoot, { recursive: true, force: true });
       }

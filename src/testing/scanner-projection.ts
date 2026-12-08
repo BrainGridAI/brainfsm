@@ -1431,12 +1431,30 @@ export function collectSingleAssignedCjsExports(
       t === "this" &&
       tokens[i - 1]?.text !== "." &&
       tokens[i - 1]?.text !== "?." &&
-      !isPlainObjPropKey(i) &&
-      !getEnclosingSafeErrorConstructor(cjsSafeErrorCtors, cjsNonArrowBodySpans, i).ok
+      !isPlainObjPropKey(i)
     ) {
+      const inSafeErrorCtor = getEnclosingSafeErrorConstructor(
+        cjsSafeErrorCtors,
+        cjsNonArrowBodySpans,
+        i,
+      ).ok;
+      const isExemptErrorCtorThis =
+        inSafeErrorCtor &&
+        ((tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id") ||
+          (tokens[i - 1]?.text === "(" &&
+            isSafeErrorSubclassSetPrototypeOfCall(
+              tokens,
+              i - 2,
+              cjsSafeErrorCtors,
+              cjsNonArrowBodySpans,
+              isCjsObjectShadowedAt,
+            )) ||
+          (tokens[i - 1]?.text === "(" &&
+            (tokens[i - 2]?.text === "captureStackTrace" ||
+              (tokens[i - 2]?.text === "?." && tokens[i - 3]?.text === "captureStackTrace"))));
       const isPlainMethodOrPropRead =
         tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id" && !isMemberWriteTarget(i + 2);
-      if (!isPlainMethodOrPropRead) {
+      if (!isExemptErrorCtorThis && !isPlainMethodOrPropRead) {
         hasDynamicExportsWrite = true;
       }
     }
@@ -1515,15 +1533,6 @@ export function collectSingleAssignedCjsExports(
       (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
       isMemberWriteTarget(i)
     ) {
-      if (
-        tokens[i - 1]?.text === "." &&
-        tokens[i - 2]?.text === "this" &&
-        tokens[i - 3]?.text !== "." &&
-        tokens[i - 3]?.text !== "?." &&
-        getEnclosingSafeErrorConstructor(cjsSafeErrorCtors, cjsNonArrowBodySpans, i).ok
-      ) {
-        continue;
-      }
       const propName = t ?? "";
       const isExportsReceiver =
         tokens[i - 1]?.text === "." &&
@@ -2298,6 +2307,8 @@ const NON_ASI_FIELD_END_TOKENS = new Set([
   "return",
   "throw",
   "case",
+  "function",
+  "class",
   "&&",
   "||",
   "??",
@@ -2645,7 +2656,12 @@ export function collectParamListSpans(
       if (braceStack.length > 0) braceStack.pop();
       continue;
     }
-    if (t === "function") {
+    if (
+      t === "function" &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?." &&
+      tokens[i - 1]?.text !== "#"
+    ) {
       let cursor = i + 1;
       if (tokens[cursor]?.text === "*") cursor++;
       if (tokens[cursor]?.kind === "id") cursor++;
@@ -2656,9 +2672,11 @@ export function collectParamListSpans(
       }
       continue;
     }
-    if (t === "catch" && tokens[i + 1]?.text === "(") {
+    if (t === "catch" && tokens[i - 1]?.text === "}" && tokens[i + 1]?.text === "(") {
       const closeParen = findMatchingIndex(tokens, i + 1, "(", ")");
-      if (closeParen !== -1) spans.push([i + 1, closeParen]);
+      if (closeParen !== -1 && tokens[closeParen + 1]?.text === "{") {
+        spans.push([i + 1, closeParen]);
+      }
       continue;
     }
     if (t === "(") {
@@ -2896,7 +2914,12 @@ export function collectNonArrowFunctionBodiesAndBraces(
       if (braceStack.length > 0) braceStack.pop();
       continue;
     }
-    if (t === "function") {
+    if (
+      t === "function" &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?." &&
+      tokens[i - 1]?.text !== "#"
+    ) {
       let cursor = i + 1;
       if (tokens[cursor]?.text === "*") cursor++;
       if (tokens[cursor]?.kind === "id") cursor++;
@@ -3426,14 +3449,17 @@ function isInstanceClassConstructorHeader(
 
   const prevTok = tokens[k];
   const prev = prevTok?.text ?? "";
+  const prevBeforeK = tokens[k - 1]?.text ?? "";
   if (
-    prev === "static" ||
-    prev === "async" ||
-    prev === "get" ||
-    prev === "set" ||
+    prev === "function" ||
+    prev === "class" ||
     prev === "*" ||
     prev === "." ||
-    prev === "?."
+    prev === "?." ||
+    ((prev === "static" || prev === "async" || prev === "get" || prev === "set") &&
+      prevBeforeK !== "=" &&
+      prevBeforeK !== "." &&
+      prevBeforeK !== "?.")
   ) {
     return false;
   }
