@@ -2677,6 +2677,7 @@ const FIELD_INIT_LINE_START_CONTINUATIONS = new Set([
   "?.",
   "+",
   "-",
+  "*",
   "/",
   "%",
   "&",
@@ -2684,7 +2685,10 @@ const FIELD_INIT_LINE_START_CONTINUATIONS = new Set([
   "^",
   "?",
   ":",
+  "<",
   ">",
+  "in",
+  "instanceof",
 ]);
 
 const NON_EXPR_ENDING_KEYWORDS_FOR_TYPE_ASSERT = new Set([
@@ -2711,7 +2715,8 @@ function canEndExprBeforeTypeAssertion(tokens: readonly CodeToken[], idx: number
   const tok = tokens[idx];
   if (!tok) return false;
   if (tok.kind === "str" || tok.kind === "num") return true;
-  if (tok.text === ")" || tok.text === "]" || tok.text === "}" || tok.text === ">") return true;
+  if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
+  if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
   if (tok.text === "!" && idx > 0) return canEndExprBeforeTypeAssertion(tokens, idx - 1);
   if (tok.kind === "id") {
     const prev = tokens[idx - 1]?.text;
@@ -2757,6 +2762,7 @@ function createClassOrObjBraceFrame(
 
 function advanceClassMemberFieldState(
   tokens: readonly CodeToken[],
+  code: string,
   idx: number,
   frame: ClassOrObjBraceFrame,
   isJsOnlyFile: boolean,
@@ -2780,13 +2786,13 @@ function advanceClassMemberFieldState(
       frame.assertionCondColonDebt === 0
     ) {
       const prevText = tokens[idx - 1]?.text ?? "";
-      const prevForcesCont = doesTokenForceLineContinuation(
-        tokens,
-        idx - 1,
-        undefined,
-        isJsOnlyFile,
-      );
-      const lineStartCont =
+      const prevForcesCont =
+        prevText !== "await" &&
+        prevText !== "yield" &&
+        doesTokenForceLineContinuation(tokens, idx - 1, undefined, isJsOnlyFile);
+      const isTemplateToken =
+        tokens[idx]?.kind === "str" && code.charCodeAt(tokens[idx]?.pos ?? -1) === 96;
+      const lineStartOpCont =
         FIELD_INIT_LINE_START_CONTINUATIONS.has(t) || (t === "=" && tokens[idx + 1]?.text === "=");
       if (frame.inFieldTypeAssertion) {
         const prevWasTypeAssertKw =
@@ -2794,16 +2800,17 @@ function advanceClassMemberFieldState(
         if (
           prevText !== "|" &&
           prevText !== "&" &&
+          prevText !== "extends" &&
           !prevWasTypeAssertKw &&
-          t !== "|" &&
-          t !== "&"
+          !lineStartOpCont &&
+          t !== "extends"
         ) {
           frame.inFieldInit = false;
           frame.inFieldTypeAssertion = false;
           frame.assertionHasUnmatchedExtends = false;
           frame.assertionAngleDepth = 0;
         }
-      } else if (!prevForcesCont && !lineStartCont) {
+      } else if (!prevForcesCont && !lineStartOpCont && !isTemplateToken) {
         frame.inFieldInit = false;
       }
     }
@@ -2863,7 +2870,13 @@ function advanceClassMemberFieldState(
               t === "*" ||
               t === "/" ||
               t === "%" ||
+              t === "^" ||
               t === "," ||
+              t === "<" ||
+              t === ">" ||
+              t === "=" ||
+              t === "." ||
+              t === "?." ||
               t === "in" ||
               t === "instanceof" ||
               (t === ":" && frame.ternaryDepth > 0))
@@ -2938,7 +2951,9 @@ function findClassBodyOpenBrace(
     }
     if (
       tokens[firstMemberTokIdx]?.lineBreakBefore &&
-      !doesTokenForceLineContinuation(tokens, beforeClassIdx, undefined, isJsOnlyFile) &&
+      (prev === "await" ||
+        prev === "yield" ||
+        !doesTokenForceLineContinuation(tokens, beforeClassIdx, undefined, isJsOnlyFile)) &&
       prev !== "(" &&
       prev !== "["
     ) {
@@ -3073,6 +3088,20 @@ export function collectParamListSpans(
     const atDirectClassOrObjMember = atDirectClassMember || atDirectObjMember;
     if (
       atDirectClassMember &&
+      t === "[" &&
+      topBrace.inFieldInit &&
+      topBrace.inFieldTypeAssertion &&
+      tokens[i]?.lineBreakBefore &&
+      topBrace.ternaryDepth === 0 &&
+      topBrace.assertionCondColonDebt === 0
+    ) {
+      topBrace.inFieldInit = false;
+      topBrace.inFieldTypeAssertion = false;
+      topBrace.assertionHasUnmatchedExtends = false;
+      topBrace.assertionAngleDepth = 0;
+    }
+    if (
+      atDirectClassMember &&
       t !== "{" &&
       t !== "}" &&
       t !== "(" &&
@@ -3080,7 +3109,7 @@ export function collectParamListSpans(
       t !== "[" &&
       t !== "]"
     ) {
-      advanceClassMemberFieldState(tokens, i, topBrace, isJsOnlyFile);
+      advanceClassMemberFieldState(tokens, code, i, topBrace, isJsOnlyFile);
     }
     if (t === "class") {
       if (atDirectClassMember && !topBrace.inFieldInit) {
@@ -3354,6 +3383,20 @@ export function collectNonArrowFunctionBodiesAndBraces(
     const atDirectClassOrObjMember = atDirectClassMember || atDirectObjMember;
     if (
       atDirectClassMember &&
+      t === "[" &&
+      topBrace.inFieldInit &&
+      topBrace.inFieldTypeAssertion &&
+      tokens[i]?.lineBreakBefore &&
+      topBrace.ternaryDepth === 0 &&
+      topBrace.assertionCondColonDebt === 0
+    ) {
+      topBrace.inFieldInit = false;
+      topBrace.inFieldTypeAssertion = false;
+      topBrace.assertionHasUnmatchedExtends = false;
+      topBrace.assertionAngleDepth = 0;
+    }
+    if (
+      atDirectClassMember &&
       t !== "{" &&
       t !== "}" &&
       t !== "(" &&
@@ -3361,7 +3404,7 @@ export function collectNonArrowFunctionBodiesAndBraces(
       t !== "[" &&
       t !== "]"
     ) {
-      advanceClassMemberFieldState(tokens, i, topBrace, isJsOnlyFile);
+      advanceClassMemberFieldState(tokens, code, i, topBrace, isJsOnlyFile);
     }
     if (t === "class") {
       if (atDirectClassMember && !topBrace.inFieldInit) {

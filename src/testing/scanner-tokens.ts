@@ -220,6 +220,9 @@ interface BracketLookupTable {
   readonly paren: Int32Array;
   readonly brace: Int32Array;
   readonly bracket: Int32Array;
+  readonly closeParen: Int32Array;
+  readonly closeBrace: Int32Array;
+  readonly closeBracket: Int32Array;
 }
 
 const BRACKET_TABLE_CACHE = new WeakMap<readonly CodeToken[], BracketLookupTable>();
@@ -233,6 +236,9 @@ function getBracketLookupTable(tokens: readonly CodeToken[]): BracketLookupTable
   const paren = new Int32Array(n).fill(-1);
   const brace = new Int32Array(n).fill(-1);
   const bracket = new Int32Array(n).fill(-1);
+  const closeParen = new Int32Array(n).fill(-1);
+  const closeBrace = new Int32Array(n).fill(-1);
+  const closeBracket = new Int32Array(n).fill(-1);
   const parenStack: number[] = [];
   const braceStack: number[] = [];
   const bracketStack: number[] = [];
@@ -243,19 +249,35 @@ function getBracketLookupTable(tokens: readonly CodeToken[]): BracketLookupTable
     if (t === "(") parenStack.push(i);
     else if (t === ")") {
       const open = parenStack.pop();
-      if (open !== undefined) paren[open] = i;
+      if (open !== undefined) {
+        paren[open] = i;
+        closeParen[i] = open;
+      }
     } else if (t === "{") braceStack.push(i);
     else if (t === "}") {
       const open = braceStack.pop();
-      if (open !== undefined) brace[open] = i;
+      if (open !== undefined) {
+        brace[open] = i;
+        closeBrace[i] = open;
+      }
     } else if (t === "[") bracketStack.push(i);
     else if (t === "]") {
       const open = bracketStack.pop();
-      if (open !== undefined) bracket[open] = i;
+      if (open !== undefined) {
+        bracket[open] = i;
+        closeBracket[i] = open;
+      }
     }
   }
 
-  const built: BracketLookupTable = { paren, brace, bracket };
+  const built: BracketLookupTable = {
+    paren,
+    brace,
+    bracket,
+    closeParen,
+    closeBrace,
+    closeBracket,
+  };
   BRACKET_TABLE_CACHE.set(tokens, built);
   return built;
 }
@@ -311,12 +333,7 @@ export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx
 
   const brackets = getBracketLookupTable(tokens);
   let depth = 0;
-  let steps = 0;
   for (let i = startIdx; i < tokens.length; i++) {
-    if (++steps > 4096) {
-      memo[startIdx] = startIdx;
-      return startIdx;
-    }
     if (tokens[i]?.kind !== "punc") continue;
     const t = tokens[i]?.text;
     if (t === "{") {
@@ -376,42 +393,47 @@ export function closesBalancedAngleBrackets(
   ) {
     return false;
   }
+  const brackets = getBracketLookupTable(tokens);
   let ad = 0;
-  let bd = 0;
-  let pd = 0;
-  let kd = 0;
-  let steps = 0;
   for (let j = closeIdx; j >= 0; j--) {
-    if (++steps > 4096) return false;
     if (tokens[j]?.kind !== "punc") continue;
     const t = tokens[j]?.text;
-    if (bd === 0 && pd === 0 && kd === 0) {
-      if (t === ";" || t === "{" || t === "(" || t === "[") return false;
-      if (t === ">") {
-        ad++;
-        continue;
-      }
-      if (t === "<") {
-        ad--;
-        if (ad === 0) {
-          const prevTok = tokens[j - 1];
-          const canOpen =
-            prevTok?.kind === "id" ||
-            prevTok?.text === ")" ||
-            prevTok?.text === "]" ||
-            prevTok?.text === "?" ||
-            prevTok?.text === "!";
-          return canOpen && skipBalancedAngleBrackets(tokens, j) === closeIdx + 1;
-        }
-        continue;
+    if (t === "}") {
+      const open = brackets.closeBrace[j] ?? -1;
+      if (open === -1) return false;
+      j = open;
+      continue;
+    }
+    if (t === ")") {
+      const open = brackets.closeParen[j] ?? -1;
+      if (open === -1) return false;
+      j = open;
+      continue;
+    }
+    if (t === "]") {
+      const open = brackets.closeBracket[j] ?? -1;
+      if (open === -1) return false;
+      j = open;
+      continue;
+    }
+    if (t === ";" || t === "{" || t === "(" || t === "[") return false;
+    if (t === ">") {
+      ad++;
+      continue;
+    }
+    if (t === "<") {
+      ad--;
+      if (ad === 0) {
+        const prevTok = tokens[j - 1];
+        const canOpen =
+          prevTok?.kind === "id" ||
+          prevTok?.text === ")" ||
+          prevTok?.text === "]" ||
+          prevTok?.text === "?" ||
+          prevTok?.text === "!";
+        return canOpen && skipBalancedAngleBrackets(tokens, j) === closeIdx + 1;
       }
     }
-    if (t === "}") bd++;
-    else if (t === "{") bd = Math.max(0, bd - 1);
-    else if (t === ")") pd++;
-    else if (t === "(") pd = Math.max(0, pd - 1);
-    else if (t === "]") kd++;
-    else if (t === "[") kd = Math.max(0, kd - 1);
   }
   return false;
 }
@@ -488,14 +510,20 @@ export function collectTypeTokenIndices(
     txt === "as" ||
     txt === "satisfies";
 
-  const isClassLineStartContinuationToken = (idx: number): boolean => {
-    const txt = tokens[idx]?.text;
+  const isClassLineStartContinuationToken = (idx: number, afterTypeAssertion = false): boolean => {
+    const tok = tokens[idx];
+    const txt = tok?.text;
     if (txt === "=") return tokens[idx + 1]?.text === "=";
+    if (!afterTypeAssertion) {
+      if (txt === "(" || txt === "[") return true;
+      if (tok?.kind === "str" && code.charCodeAt(tok.pos) === 96) return true;
+    }
     return (
       txt === "." ||
       txt === "?." ||
       txt === "+" ||
       txt === "-" ||
+      txt === "*" ||
       txt === "/" ||
       txt === "%" ||
       txt === "|" ||
@@ -503,7 +531,11 @@ export function collectTypeTokenIndices(
       txt === "^" ||
       txt === "?" ||
       txt === ":" ||
-      txt === ">"
+      txt === "<" ||
+      txt === ">" ||
+      txt === "in" ||
+      txt === "instanceof" ||
+      (afterTypeAssertion && txt === "extends")
     );
   };
 
@@ -530,6 +562,7 @@ export function collectTypeTokenIndices(
     if (!tok) return false;
     if (tok.kind === "str" || tok.kind === "num") return true;
     if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
+    if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
     if (tok.text === "!" && idx > 0) return isExprEndingToken(idx - 1);
     if (tok.kind === "id" && !EXPRESSION_PREFIX_KEYWORDS.has(tok.text)) return true;
     return false;
@@ -821,16 +854,16 @@ export function collectTypeTokenIndices(
                   if (
                     prevMt !== "|" &&
                     prevMt !== "&" &&
+                    prevMt !== "extends" &&
                     !prevWasTypeAssertOp &&
-                    mt !== "|" &&
-                    mt !== "&"
+                    !isClassLineStartContinuationToken(m, true)
                   ) {
                     inFieldInit = false;
                     inFieldTypeAssertion = false;
                     assertionHasUnmatchedExtends = false;
                     assertionAngleDepth = 0;
                   }
-                } else if (!prevForcesCont && !isClassLineStartContinuationToken(m)) {
+                } else if (!prevForcesCont && !isClassLineStartContinuationToken(m, false)) {
                   inFieldInit = false;
                 }
               }
@@ -887,7 +920,13 @@ export function collectTypeTokenIndices(
                         mt === "*" ||
                         mt === "/" ||
                         mt === "%" ||
+                        mt === "^" ||
                         mt === "," ||
+                        mt === "<" ||
+                        mt === ">" ||
+                        mt === "=" ||
+                        mt === "." ||
+                        mt === "?." ||
                         mt === "in" ||
                         mt === "instanceof" ||
                         (mt === ":" && ternaryDepth > 0))
@@ -1063,64 +1102,94 @@ export function collectTypeTokenIndices(
       let pd = 0;
       let kd = 0;
       let ad = 0;
+      let condHasUnmatchedExtends = false;
+      let condColonDebt = 0;
       for (let k = i + 1; k < n; k++) {
         const kt = tokens[k]?.text ?? "";
         if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
-          const prevInType = tokens[k - 1]?.text ?? "";
-          const isUnaryNegLiteralType =
-            kt === "-" &&
-            tokens[k + 1]?.kind === "num" &&
-            (k === i + 1 ||
-              prevInType === "|" ||
-              prevInType === "&" ||
-              prevInType === "extends" ||
-              prevInType === "=" ||
-              prevInType === ":");
-          if (
-            kt === "," ||
-            kt === ";" ||
-            kt === ")" ||
-            kt === "]" ||
-            kt === "}" ||
-            kt === "=" ||
-            kt === "?" ||
-            kt === ":" ||
-            kt === "+" ||
-            (kt === "-" && !isUnaryNegLiteralType) ||
-            kt === "*" ||
-            kt === "/" ||
-            kt === "%" ||
-            kt === "!" ||
-            kt === "~" ||
-            kt === "^" ||
-            kt === ">" ||
-            kt === "in" ||
-            kt === "of" ||
-            kt === "instanceof" ||
-            (kt === "<" && !canOpenTypeAnglesAt(k, i + 1)) ||
-            (kt === "|" && tokens[k + 1]?.text === "|") ||
-            (kt === "&" && tokens[k + 1]?.text === "&")
-          ) {
-            break;
-          }
-          if (
-            tokens[k]?.kind === "id" &&
-            TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
-            !(kt === "import" && tokens[k + 1]?.text === "(") &&
-            !TYPE_MODIFIER_KEYWORDS.has(kt) &&
-            tokens[k - 1]?.text !== "."
-          ) {
-            break;
-          }
+          const prevInTypeTok = tokens[k - 1];
+          const prevInType = prevInTypeTok?.text ?? "";
+          const nextInType = tokens[k + 1]?.text ?? "";
+          const isNullishInType =
+            kt === "?" &&
+            (nextInType === "?" ||
+              (prevInTypeTok?.text === "?" && prevInTypeTok.pos + 1 === (tokens[k]?.pos ?? 0)));
           if (
             k > i + 1 &&
-            hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-            tokens[k - 1]?.text !== "|" &&
-            tokens[k - 1]?.text !== "&" &&
+            condColonDebt === 0 &&
+            hasNewlineBetween(prevInTypeTok, tokens[k]) &&
+            prevInType !== "|" &&
+            prevInType !== "&" &&
+            prevInType !== "extends" &&
+            prevInType !== "?" &&
+            prevInType !== ":" &&
             kt !== "|" &&
-            kt !== "&"
+            kt !== "&" &&
+            kt !== "extends" &&
+            !(kt === "?" && !isNullishInType && nextInType !== "." && condHasUnmatchedExtends)
           ) {
             break;
+          }
+          if (kt === "extends") {
+            condHasUnmatchedExtends = true;
+          } else if (kt === "?") {
+            if (!isNullishInType && nextInType !== "." && condHasUnmatchedExtends) {
+              condHasUnmatchedExtends = false;
+              condColonDebt++;
+            } else {
+              break;
+            }
+          } else if (kt === ":") {
+            if (condColonDebt > 0) {
+              condColonDebt--;
+            } else {
+              break;
+            }
+          } else {
+            const isUnaryNegLiteralType =
+              kt === "-" &&
+              tokens[k + 1]?.kind === "num" &&
+              (k === i + 1 ||
+                prevInType === "|" ||
+                prevInType === "&" ||
+                prevInType === "extends" ||
+                prevInType === "=" ||
+                prevInType === "?" ||
+                prevInType === ":");
+            if (
+              kt === "," ||
+              kt === ";" ||
+              kt === ")" ||
+              kt === "]" ||
+              kt === "}" ||
+              kt === "=" ||
+              kt === "+" ||
+              (kt === "-" && !isUnaryNegLiteralType) ||
+              kt === "*" ||
+              kt === "/" ||
+              kt === "%" ||
+              kt === "!" ||
+              kt === "~" ||
+              kt === "^" ||
+              kt === ">" ||
+              kt === "in" ||
+              kt === "of" ||
+              kt === "instanceof" ||
+              (kt === "<" && !canOpenTypeAnglesAt(k, i + 1)) ||
+              (kt === "|" && nextInType === "|") ||
+              (kt === "&" && nextInType === "&")
+            ) {
+              break;
+            }
+            if (
+              tokens[k]?.kind === "id" &&
+              TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+              !(kt === "import" && nextInType === "(") &&
+              !TYPE_MODIFIER_KEYWORDS.has(kt) &&
+              prevInType !== "."
+            ) {
+              break;
+            }
           }
         }
         if (kt === "{") bd++;
