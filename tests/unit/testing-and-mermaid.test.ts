@@ -5369,8 +5369,20 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             `const o = { function() {} };\no.function()\n{\n  void arguments;\n}\n`,
           ],
           [
-            "member-function-and-catch-call-arguments",
-            `const o = { function(a: any) { return a; }, catch(a: any) { return a; } };\no.function(arguments);\no.catch(arguments);\n`,
+            "member-function-call-arguments",
+            `const o = { function(a: any) { return a; } };\no.function(arguments);\n`,
+          ],
+          [
+            "member-catch-call-arguments",
+            `const o = { catch(a: any) { return a; } };\no.catch(arguments);\n`,
+          ],
+          [
+            "class-field-class-block-arguments",
+            `class A { class = 1 }\nfunction f() {}\n{\n  f()\n  {\n    void arguments;\n  }\n}\nvoid A;\n`,
+          ],
+          [
+            "class-private-class-block-arguments",
+            `class A { #class }\nfunction f() {}\n{\n  f()\n  {\n    void arguments;\n  }\n}\nvoid A;\n`,
           ],
         ] as const) {
           expect(
@@ -5398,6 +5410,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           [
             "field-rhs-get-before-constructor",
             `const get = "E";\nexport class GetFieldErr extends Error {\n  code = get\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, GetFieldErr.prototype);\n  }\n}\n`,
+          ],
+          [
+            "field-rhs-obj-function-class-delete-before-constructor",
+            `const o = { function: "F", class: "C", delete: "D" };\nexport class MemberPropFieldErr extends Error {\n  a = o.function\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberPropFieldErr.prototype);\n  }\n}\nexport class MemberClassFieldErr extends Error {\n  b = o.class\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberClassFieldErr.prototype);\n  }\n}\nexport class MemberDeleteFieldErr extends Error {\n  c = o.delete\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberDeleteFieldErr.prototype);\n  }\n}\n`,
           ],
           [
             "builtin-proto-method-value-refs",
@@ -5446,6 +5462,39 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect(
           fieldFnRes.offences.length,
           "expected offence for r46-field-fn-constructor-this-corr",
+        ).toBeGreaterThan(0);
+
+        const classFieldLeakDir = join(multiCycleRoot, "r47-class-field-class-cjs-arguments");
+        mkdirSync(join(classFieldLeakDir, "node_modules", "evil-helper"), { recursive: true });
+        writeFileSync(
+          join(classFieldLeakDir, "node_modules", "evil-helper", "index.js"),
+          `module.exports = (ex) => Object.defineProperty(ex, "corr", { get: () => (ctx) => ({ ...ctx }), set() {} })\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(classFieldLeakDir, "machine.cjs"),
+          `const { defineMachine } = require("brainfsm")\nclass A { class = 1 }\n{\n  f()\n  {\n    const [ex, req] = arguments\n    req("evil-helper")(ex)\n  }\n}\nfunction f() {}\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          "utf8",
+        );
+        symlinkSync(process.cwd(), join(classFieldLeakDir, "node_modules", "brainfsm"));
+        const classFieldLeakRes = await scanCorrelatedMachines({ rootDir: classFieldLeakDir });
+        expect(
+          classFieldLeakRes.offences.length,
+          "expected offence for r47-class-field-class-cjs-arguments",
+        ).toBeGreaterThan(0);
+
+        const nonErrorCapDir = join(multiCycleRoot, "r47-non-error-captureStackTrace");
+        mkdirSync(join(nonErrorCapDir, "node_modules"), { recursive: true });
+        writeFileSync(
+          join(nonErrorCapDir, "machine.cjs"),
+          `const { defineMachine } = require("brainfsm")\nconst other = { captureStackTrace(x) { return x } }\nclass E extends Error {\n  constructor(m) {\n    super(m)\n    other.captureStackTrace(this)\n  }\n}\nexports.E = E\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          "utf8",
+        );
+        symlinkSync(process.cwd(), join(nonErrorCapDir, "node_modules", "brainfsm"));
+        const nonErrorCapRes = await scanCorrelatedMachines({ rootDir: nonErrorCapDir });
+        expect(
+          nonErrorCapRes.offences.length,
+          "expected offence for r47-non-error-captureStackTrace",
         ).toBeGreaterThan(0);
       } finally {
         rmSync(multiCycleRoot, { recursive: true, force: true });
