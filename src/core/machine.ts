@@ -94,9 +94,8 @@ export function defineMachine<
     });
 
     const reqState = (st: unknown, at: string): State => {
-      if (typeof st !== "string" || stateLookup[st] === undefined) {
-        throw fail(`unknown state "${typeof st === "string" ? st : at}"`);
-      }
+      if (typeof st !== "string") throw inv(at);
+      if (stateLookup[st] === undefined) throw fail(`unknown state "${st}"`);
       return st as State;
     };
 

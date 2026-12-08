@@ -1332,7 +1332,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         initial: "A",
         transitions: { A: { GO: [{} as never] }, B: {} },
       }),
-    ).toThrowError(/\[orders\] unknown state ""A"\."GO"\[0\]"/);
+    ).toThrowError(/\[orders\] invalid "A"\."GO"\[0\]/);
     expect(() =>
       defineMachine({
         name: "orders",
@@ -1340,7 +1340,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         initial: 5 as never,
         transitions: { A: { GO: [{ to: "B" }] }, B: {} },
       }),
-    ).toThrowError(/\[orders\] unknown state "initial"/);
+    ).toThrowError(/\[orders\] invalid initial/);
     expect(() =>
       defineMachine({
         name: "orders",
@@ -1349,7 +1349,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         terminal: [null as never],
         transitions: { A: { GO: [{ to: "B" }] }, B: {} },
       }),
-    ).toThrowError(/\[orders\] unknown state "terminal"/);
+    ).toThrowError(/\[orders\] invalid terminal/);
     expect(() =>
       defineMachine({
         name: "orders",
@@ -1358,6 +1358,6 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         transitions: { A: {}, B: {} },
         shared: [{ from: [5 as never], on: { GO: [{ to: "B" }] } }],
       }),
-    ).toThrowError(/\[orders\] unknown state "shared"/);
+    ).toThrowError(/\[orders\] invalid shared/);
   });
 });

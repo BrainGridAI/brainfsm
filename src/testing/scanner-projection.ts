@@ -848,7 +848,7 @@ function extractArrowReturnedObjectRange(
   if (first.text === "{") {
     const blockRange = extractBlockReturnedObjectRange(tokens, bodyStartIdx);
     if (!blockRange) return null;
-    if (!isArrowStatementEndToken(tokens[blockRange.afterBodyIdx])) {
+    if (!isArrowStatementEndToken(tokens, blockRange.afterBodyIdx)) {
       return null;
     }
     return { openBrace: blockRange.openBrace, closeBrace: blockRange.closeBrace };
@@ -884,7 +884,7 @@ function extractArrowReturnedObjectRange(
         if (
           ad === 0 &&
           !TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "") &&
-          isArrowStatementEndToken(tokens[scan])
+          isArrowStatementEndToken(tokens, scan)
         ) {
           break;
         }
@@ -895,7 +895,7 @@ function extractArrowReturnedObjectRange(
       }
       endIdx = scan;
     }
-    if (!isArrowStatementEndToken(tokens[endIdx])) {
+    if (!isArrowStatementEndToken(tokens, endIdx)) {
       return null;
     }
     return unwrapStrictObjectSpan(tokens, bodyStartIdx, endIdx);
@@ -1241,7 +1241,7 @@ function parseFunctionExprProjectionFromRhs(
       if (
         ad === 0 &&
         !TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "") &&
-        isArrowStatementEndToken(tokens[scan])
+        isArrowStatementEndToken(tokens, scan)
       ) {
         break;
       }
@@ -1258,7 +1258,7 @@ function parseFunctionExprProjectionFromRhs(
     endIdx = scan;
   }
 
-  if (!isArrowStatementEndToken(tokens[endIdx])) {
+  if (!isArrowStatementEndToken(tokens, endIdx)) {
     return {
       declIdx,
       bodySpan,
@@ -1511,7 +1511,7 @@ export function parseExportedProjections(
             cjsSingleExports.has(propName) &&
             tokens[i + 4]?.kind === "id" &&
             tokens[i + 4]?.text === propName &&
-            isArrowStatementEndToken(tokens[i + 5])
+            isArrowStatementEndToken(tokens, i + 5)
           ) {
             locallyExportedNames.add(propName);
           }

@@ -765,7 +765,7 @@ function scanLexedCorrelatedMachines(
   }
 
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
-  const tokens = tokenizeCleanCode(lexed.code, lexed.stringLiterals);
+  const tokens = tokenizeCleanCode(lexed.code, lexed.stringLiterals, lexed.spans);
   const paramSpans = collectParamListSpans(tokens, lexed.code, isJsOnlyFile);
   const typeIndices = isJsOnlyFile
     ? new Set<number>()
@@ -2683,7 +2683,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
         }
       }
     }
-    const nmTokens = tokenizeCleanCode(code, lexed.stringLiterals);
+    const nmTokens = tokenizeCleanCode(code, lexed.stringLiterals, lexed.spans);
     const hasDynamicModuleCall = hasNonLiteralModuleOrCodeLoaderInTokens(nmTokens, new Set(), true);
     return {
       relative: Array.from(relativeSpecs),
@@ -3053,7 +3053,17 @@ export async function scanCorrelatedMachines(
       const matchedInclude = matchesIncludeFilter(rel);
       if (!matchedInclude) continue;
 
-      const fileReal = await realpath(fullPath);
+      let fileReal: string;
+      try {
+        fileReal = await realpath(fullPath);
+      } catch {
+        allOffences.push({
+          file: rel,
+          machineName: "<fs>",
+          reason: "unreadable or unresolvable file encountered during correlation scan",
+        });
+        continue;
+      }
       if (visitedFiles.has(fileReal)) continue;
       visitedFiles.add(fileReal);
       candidateFiles.push({
@@ -4221,7 +4231,7 @@ export async function scanCorrelatedMachines(
         return { touchesBrainfsm: true, touchesDynamicLoader: false };
       }
     }
-    const modTokens = tokenizeCleanCode(lexRes.code, lexRes.stringLiterals);
+    const modTokens = tokenizeCleanCode(lexRes.code, lexRes.stringLiterals, lexRes.spans);
     const modParamSpans = isJsOnlyFile
       ? []
       : collectParamListSpans(modTokens, lexRes.code, isJsOnlyFile);

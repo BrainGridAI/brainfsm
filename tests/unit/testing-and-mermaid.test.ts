@@ -4751,11 +4751,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const { chmodSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
       const { join, resolve } = await import("node:path");
 
-      // Valid semicolon-free arrow, multiline `as` assertion, block arrow, and CJS exports followed by expression statements
+      // Valid semicolon-free arrow, multiline `as` assertion, block arrow, literal/unary statements, and CJS exports
       for (const validSource of [
         `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nvoid 0;\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `import { context, defineMachine } from "brainfsm"\nfunction sideEffect() {}\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nsideEffect()\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id }) as\n  Record<string, string>\nvoid 0\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "brainfsm"\nlet seq = 0\nconst is = (v: number) => v\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\n42\n"directive"\n!seq\n++seq\n--seq\nis(seq)\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nvoid 0\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
       ]) {
         const file = validSource.startsWith("const { defineMachine }") ? "valid.cjs" : "valid.ts";
@@ -4764,22 +4765,26 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect(report.offences).toEqual([]);
       }
 
-      // Multiline expression continuations (`||`, `? :`, `in`, `instanceof`, `[k]`, `(arg)`, tagged template) remain rejected
+      // Multiline expression continuations (`||`, `!=`, `!==`, `? :`, `in`, `instanceof`, `[k]`, `(arg)`, `+ +x`, tagged templates) remain rejected
       for (const invalidTail of [
         "|| bad(ctx)",
+        "!= bad(ctx)",
+        "!== bad(ctx)",
         "? bad(ctx) : ({ runId: ctx.id })",
         "in evilMap",
         "instanceof EvilClass",
         "[leak(ctx)]",
         "(leak(ctx))",
+        "+ +bad(ctx)",
         "`tagged`",
+        `${"`$"}{bad(ctx)}\``,
       ]) {
-        const badSource = `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: any) => ({ runId: ctx.id })\n  ${invalidTail}\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`;
+        const badSource = `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: any): any => ({ runId: ctx.id })\n  ${invalidTail}\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`;
         const badReport = scanCorrelatedMachinesInSource("invalid-tail.ts", badSource);
         expect(badReport.offences.length).toBeGreaterThan(0);
       }
 
-      // Unreadable subdirectory under rootDir produces a structured fail-closed offence rather than raw EACCES
+      // Unreadable (000) and non-searchable (444) subdirectories under rootDir produce structured fail-closed offences rather than raw EACCES
       if (
         process.platform !== "win32" &&
         typeof process.getuid === "function" &&
@@ -4790,10 +4795,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         rmSync(tmpRoot, { recursive: true, force: true });
         mkdirSync(lockedDir, { recursive: true });
         writeFileSync(join(lockedDir, "hidden.ts"), "export const x = 1;\n", "utf8");
-        chmodSync(lockedDir, 0o000);
         try {
+          chmodSync(lockedDir, 0o000);
           await expect(assertCorrelatedMachines({ rootDir: tmpRoot })).rejects.toThrowError(
             /unreadable.*directory/,
+          );
+          chmodSync(lockedDir, 0o444);
+          await expect(assertCorrelatedMachines({ rootDir: tmpRoot })).rejects.toThrowError(
+            /unreadable.*file/,
           );
         } finally {
           chmodSync(lockedDir, 0o755);

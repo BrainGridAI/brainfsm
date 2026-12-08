@@ -1,4 +1,4 @@
-import { isIdentPart, isIdentStart, readCodePoint } from "./lex.js";
+import { isIdentPart, isIdentStart, type LexedSpan, readCodePoint } from "./lex.js";
 import { EXPRESSION_PREFIX_KEYWORDS } from "./scanner-rules.js";
 
 export interface CodeToken {
@@ -6,6 +6,7 @@ export interface CodeToken {
   readonly text: string;
   readonly pos: number;
   readonly lineBreakBefore?: boolean;
+  readonly isTemplate?: boolean;
 }
 
 export const TOP_LEVEL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
@@ -35,20 +36,26 @@ export const TOP_LEVEL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
 const EXPRESSION_CONTINUATION_KEYWORDS: ReadonlySet<string> = new Set([
   "in",
   "instanceof",
-  "as",
-  "satisfies",
   "extends",
-  "is",
-  "asserts",
 ]);
 
-export function isArrowStatementEndToken(tok: CodeToken | undefined): boolean {
+export function isArrowStatementEndToken(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
   if (tok === undefined) return true;
   if (tok.text === ";") return true;
   if (tok.kind === "id" && TOP_LEVEL_BOUNDARY_KEYWORDS.has(tok.text)) return true;
   if (tok.lineBreakBefore) {
     if (tok.kind === "id" && !EXPRESSION_CONTINUATION_KEYWORDS.has(tok.text)) return true;
-    if (tok.text === "{" || tok.text === "@" || tok.text === "~" || tok.text === "!") return true;
+    if ((tok.kind === "num" || tok.kind === "str") && !tok.isTemplate) return true;
+    if (tok.text === "{" || tok.text === "@" || tok.text === "~") return true;
+    if (tok.text === "!" && tokens[idx + 1]?.text !== "=") return true;
+    if (
+      (tok.text === "+" || tok.text === "-") &&
+      tokens[idx + 1]?.text === tok.text &&
+      tokens[idx + 1]?.pos === tok.pos + 1
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -56,17 +63,29 @@ export function isArrowStatementEndToken(tok: CodeToken | undefined): boolean {
 export function tokenizeCleanCode(
   code: string,
   stringLiterals: ReadonlyMap<number, string>,
+  spans?: readonly LexedSpan[],
 ): CodeToken[] {
   const tokens: CodeToken[] = [];
+  const templateStarts = new Set<number>();
+  if (spans) {
+    for (const sp of spans) {
+      if (sp.kind === "template") templateStarts.add(sp.start);
+    }
+  }
   const n = code.length;
   let i = 0;
   let sawLineBreak = false;
   const pushTok = (kind: CodeToken["kind"], text: string, pos: number): void => {
+    const isTmpl = templateStarts.has(pos);
     if (sawLineBreak) {
-      tokens.push({ kind, text, pos, lineBreakBefore: true });
+      tokens.push(
+        isTmpl
+          ? { kind, text, pos, lineBreakBefore: true, isTemplate: true }
+          : { kind, text, pos, lineBreakBefore: true },
+      );
       sawLineBreak = false;
     } else {
-      tokens.push({ kind, text, pos });
+      tokens.push(isTmpl ? { kind, text, pos, isTemplate: true } : { kind, text, pos });
     }
   };
 
