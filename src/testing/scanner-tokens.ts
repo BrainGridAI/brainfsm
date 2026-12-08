@@ -910,7 +910,34 @@ function isCaseClauseColonAt(tokens: readonly CodeToken[], colonIdx: number): bo
     const prevTxt = tokens[j - 1]?.text;
     const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
     if (j === colonIdx - 1 && isUnprefixed && jt === "default") {
-      return true;
+      for (let m = j - 1; m >= 0; m--) {
+        const mt = tokens[m]?.text;
+        if (mt === "}" || mt === ")" || mt === "]") {
+          const table =
+            mt === "}"
+              ? brackets.closeBrace
+              : mt === ")"
+                ? brackets.closeParen
+                : brackets.closeBracket;
+          const o = table[m] ?? -1;
+          if (o < 0) return false;
+          m = o;
+          continue;
+        }
+        if (mt === "(" || mt === "[") return false;
+        if (mt === "{") {
+          const op = tokens[m - 1]?.text === ")" ? (brackets.closeParen[m - 1] ?? -1) : -1;
+          const kwPre = tokens[op - 2]?.text;
+          return (
+            op > 0 &&
+            tokens[op - 1]?.text === "switch" &&
+            kwPre !== "." &&
+            kwPre !== "?." &&
+            kwPre !== "#"
+          );
+        }
+      }
+      return false;
     }
     if (isUnprefixed && (isStmtBoundaryKeywordAt(tokens, j) || jt === "default")) {
       return false;
@@ -1713,7 +1740,9 @@ function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx
         pt === "new" ||
         pt === "await" ||
         pt === "in" ||
-        pt === "instanceof")) ||
+        pt === "instanceof" ||
+        pt === "as" ||
+        pt === "satisfies")) ||
     (pt === "!" && isUnaryBangRunAt(tokens, prevIdx)) ||
     ((pt === "+" || pt === "-") && !isPostfixIncDecAt(tokens, prevIdx)) ||
     (pt === ">" && !isClosingNonCastGenericAnglesAt(tokens, prevIdx))
