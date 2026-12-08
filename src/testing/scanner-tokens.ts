@@ -1705,6 +1705,50 @@ function isTypeOrInterfaceBraceAt(
   return false;
 }
 
+const NON_OPERAND_END_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "case",
+  "in",
+  "instanceof",
+  "else",
+  "do",
+  "export",
+  "const",
+  "var",
+]);
+
+// False only when `tok` can never end an operand, so a following `as`/`satisfies` must be an
+// identifier. Every other token (including `)`, `]`, `}`, postfix `++`/`--` and sloppy-mode
+// contextual words such as `of`, `async` or `let`) may end an operand, and `as` is then treated
+// as the assertion operator.
+function canEndOperandBeforeAsAt(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
+  if (!tok) return false;
+  if (tok.kind === "punc") {
+    const before = tokens[idx - 1];
+    const isIncDecPair =
+      (tok.text === "+" || tok.text === "-") &&
+      before?.text === tok.text &&
+      before.pos + 1 === tok.pos;
+    return (
+      isIncDecPair ||
+      tok.text === ")" ||
+      tok.text === "]" ||
+      tok.text === "}" ||
+      tok.text === "!" ||
+      tok.text === ">" ||
+      tok.isTemplate === true
+    );
+  }
+  if (tok.kind === "id") return !NON_OPERAND_END_KEYWORDS.has(tok.text);
+  return true;
+}
+
 function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx: number): boolean {
   const prevTok = tokens[prevIdx];
   if (!prevTok) return false;
@@ -1712,32 +1756,21 @@ function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx
   if (pt === ":") return !isCaseClauseColonAt(tokens, prevIdx);
   const pre = tokens[prevIdx - 1]?.text;
   const isUnprefixed = pre !== "." && pre !== "?." && pre !== "#";
-  const isTypePrefixBeforeOp =
-    pre === ":" ||
-    pre === "|" ||
-    pre === "&" ||
-    pre === "?" ||
-    pre === "<" ||
-    pre === "(" ||
-    pre === "[" ||
-    pre === "," ||
-    pre === "=>" ||
-    pre === "extends" ||
-    pre === "keyof" ||
-    pre === "readonly" ||
-    pre === "as" ||
-    pre === "satisfies";
-  const prePre = tokens[prevIdx - 2]?.text;
+  // Fail closed: continuing only makes the next line count as runtime code, so every ambiguous
+  // type-operator word continues. A runtime variable named keyof/readonly/unique/infer at a line
+  // end before a typed `let` is a known, accepted false positive (r74).
+  const preTok = tokens[prevIdx - 1];
   return (
     ((pt === "as" || pt === "satisfies") &&
       isUnprefixed &&
-      canOpenTypeAssertionAt(tokens, prevIdx)) ||
-    (isTypePrefixBeforeOp &&
-      (pt === "keyof" || pt === "readonly" || pt === "unique" || pt === "infer")) ||
+      !prevTok.lineBreakBefore &&
+      canEndOperandBeforeAsAt(tokens, prevIdx - 1)) ||
+    (isUnprefixed && (pt === "keyof" || pt === "readonly" || pt === "unique" || pt === "infer")) ||
     (isUnprefixed && pt === "extends") ||
     (pt === "is" &&
-      tokens[prevIdx - 1]?.kind === "id" &&
-      (prePre === ":" || prePre === "asserts")) ||
+      isUnprefixed &&
+      !prevTok.lineBreakBefore &&
+      (preTok?.kind === "id" || preTok?.text === "this")) ||
     pt === "=" ||
     pt === "," ||
     pt === "?" ||
