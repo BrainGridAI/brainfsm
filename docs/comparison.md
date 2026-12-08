@@ -205,6 +205,12 @@ export function evaluateRobotStep(
 ```ts
 import { createMachine, findTransition } from "@zag-js/core";
 
+interface ZagResearchCtx {
+  readonly synthAttempts: number;
+}
+
+const canRetrySynth = (ctx: ZagResearchCtx): boolean => ctx.synthAttempts < 3;
+
 export const zagResearchMachine = createMachine({
   initialState: () => "DRAFT",
   states: {
@@ -215,7 +221,7 @@ export const zagResearchMachine = createMachine({
     SYNTHESIZING: {
       on: {
         SYNTH_OK: { target: "COMPLETED" },
-        SYNTH_FAILED: [{ target: "SYNTHESIZING" }, { target: "FAILED" }],
+        SYNTH_FAILED: [{ target: "SYNTHESIZING", guard: "canRetrySynth" }, { target: "FAILED" }],
         CANCEL: { target: "CANCELLED" },
       },
     },
@@ -225,10 +231,20 @@ export const zagResearchMachine = createMachine({
   },
 });
 
-export function evaluateZagStep(status: string, event: string): string | undefined {
+export function evaluateZagStep(
+  status: string,
+  event: string,
+  ctx: ZagResearchCtx,
+): string | undefined {
   const res = findTransition(zagResearchMachine, status, event);
-  const branch = Array.isArray(res?.transitions) ? res.transitions[0] : res?.transitions;
-  return branch?.target;
+  if (!res?.transitions) return undefined;
+  const branches = Array.isArray(res.transitions) ? res.transitions : [res.transitions];
+  for (const branch of branches) {
+    if (!branch.guard || (branch.guard === "canRetrySynth" && canRetrySynth(ctx))) {
+      return branch.target;
+    }
+  }
+  return undefined;
 }
 ```
 

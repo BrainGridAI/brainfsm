@@ -22,16 +22,35 @@ export const TOP_LEVEL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
   "if",
   "for",
   "while",
+  "do",
   "switch",
   "try",
   "return",
   "throw",
+  "break",
+  "continue",
+  "debugger",
+]);
+
+const EXPRESSION_CONTINUATION_KEYWORDS: ReadonlySet<string> = new Set([
+  "in",
+  "instanceof",
+  "as",
+  "satisfies",
+  "extends",
+  "is",
+  "asserts",
 ]);
 
 export function isArrowStatementEndToken(tok: CodeToken | undefined): boolean {
   if (tok === undefined) return true;
   if (tok.text === ";") return true;
-  return tok.kind === "id" && TOP_LEVEL_BOUNDARY_KEYWORDS.has(tok.text);
+  if (tok.kind === "id" && TOP_LEVEL_BOUNDARY_KEYWORDS.has(tok.text)) return true;
+  if (tok.lineBreakBefore) {
+    if (tok.kind === "id" && !EXPRESSION_CONTINUATION_KEYWORDS.has(tok.text)) return true;
+    if (tok.text === "{" || tok.text === "@" || tok.text === "~" || tok.text === "!") return true;
+  }
+  return false;
 }
 
 export function tokenizeCleanCode(
@@ -53,8 +72,15 @@ export function tokenizeCleanCode(
 
   while (i < n) {
     const ch = code[i] ?? "";
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
-      if (ch === "\r" || ch === "\n") {
+    if (
+      ch === " " ||
+      ch === "\t" ||
+      ch === "\r" ||
+      ch === "\n" ||
+      ch === "\u2028" ||
+      ch === "\u2029"
+    ) {
+      if (ch === "\r" || ch === "\n" || ch === "\u2028" || ch === "\u2029") {
         sawLineBreak = true;
       }
       i++;
@@ -65,7 +91,8 @@ export function tokenizeCleanCode(
       const quote = ch;
       i++;
       while (i < n && code[i] !== quote) {
-        if (code[i] === "\r" || code[i] === "\n") {
+        const strCh = code[i];
+        if (strCh === "\r" || strCh === "\n" || strCh === "\u2028" || strCh === "\u2029") {
           sawLineBreak = true;
         }
         i++;

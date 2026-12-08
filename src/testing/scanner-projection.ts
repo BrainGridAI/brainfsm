@@ -10,6 +10,23 @@ const OBJECT_PROTO_KEY_SET: ReadonlySet<string> = new Set(
   Object.getOwnPropertyNames(Object.prototype),
 );
 
+const TYPE_ASSERTION_CONTINUATION_PREV: ReadonlySet<string> = new Set([
+  "as",
+  "satisfies",
+  "|",
+  "&",
+  "extends",
+  "?",
+  ":",
+  "=>",
+  "keyof",
+  "typeof",
+  "readonly",
+  "infer",
+  "unique",
+  ".",
+]);
+
 interface ParsedParamSpec {
   readonly ok: boolean;
   readonly rootParam: string | null;
@@ -866,7 +883,7 @@ function extractArrowReturnedObjectRange(
         }
         if (
           ad === 0 &&
-          !(st === "const" && tokens[scan - 1]?.text === "as") &&
+          !TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "") &&
           isArrowStatementEndToken(tokens[scan])
         ) {
           break;
@@ -1223,7 +1240,7 @@ function parseFunctionExprProjectionFromRhs(
       }
       if (
         ad === 0 &&
-        !(st === "const" && tokens[scan - 1]?.text === "as") &&
+        !TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "") &&
         isArrowStatementEndToken(tokens[scan])
       ) {
         break;

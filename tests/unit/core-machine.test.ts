@@ -1323,5 +1323,41 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       expect(cm.transition("A", "GO", { id: "r-1", fence: 3 }).ok).toBe(true);
     }
     expect(registry[2]?.isTerminal("B")).toBe(true);
+
+    // Non-string untyped JS `to`, `initial`, `terminal`, and `shared.from` report machine name and exact field/branch location (R1)
+    expect(() =>
+      defineMachine({
+        name: "orders",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{} as never] }, B: {} },
+      }),
+    ).toThrowError(/\[orders\] unknown state ""A"\."GO"\[0\]"/);
+    expect(() =>
+      defineMachine({
+        name: "orders",
+        events: { GO: null },
+        initial: 5 as never,
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      }),
+    ).toThrowError(/\[orders\] unknown state "initial"/);
+    expect(() =>
+      defineMachine({
+        name: "orders",
+        events: { GO: null },
+        initial: "A",
+        terminal: [null as never],
+        transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+      }),
+    ).toThrowError(/\[orders\] unknown state "terminal"/);
+    expect(() =>
+      defineMachine({
+        name: "orders",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: {}, B: {} },
+        shared: [{ from: [5 as never], on: { GO: [{ to: "B" }] } }],
+      }),
+    ).toThrowError(/\[orders\] unknown state "shared"/);
   });
 });

@@ -531,6 +531,13 @@ export const r = createRunner(m, {
     for (const [id, code] of snippets.entries()) {
       virtualFiles.set(resolve(virtualDir, `${id}.ts`), code);
     }
+    // Verify makeSqliteAdapter accepts a real node:sqlite DatabaseSync instance under strict TypeScript
+    virtualFiles.set(
+      resolve(virtualDir, "adapter-sqlite-driver-bind.ts"),
+      `import { DatabaseSync } from "node:sqlite";
+       import { makeSqliteAdapter } from "./adapter-sqlite.js";
+       export const boundSqliteAdapter = makeSqliteAdapter(new DatabaseSync(":memory:"));`,
+    );
 
     // Also extract and typecheck Quickstart blocks 1-4 from README.md (and run correlation scan on Quickstart block 1)
     const quickstartSection =
@@ -802,6 +809,81 @@ export const r = createRunner(m, {
     expect(robotMod.evaluateRobotStep("QUEUED", "CLAIMED", 0)).toBe("DISPATCHING");
     expect(robotMod.evaluateRobotStep("SYNTHESIZING", "SYNTH_FAILED", 1)).toBe("SYNTHESIZING");
     expect(robotMod.evaluateRobotStep("SYNTHESIZING", "SYNTH_FAILED", 3)).toBe("FAILED");
+
+    // Execute the docs/comparison.md Zag snippet to prove SYNTH_FAILED guard reaches FAILED at synthAttempts >= 3
+    const zagCompSrc = [...comparisonFiles.values()].find((s) => s.includes("evaluateZagStep"));
+    expect(zagCompSrc).toBeDefined();
+    const zagCompBundle = buildSync({
+      stdin: {
+        contents: zagCompSrc ?? "",
+        resolveDir: ROOT,
+        sourcefile: "comparison-zag-exec.ts",
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      write: false,
+    });
+    const zagMod = (await import(
+      `data:text/javascript;base64,${Buffer.from(zagCompBundle.outputFiles[0]?.text ?? "").toString("base64")}`
+    )) as {
+      evaluateZagStep: (
+        s: string,
+        ev: string,
+        ctx: { readonly synthAttempts: number },
+      ) => string | undefined;
+    };
+    expect(zagMod.evaluateZagStep("QUEUED", "CLAIMED", { synthAttempts: 0 })).toBe("DISPATCHING");
+    expect(zagMod.evaluateZagStep("SYNTHESIZING", "SYNTH_FAILED", { synthAttempts: 2 })).toBe(
+      "SYNTHESIZING",
+    );
+    expect(zagMod.evaluateZagStep("SYNTHESIZING", "SYNTH_FAILED", { synthAttempts: 3 })).toBe(
+      "FAILED",
+    );
+
+    // Execute the README node:sqlite recipe against a real in-memory DatabaseSync instance
+    const { DatabaseSync } = await import("node:sqlite");
+    const sqliteSource = (snippets.get("adapter-sqlite") ?? "")
+      .replace('from "brainfsm"', 'from "./dist/index.mjs"')
+      .replace('from "brainfsm/runner"', 'from "./dist/runner/index.mjs"');
+    const sqliteBundle = buildSync({
+      stdin: {
+        contents: `${sqliteSource}\nimport { createRunner } from "./dist/runner/index.mjs";\nexport function makeSqliteTaskRunner(db: Parameters<typeof makeSqliteAdapter>[0]) { return createRunner(sqliteTaskMachine, { adapter: makeSqliteAdapter(db), effects: {} }); }`,
+        resolveDir: ROOT,
+        sourcefile: "adapter-sqlite-exec.ts",
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      write: false,
+    });
+    const sqliteMod = (await import(
+      `data:text/javascript;base64,${Buffer.from(sqliteBundle.outputFiles[0]?.text ?? "").toString("base64")}`
+    )) as {
+      makeSqliteTaskRunner: (db: InstanceType<typeof DatabaseSync>) => {
+        dispatchOrThrow: (
+          key: { tenantId: string; id: string },
+          event: "START" | "CLOSE",
+        ) => Promise<{ to: string; row: { status: string; version: number } }>;
+      };
+    };
+    const memDb = new DatabaseSync(":memory:");
+    try {
+      memDb.exec(
+        "CREATE TABLE tasks (id TEXT NOT NULL, tenant_id TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (tenant_id, id))",
+      );
+      memDb
+        .prepare("INSERT INTO tasks (id, tenant_id, status, version) VALUES (?, ?, ?, ?)")
+        .run("t1", "org_1", "OPEN", 1);
+      const sqliteRunner = sqliteMod.makeSqliteTaskRunner(memDb);
+      const started = await sqliteRunner.dispatchOrThrow({ tenantId: "org_1", id: "t1" }, "START");
+      expect(started.to).toBe("IN_PROGRESS");
+      expect(started.row.version).toBe(2);
+    } finally {
+      memDb.close();
+    }
 
     // Execute the README durable-workflow recipe against a crash-before-checkpoint replay harness
     const wfSource = (snippets.get("adapter-workflow") ?? "")

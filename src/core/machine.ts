@@ -93,9 +93,9 @@ export function defineMachine<
       stateLookup[st] = i;
     });
 
-    const reqState = (st: unknown): State => {
+    const reqState = (st: unknown, at: string): State => {
       if (typeof st !== "string" || stateLookup[st] === undefined) {
-        throw fail(`unknown state "${typeof st === "string" ? st : "?"}"`);
+        throw fail(`unknown state "${typeof st === "string" ? st : at}"`);
       }
       return st as State;
     };
@@ -110,14 +110,14 @@ export function defineMachine<
       return m !== null;
     });
 
-    const initialState = reqState(own(config, "initial"));
+    const initialState = reqState(own(config, "initial"), "initial");
 
     const terminalSet = new Set<string>();
     const rawTerminal = own(config, "terminal");
     if (rawTerminal !== undefined) {
       const termSnap = snapArr(rawTerminal);
       if (!termSnap) throw inv("terminal");
-      for (const term of termSnap) terminalSet.add(reqState(term));
+      for (const term of termSnap) terminalSet.add(reqState(term, "terminal"));
     }
 
     const E = eventList.length;
@@ -155,7 +155,7 @@ export function defineMachine<
 
       const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
         const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
-        const toState = reqState(own(rawBranch, "to"));
+        const toState = reqState(own(rawBranch, "to"), loc);
         const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
           rawBranch,
           "guard",
@@ -218,7 +218,7 @@ export function defineMachine<
         const fromSnap = snapArr(own(block, "from"));
         const rawOn = own(block, "on");
         if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-        for (const f of fromSnap) installMap(reqState(f), rawOn, true);
+        for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, true);
       }
     }
 
@@ -249,28 +249,27 @@ export function defineMachine<
       const direct = unconditionalCells[cellIdx];
       if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
       const branches = cells[cellIdx];
-      if (branches === undefined) {
-        return failCells[cellIdx] as TransitionFailure<State, Ev>;
-      }
-      let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
-      for (const b of branches) {
-        const guardFn = b.guard;
-        if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
-        try {
-          input ??= freeze({ ctx, event, payload: payloadVal });
-          const ok: unknown = guardFn(input);
-          if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
-          if (ok !== false) {
-            try {
-              if (toStr.call(ok) === "[object Promise]") {
-                (ok as Promise<unknown>).catch(() => {});
-              }
-            } catch {}
-            throw new TypeError("non-boolean guard");
+      if (branches) {
+        let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
+        for (const b of branches) {
+          const guardFn = b.guard;
+          if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
+          try {
+            input ??= freeze({ ctx, event, payload: payloadVal });
+            const ok: unknown = guardFn(input);
+            if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
+            if (ok !== false) {
+              try {
+                if (toStr.call(ok) === "[object Promise]") {
+                  (ok as Promise<unknown>).catch(() => {});
+                }
+              } catch {}
+              throw new TypeError("non-boolean guard");
+            }
+          } catch (err) {
+            onGuardErr?.(err);
+            break;
           }
-        } catch (err) {
-          if (onGuardErr) onGuardErr(err);
-          return failCells[cellIdx] as TransitionFailure<State, Ev>;
         }
       }
       return failCells[cellIdx] as TransitionFailure<State, Ev>;

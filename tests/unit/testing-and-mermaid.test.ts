@@ -4746,5 +4746,60 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         }
       }
     });
+
+    it("accepts semicolon-free projection declarations before ASI expression statements and reports unreadable directories cleanly", async () => {
+      const { chmodSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+      const { join, resolve } = await import("node:path");
+
+      // Valid semicolon-free arrow, multiline `as` assertion, block arrow, and CJS exports followed by expression statements
+      for (const validSource of [
+        `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nvoid 0;\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "brainfsm"\nfunction sideEffect() {}\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nsideEffect()\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id }) as\n  Record<string, string>\nvoid 0\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nvoid 0\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+      ]) {
+        const file = validSource.startsWith("const { defineMachine }") ? "valid.cjs" : "valid.ts";
+        const report = scanCorrelatedMachinesInSource(file, validSource);
+        expect(report.checkedMachines).toBe(1);
+        expect(report.offences).toEqual([]);
+      }
+
+      // Multiline expression continuations (`||`, `? :`, `in`, `instanceof`, `[k]`, `(arg)`, tagged template) remain rejected
+      for (const invalidTail of [
+        "|| bad(ctx)",
+        "? bad(ctx) : ({ runId: ctx.id })",
+        "in evilMap",
+        "instanceof EvilClass",
+        "[leak(ctx)]",
+        "(leak(ctx))",
+        "`tagged`",
+      ]) {
+        const badSource = `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: any) => ({ runId: ctx.id })\n  ${invalidTail}\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`;
+        const badReport = scanCorrelatedMachinesInSource("invalid-tail.ts", badSource);
+        expect(badReport.offences.length).toBeGreaterThan(0);
+      }
+
+      // Unreadable subdirectory under rootDir produces a structured fail-closed offence rather than raw EACCES
+      if (
+        process.platform !== "win32" &&
+        typeof process.getuid === "function" &&
+        process.getuid() !== 0
+      ) {
+        const tmpRoot = resolve(process.cwd(), ".context", "test-unreadable-subdir");
+        const lockedDir = join(tmpRoot, "locked");
+        rmSync(tmpRoot, { recursive: true, force: true });
+        mkdirSync(lockedDir, { recursive: true });
+        writeFileSync(join(lockedDir, "hidden.ts"), "export const x = 1;\n", "utf8");
+        chmodSync(lockedDir, 0o000);
+        try {
+          await expect(assertCorrelatedMachines({ rootDir: tmpRoot })).rejects.toThrowError(
+            /unreadable.*directory/,
+          );
+        } finally {
+          chmodSync(lockedDir, 0o755);
+          rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }
+    });
   });
 });

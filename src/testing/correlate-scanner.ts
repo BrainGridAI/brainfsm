@@ -2985,11 +2985,33 @@ export async function scanCorrelatedMachines(
   await getTsPathsForDir(rootReal);
 
   async function walk(dir: string): Promise<void> {
-    const dirReal = await realpath(dir);
+    let dirReal: string;
+    try {
+      dirReal = await realpath(dir);
+    } catch {
+      const relDir = relative(rootReal, dir).split(sep).join("/") || ".";
+      allOffences.push({
+        file: relDir,
+        machineName: "<fs>",
+        reason: "unreadable or unresolvable directory encountered during correlation scan",
+      });
+      return;
+    }
     if (visitedDirs.has(dirReal)) return;
     visitedDirs.add(dirReal);
 
-    const entries = await readdir(dir, { withFileTypes: true });
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      const relDir = relative(rootReal, dir).split(sep).join("/") || ".";
+      allOffences.push({
+        file: relDir,
+        machineName: "<fs>",
+        reason: "unreadable directory encountered during correlation scan",
+      });
+      return;
+    }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     for (const entry of entries) {
@@ -4346,7 +4368,7 @@ export async function scanCorrelatedMachines(
   for (const [realP, mod] of loadedModules) {
     if (mod.discoveredInRoot && !mod.excludedByRule) continue;
     if (mod.excludedByRule) {
-      // Explicit user `exclude` suppresses non-brainfsm helpers, while still auditing excluded modules that touch `brainfsm`
+      // Explicit user `exclude` skips unreachable files under that glob, while still auditing reachable excluded modules that touch `brainfsm`
       if (brainfsmTouchingRealPaths.has(realP)) {
         externalTouchedRealPaths.add(realP);
       }
