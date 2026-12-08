@@ -1776,11 +1776,16 @@ function isRuntimeColonBeforeArrow(
         continue;
       }
     }
-    if (pt === ";" || pt === "{" || pt === ":") return true;
+    if (pt === ";" || pt === "{") return true;
+    if (pt === ":" || pt === "?") continue;
     const prevTxt = tokens[p - 1]?.text;
     const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
-    if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var" || pt === "using")) {
+    if (isUnprefixed && pt === "using" && !tokens[p + 1]?.lineBreakBefore) {
       return false;
+    }
+    if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var")) {
+      if (isStmtBoundaryKeywordAt(tokens, p)) return false;
+      continue;
     }
     if (isUnprefixed && isStmtBoundaryKeywordAt(tokens, p)) {
       return true;
@@ -3796,8 +3801,34 @@ export function collectTypeTokenIndices(
     "false",
   ]);
 
-  const isTypeContinuationToken = (txt: string | undefined): boolean =>
-    txt === "|" || txt === "&" || txt === "?" || txt === ":" || txt === "extends" || txt === "<";
+  const doesPrevContinueTypeLine = (txt: string | undefined): boolean =>
+    txt === "|" ||
+    txt === "&" ||
+    txt === "?" ||
+    txt === ":" ||
+    txt === "extends" ||
+    txt === "<" ||
+    txt === "=>" ||
+    txt === "keyof" ||
+    txt === "typeof" ||
+    txt === "readonly" ||
+    txt === "unique" ||
+    txt === "infer" ||
+    txt === "is" ||
+    txt === "new" ||
+    txt === "abstract" ||
+    txt === ".";
+
+  const doesNextContinueTypeLine = (
+    prevTxt: string | undefined,
+    txt: string | undefined,
+  ): boolean =>
+    txt === "|" ||
+    txt === "&" ||
+    txt === "?" ||
+    txt === ":" ||
+    txt === "." ||
+    (txt === "=>" && prevTxt === ")");
 
   const isExprContinuationTokenAt = (prevIdx: number): boolean => {
     const txt = tokens[prevIdx]?.text;
@@ -3970,8 +4001,8 @@ export function collectTypeTokenIndices(
             if (
               k > eqIdx + 1 &&
               hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-              !isTypeContinuationToken(tokens[k - 1]?.text) &&
-              !isTypeContinuationToken(kt)
+              !doesPrevContinueTypeLine(tokens[k - 1]?.text) &&
+              !doesNextContinueTypeLine(tokens[k - 1]?.text, kt)
             ) {
               break;
             }
@@ -4357,8 +4388,8 @@ export function collectTypeTokenIndices(
                       if (
                         fk > m + 1 &&
                         hasNewlineBetween(tokens[fk - 1], tokens[fk]) &&
-                        !isTypeContinuationToken(tokens[fk - 1]?.text) &&
-                        !isTypeContinuationToken(fkt)
+                        !doesPrevContinueTypeLine(tokens[fk - 1]?.text) &&
+                        !doesNextContinueTypeLine(tokens[fk - 1]?.text, fkt)
                       ) {
                         break;
                       }
@@ -4382,7 +4413,17 @@ export function collectTypeTokenIndices(
       }
     }
 
-    if (t === "const" || t === "let" || t === "var") {
+    if (
+      t === "const" ||
+      t === "let" ||
+      t === "var" ||
+      (t === "using" &&
+        prev !== "." &&
+        prev !== "?." &&
+        prev !== "#" &&
+        !tokens[i + 1]?.lineBreakBefore) ||
+      t === ","
+    ) {
       let colonIdx = -1;
       if (tokens[i + 1]?.kind === "id") {
         if (tokens[i + 2]?.text === ":") colonIdx = i + 2;
@@ -4394,7 +4435,7 @@ export function collectTypeTokenIndices(
           colonIdx = closePat + 1;
         }
       }
-      if (colonIdx !== -1) {
+      if (colonIdx !== -1 && (t !== "," || !isRuntimeColonBeforeArrow(tokens, colonIdx))) {
         let bd = 0;
         let pd = 0;
         let kd = 0;
@@ -4426,8 +4467,8 @@ export function collectTypeTokenIndices(
             if (
               k > colonIdx + 1 &&
               hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-              !isTypeContinuationToken(tokens[k - 1]?.text) &&
-              !isTypeContinuationToken(kt)
+              !doesPrevContinueTypeLine(tokens[k - 1]?.text) &&
+              !doesNextContinueTypeLine(tokens[k - 1]?.text, kt)
             ) {
               break;
             }
@@ -4650,8 +4691,8 @@ export function collectTypeTokenIndices(
           if (
             k > closeP + 2 &&
             hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-            !isTypeContinuationToken(tokens[k - 1]?.text) &&
-            !isTypeContinuationToken(kt) &&
+            !doesPrevContinueTypeLine(tokens[k - 1]?.text) &&
+            !doesNextContinueTypeLine(tokens[k - 1]?.text, kt) &&
             kt !== "{" &&
             kt !== "=>"
           ) {
