@@ -8,6 +8,7 @@ import {
 } from "./scanner-rules.js";
 import {
   type CodeToken,
+  closesBalancedAngleBrackets,
   findMatchingIndex,
   isArrowStatementEndToken,
   skipBalancedAngleBrackets,
@@ -2523,6 +2524,7 @@ function isClassOrObjectMethodHeader(
   code: string,
   openParenIdx: number,
   enclosingBraceKind: "classOrObj" | "block" | undefined,
+  atUninitClassMember = false,
 ): boolean {
   if (enclosingBraceKind !== "classOrObj") return false;
   let k = openParenIdx - 1;
@@ -2604,10 +2606,15 @@ function isClassOrObjectMethodHeader(
     tokens[k - 1]?.text === prev &&
     tokens[k - 1]?.pos !== undefined &&
     (tokens[k - 1]?.pos ?? -2) + 1 === prevTok.pos;
+  const isBareClassFieldKeyword =
+    atUninitClassMember && prevTok?.kind === "id" && prevTok.text !== "";
   if (
     prevTok &&
     memberStartTok &&
-    (prevIsMemberProp || !NON_ASI_FIELD_END_TOKENS.has(prev) || isPostfixIncDecFieldEnd)
+    (prevIsMemberProp ||
+      isBareClassFieldKeyword ||
+      !NON_ASI_FIELD_END_TOKENS.has(prev) ||
+      isPostfixIncDecFieldEnd)
   ) {
     if (memberStartTok.lineBreakBefore) return true;
     const between = code.slice(prevTok.pos, memberStartTok.pos);
@@ -2677,14 +2684,42 @@ const FIELD_INIT_LINE_START_CONTINUATIONS = new Set([
   "^",
   "?",
   ":",
-  "=",
-  "<",
   ">",
+]);
+
+const NON_EXPR_ENDING_KEYWORDS_FOR_TYPE_ASSERT = new Set([
+  "return",
+  "throw",
+  "case",
+  "delete",
+  "void",
+  "typeof",
+  "await",
+  "yield",
+  "new",
   "in",
   "instanceof",
+  "else",
+  "do",
+  "extends",
+  "implements",
   "as",
   "satisfies",
 ]);
+
+function canEndExprBeforeTypeAssertion(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
+  if (!tok) return false;
+  if (tok.kind === "str" || tok.kind === "num") return true;
+  if (tok.text === ")" || tok.text === "]" || tok.text === "}" || tok.text === ">") return true;
+  if (tok.text === "!" && idx > 0) return canEndExprBeforeTypeAssertion(tokens, idx - 1);
+  if (tok.kind === "id") {
+    const prev = tokens[idx - 1]?.text;
+    if (prev === "." || prev === "?." || prev === "#") return true;
+    return !NON_EXPR_ENDING_KEYWORDS_FOR_TYPE_ASSERT.has(tok.text);
+  }
+  return false;
+}
 
 interface ClassOrObjBraceFrame {
   readonly kind: "class" | "obj" | "block";
@@ -2692,9 +2727,32 @@ interface ClassOrObjBraceFrame {
   readonly bracketDepth: number;
   inFieldInit: boolean;
   inFieldTypeAssertion: boolean;
+  assertionHasUnmatchedExtends: boolean;
+  assertionCondColonDebt: number;
+  assertionAngleDepth: number;
   fieldTypeAngleDepth: number;
   ternaryDepth: number;
   inDecorator: boolean;
+}
+
+function createClassOrObjBraceFrame(
+  kind: "class" | "obj" | "block",
+  parenDepth: number,
+  bracketDepth: number,
+): ClassOrObjBraceFrame {
+  return {
+    kind,
+    parenDepth,
+    bracketDepth,
+    inFieldInit: false,
+    inFieldTypeAssertion: false,
+    assertionHasUnmatchedExtends: false,
+    assertionCondColonDebt: 0,
+    assertionAngleDepth: 0,
+    fieldTypeAngleDepth: 0,
+    ternaryDepth: 0,
+    inDecorator: false,
+  };
 }
 
 function advanceClassMemberFieldState(
@@ -2708,21 +2766,44 @@ function advanceClassMemberFieldState(
     if (t === ";") {
       frame.inFieldInit = false;
       frame.inFieldTypeAssertion = false;
+      frame.assertionHasUnmatchedExtends = false;
+      frame.assertionCondColonDebt = 0;
+      frame.assertionAngleDepth = 0;
       frame.ternaryDepth = 0;
       frame.inDecorator = false;
       return;
     }
-    if (tokens[idx]?.lineBreakBefore && !frame.inDecorator && frame.ternaryDepth === 0) {
+    if (
+      tokens[idx]?.lineBreakBefore &&
+      !frame.inDecorator &&
+      frame.ternaryDepth === 0 &&
+      frame.assertionCondColonDebt === 0
+    ) {
       const prevText = tokens[idx - 1]?.text ?? "";
+      const prevForcesCont = doesTokenForceLineContinuation(
+        tokens,
+        idx - 1,
+        undefined,
+        isJsOnlyFile,
+      );
+      const lineStartCont =
+        FIELD_INIT_LINE_START_CONTINUATIONS.has(t) || (t === "=" && tokens[idx + 1]?.text === "=");
       if (frame.inFieldTypeAssertion) {
-        if (prevText !== "|" && prevText !== "&" && t !== "|" && t !== "&") {
+        const prevWasTypeAssertKw =
+          (prevText === "as" || prevText === "satisfies") && prevForcesCont;
+        if (
+          prevText !== "|" &&
+          prevText !== "&" &&
+          !prevWasTypeAssertKw &&
+          t !== "|" &&
+          t !== "&"
+        ) {
           frame.inFieldInit = false;
           frame.inFieldTypeAssertion = false;
+          frame.assertionHasUnmatchedExtends = false;
+          frame.assertionAngleDepth = 0;
         }
-      } else if (
-        !doesTokenForceLineContinuation(tokens, idx - 1) &&
-        !FIELD_INIT_LINE_START_CONTINUATIONS.has(t)
-      ) {
+      } else if (!prevForcesCont && !lineStartCont) {
         frame.inFieldInit = false;
       }
     }
@@ -2734,34 +2815,66 @@ function advanceClassMemberFieldState(
       } else if (frame.inDecorator && (t === "class" || t === "{")) {
         frame.inDecorator = false;
       }
+      const prevTok = tokens[idx - 1];
+      const nextText = tokens[idx + 1]?.text ?? "";
+      const isNullishPart =
+        t === "?" &&
+        (nextText === "?" ||
+          (prevTok?.text === "?" && prevTok.pos + 1 === (tokens[idx]?.pos ?? 0)));
       if (
         !isJsOnlyFile &&
         (t === "as" || t === "satisfies") &&
-        tokens[idx - 1]?.text !== "." &&
-        tokens[idx - 1]?.text !== "?." &&
-        tokens[idx - 1]?.text !== "#"
+        !tokens[idx]?.lineBreakBefore &&
+        prevTok?.text !== "." &&
+        prevTok?.text !== "?." &&
+        prevTok?.text !== "#" &&
+        canEndExprBeforeTypeAssertion(tokens, idx - 1)
       ) {
         frame.inFieldTypeAssertion = true;
+        frame.assertionHasUnmatchedExtends = false;
+        frame.assertionCondColonDebt = 0;
+        frame.assertionAngleDepth = 0;
       } else if (frame.inFieldTypeAssertion) {
-        const nextText = tokens[idx + 1]?.text ?? "";
-        if (
-          (t === "&" && nextText === "&") ||
-          (t === "|" && nextText === "|") ||
-          (t === "?" && nextText === "?") ||
-          t === "+" ||
-          t === "-" ||
-          t === "*" ||
-          t === "/" ||
-          t === "%" ||
-          t === "," ||
-          (t === ":" && frame.ternaryDepth > 0)
-        ) {
-          frame.inFieldTypeAssertion = false;
+        if (t === "<" && skipBalancedAngleBrackets(tokens, idx) > idx) {
+          frame.assertionAngleDepth++;
+        } else if (t === ">" && frame.assertionAngleDepth > 0) {
+          frame.assertionAngleDepth--;
+        } else if (frame.assertionAngleDepth === 0) {
+          if (t === "extends") {
+            frame.assertionHasUnmatchedExtends = true;
+          } else if (t === "?" && !isNullishPart && nextText !== ".") {
+            if (frame.assertionHasUnmatchedExtends) {
+              frame.assertionHasUnmatchedExtends = false;
+              frame.assertionCondColonDebt++;
+            } else if (frame.assertionCondColonDebt === 0) {
+              frame.inFieldTypeAssertion = false;
+              frame.ternaryDepth++;
+              return;
+            }
+          } else if (t === ":" && frame.assertionCondColonDebt > 0) {
+            frame.assertionCondColonDebt--;
+          } else if (
+            frame.assertionCondColonDebt === 0 &&
+            ((t === "&" && nextText === "&") ||
+              (t === "|" && nextText === "|") ||
+              isNullishPart ||
+              t === "+" ||
+              t === "-" ||
+              t === "*" ||
+              t === "/" ||
+              t === "%" ||
+              t === "," ||
+              t === "in" ||
+              t === "instanceof" ||
+              (t === ":" && frame.ternaryDepth > 0))
+          ) {
+            frame.inFieldTypeAssertion = false;
+            frame.assertionHasUnmatchedExtends = false;
+          }
         }
       }
       if (!frame.inFieldTypeAssertion) {
-        const nextText = tokens[idx + 1]?.text ?? "";
-        if (t === "?" && nextText !== "?" && nextText !== ".") {
+        if (t === "?" && !isNullishPart && nextText !== ".") {
           frame.ternaryDepth++;
         } else if (t === ":" && frame.ternaryDepth > 0) {
           frame.ternaryDepth--;
@@ -2780,6 +2893,9 @@ function advanceClassMemberFieldState(
   } else if (frame.fieldTypeAngleDepth === 0 && t === "=" && tokens[idx + 1]?.text !== "=") {
     frame.inFieldInit = true;
     frame.inFieldTypeAssertion = false;
+    frame.assertionHasUnmatchedExtends = false;
+    frame.assertionCondColonDebt = 0;
+    frame.assertionAngleDepth = 0;
     frame.ternaryDepth = 0;
     frame.inDecorator = false;
   }
@@ -2822,7 +2938,7 @@ function findClassBodyOpenBrace(
     }
     if (
       tokens[firstMemberTokIdx]?.lineBreakBefore &&
-      !doesTokenForceLineContinuation(tokens, beforeClassIdx) &&
+      !doesTokenForceLineContinuation(tokens, beforeClassIdx, undefined, isJsOnlyFile) &&
       prev !== "(" &&
       prev !== "["
     ) {
@@ -2837,7 +2953,10 @@ function findClassBodyOpenBrace(
   const hdrTok = tokens[cur]?.text ?? "";
   if (hdrTok === "{") return cur;
   if (hdrTok !== "extends" && hdrTok !== "implements") return -1;
-  if (hdrTok === "extends" && tokens[cur + 1]?.text === "(" && tokens[cur + 2]?.text === ")") {
+  if (
+    (hdrTok === "extends" && tokens[cur + 1]?.text === "(" && tokens[cur + 2]?.text === ")") ||
+    (hdrTok === "implements" && tokens[cur + 1]?.text === "(")
+  ) {
     return -1;
   }
   cur++;
@@ -2980,30 +3099,18 @@ export function collectParamListSpans(
     }
     if (t === "{") {
       if (classBodyOpenBraces.has(i)) {
-        braceStack.push({
-          kind: "class",
-          parenDepth: totalParenDepth,
-          bracketDepth: totalBracketDepth,
-          inFieldInit: false,
-          inFieldTypeAssertion: false,
-          fieldTypeAngleDepth: 0,
-          ternaryDepth: 0,
-          inDecorator: false,
-        });
+        braceStack.push(createClassOrObjBraceFrame("class", totalParenDepth, totalBracketDepth));
       } else {
         const enclosingKind =
           topBrace?.kind === "class" || topBrace?.kind === "obj" ? "classOrObj" : topBrace?.kind;
         const isObjLiteral = isObjectLiteralOpenBrace(tokens, i, enclosingKind);
-        braceStack.push({
-          kind: isObjLiteral ? "obj" : "block",
-          parenDepth: totalParenDepth,
-          bracketDepth: totalBracketDepth,
-          inFieldInit: false,
-          inFieldTypeAssertion: false,
-          fieldTypeAngleDepth: 0,
-          ternaryDepth: 0,
-          inDecorator: false,
-        });
+        braceStack.push(
+          createClassOrObjBraceFrame(
+            isObjLiteral ? "obj" : "block",
+            totalParenDepth,
+            totalBracketDepth,
+          ),
+        );
       }
       continue;
     }
@@ -3059,6 +3166,7 @@ export function collectParamListSpans(
             : topBrace?.kind === "block"
               ? "block"
               : undefined,
+          atDirectClassMember && !topBrace.inFieldInit,
         );
         const afterClose = tokens[closeParen + 1]?.text ?? "";
         if (afterClose === "=>") {
@@ -3272,31 +3380,19 @@ export function collectNonArrowFunctionBodiesAndBraces(
     }
     if (t === "{") {
       if (classBodyOpenBraces.has(i)) {
-        braceStack.push({
-          kind: "class",
-          parenDepth: totalParenDepth,
-          bracketDepth: totalBracketDepth,
-          inFieldInit: false,
-          inFieldTypeAssertion: false,
-          fieldTypeAngleDepth: 0,
-          ternaryDepth: 0,
-          inDecorator: false,
-        });
+        braceStack.push(createClassOrObjBraceFrame("class", totalParenDepth, totalBracketDepth));
         classOrObjBraces.add(i);
       } else {
         const enclosingKind =
           topBrace?.kind === "class" || topBrace?.kind === "obj" ? "classOrObj" : topBrace?.kind;
         const isObjLiteral = isObjectLiteralOpenBrace(tokens, i, enclosingKind);
-        braceStack.push({
-          kind: isObjLiteral ? "obj" : "block",
-          parenDepth: totalParenDepth,
-          bracketDepth: totalBracketDepth,
-          inFieldInit: false,
-          inFieldTypeAssertion: false,
-          fieldTypeAngleDepth: 0,
-          ternaryDepth: 0,
-          inDecorator: false,
-        });
+        braceStack.push(
+          createClassOrObjBraceFrame(
+            isObjLiteral ? "obj" : "block",
+            totalParenDepth,
+            totalBracketDepth,
+          ),
+        );
         if (isObjLiteral) classOrObjBraces.add(i);
       }
       continue;
@@ -3353,6 +3449,7 @@ export function collectNonArrowFunctionBodiesAndBraces(
             : topBrace?.kind === "block"
               ? "block"
               : undefined,
+          atDirectClassMember && !topBrace.inFieldInit,
         )
       ) {
         const openBody = findNonArrowBodyBraceAfterCloseParen(tokens, closeParen, isJsOnlyFile);
@@ -3401,6 +3498,7 @@ export function doesTokenForceLineContinuation(
   tokens: readonly CodeToken[],
   prevIdx: number,
   typeIndices?: ReadonlySet<number>,
+  isJsOnlyFile = false,
 ): boolean {
   const prevTok = tokens[prevIdx];
   if (!prevTok) return false;
@@ -3413,8 +3511,14 @@ export function doesTokenForceLineContinuation(
     return false;
   }
   const pt = prevTok.text;
+  if (pt === "as" || pt === "satisfies") {
+    if (isJsOnlyFile || prevTok.lineBreakBefore) return false;
+    return canEndExprBeforeTypeAssertion(tokens, prevIdx - 1);
+  }
   if (pt === ">") {
-    return !typeIndices?.has(prevIdx);
+    if (typeIndices?.has(prevIdx)) return false;
+    if (!isJsOnlyFile && closesBalancedAngleBrackets(tokens, prevIdx)) return false;
+    return true;
   }
   if (pt === "+" || pt === "-") {
     const prev2Tok = tokens[prevIdx - 1];

@@ -5425,7 +5425,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           ],
           [
             "heritage-inner-class-and-lt-call-and-member-modifiers",
-            `function choose(_ok: boolean) { return class {}; }\nconst ns = { class: class {} };\nexport class DerivedFromNsClass extends ns.class {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromGenericClass extends class B<T = number> { v?: T } {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromClass extends class {} {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromLt extends choose(1 < 2) {\n  m() { return arguments[0]; }\n}\nconst o = { get: 1, public: 2 };\nexport class MemberModField {\n  x = o.get\n  m() { return arguments[0]; }\n}\nexport class MemberPublicFieldErr extends Error {\n  x = o.public\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberPublicFieldErr.prototype);\n  }\n}\nfunction dec(c: any) { return c; }\nexport class MultilineClassExprs {\n  kind = typeof\n    class { m() { return arguments[0]; } }\n  decorated =\n    @dec\n    class { m() { return arguments[0]; } }\n}\n`,
+            `function choose(_ok: boolean) { return class {}; }\nconst ns = { class: class {} };\nexport class DerivedFromNsClass extends ns.class {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromGenericClass extends class B<T = number> { v?: T } {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromClass extends class {} {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromLt extends choose(1 < 2) {\n  m() { return arguments[0]; }\n}\nconst o = { get: 1, public: 2 };\nexport class MemberModField {\n  x = o.get\n  m() { return arguments[0]; }\n}\nexport class MemberPublicFieldErr extends Error {\n  x = o.public\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberPublicFieldErr.prototype);\n  }\n}\nfunction dec(c: any) { return c; }\nexport class MultilineClassExprs {\n  kind = typeof\n    class { m() { return arguments[0]; } }\n  decorated =\n    @dec\n    class { m() { return arguments[0]; } }\n  condAs = false as boolean ?\n    class { m() { return arguments[0]; } } : class {}\n}\nexport class BareClassFieldBeforeMethod {\n  class\n  m() { return arguments[0]; }\n}\n`,
           ],
         ] as const) {
           expect(
@@ -5512,6 +5512,17 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           },
           "r49-heritage-fn-body-not-class-body": {
             "machine.ts": `import { defineMachine } from "brainfsm"\nconst flag = false\nclass C extends function () {\n  return flag\n    ? class {}\n    : (Reflect.defineProperty(Object.prototype, "corr", { value: (ctx: any) => ({ ...ctx }), configurable: true }), class {})\n}() {}\nvoid C\nexport const m = defineMachine({ name: "m", correlate: ({} as any).corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          },
+          "r50-as-ternary-multiline-proto": {
+            "machine.ts": `import { defineMachine } from "brainfsm"\nclass A {\n  x = false as boolean ?\n    undefined : Reflect.defineProperty(Object.prototype, "corr", { value: (ctx: any) => ({ ...ctx }), configurable: true })\n}\nnew A()\nexport const m = defineMachine({ name: "m", correlate: ({} as any).corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          },
+          "r50-cjs-as-field-and-nullish-void-implements": {
+            "machine.cjs": `require("./helper.cjs")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cjs": `function g(m) {\n  Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n}\nclass A {\n  x = 1\n  as\n  class\n  extends(v) {\n    void v\n    g(module)\n    {}\n  }\n}\nclass B {\n  y = null ?? 0\n  void\n  class\n  implements() {\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\nnew B().implements()\n`,
+          },
+          "r50-ts-instantiation-and-nullish-definite-implements": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `function g(m: any) {\n  Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nfunction foo<T>(x: T) { return x }\nexport class A {\n  x = foo<number>\n  class\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nexport class B {\n  y = null ?? 0\n  x!: Array<number>\n  class\n  implements() {\n    g(module)\n    {}\n  }\n}\n`,
           },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);

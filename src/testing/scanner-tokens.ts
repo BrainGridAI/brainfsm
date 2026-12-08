@@ -364,6 +364,58 @@ export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx
   return startIdx;
 }
 
+export function closesBalancedAngleBrackets(
+  tokens: readonly CodeToken[],
+  closeIdx: number,
+): boolean {
+  if (
+    closeIdx <= 0 ||
+    closeIdx >= tokens.length ||
+    tokens[closeIdx]?.kind !== "punc" ||
+    tokens[closeIdx]?.text !== ">"
+  ) {
+    return false;
+  }
+  let ad = 0;
+  let bd = 0;
+  let pd = 0;
+  let kd = 0;
+  let steps = 0;
+  for (let j = closeIdx; j >= 0; j--) {
+    if (++steps > 4096) return false;
+    if (tokens[j]?.kind !== "punc") continue;
+    const t = tokens[j]?.text;
+    if (bd === 0 && pd === 0 && kd === 0) {
+      if (t === ";" || t === "{" || t === "(" || t === "[") return false;
+      if (t === ">") {
+        ad++;
+        continue;
+      }
+      if (t === "<") {
+        ad--;
+        if (ad === 0) {
+          const prevTok = tokens[j - 1];
+          const canOpen =
+            prevTok?.kind === "id" ||
+            prevTok?.text === ")" ||
+            prevTok?.text === "]" ||
+            prevTok?.text === "?" ||
+            prevTok?.text === "!";
+          return canOpen && skipBalancedAngleBrackets(tokens, j) === closeIdx + 1;
+        }
+        continue;
+      }
+    }
+    if (t === "}") bd++;
+    else if (t === "{") bd = Math.max(0, bd - 1);
+    else if (t === ")") pd++;
+    else if (t === "(") pd = Math.max(0, pd - 1);
+    else if (t === "]") kd++;
+    else if (t === "[") kd = Math.max(0, kd - 1);
+  }
+  return false;
+}
+
 export function collectTypeTokenIndices(
   tokens: readonly CodeToken[],
   code: string,
@@ -427,10 +479,33 @@ export function collectTypeTokenIndices(
     txt === "?." ||
     txt === "," ||
     txt === "=>" ||
+    txt === "typeof" ||
+    txt === "void" ||
+    txt === "delete" ||
+    txt === "new" ||
     txt === "in" ||
     txt === "instanceof" ||
     txt === "as" ||
     txt === "satisfies";
+
+  const isClassLineStartContinuationToken = (idx: number): boolean => {
+    const txt = tokens[idx]?.text;
+    if (txt === "=") return tokens[idx + 1]?.text === "=";
+    return (
+      txt === "." ||
+      txt === "?." ||
+      txt === "+" ||
+      txt === "-" ||
+      txt === "/" ||
+      txt === "%" ||
+      txt === "|" ||
+      txt === "&" ||
+      txt === "^" ||
+      txt === "?" ||
+      txt === ":" ||
+      txt === ">"
+    );
+  };
 
   const canOpenTypeAnglesAt = (angleIdx: number, rangeStartIdx: number): boolean => {
     if (skipBalancedAngleBrackets(tokens, angleIdx) <= angleIdx) return false;
@@ -571,9 +646,10 @@ export function collectTypeTokenIndices(
           return -1;
         }
         if (
-          hdrTok === "extends" &&
-          tokens[cur + 1]?.text === "(" &&
-          tokens[cur + 2]?.text === ")"
+          (hdrTok === "extends" &&
+            tokens[cur + 1]?.text === "(" &&
+            tokens[cur + 2]?.text === ")") ||
+          (hdrTok === "implements" && tokens[cur + 1]?.text === "(")
         ) {
           return -1;
         }
@@ -701,6 +777,9 @@ export function collectTypeTokenIndices(
           let ckd = 0;
           let inFieldInit = false;
           let inFieldTypeAssertion = false;
+          let assertionHasUnmatchedExtends = false;
+          let assertionCondColonDebt = 0;
+          let assertionAngleDepth = 0;
           let inDecorator = false;
           let ternaryDepth = 0;
           for (let m = openClass + 1; m < closeClass; m++) {
@@ -709,6 +788,9 @@ export function collectTypeTokenIndices(
               if (mt === ";") {
                 inFieldInit = false;
                 inFieldTypeAssertion = false;
+                assertionHasUnmatchedExtends = false;
+                assertionCondColonDebt = 0;
+                assertionAngleDepth = 0;
                 inDecorator = false;
                 ternaryDepth = 0;
                 continue;
@@ -716,15 +798,39 @@ export function collectTypeTokenIndices(
               if (
                 !inDecorator &&
                 ternaryDepth === 0 &&
+                assertionCondColonDebt === 0 &&
                 hasNewlineBetween(tokens[m - 1], tokens[m])
               ) {
                 const prevMt = tokens[m - 1]?.text ?? "";
+                const prevWasProp =
+                  tokens[m - 1]?.kind === "id" &&
+                  (tokens[m - 2]?.text === "." ||
+                    tokens[m - 2]?.text === "?." ||
+                    tokens[m - 2]?.text === "#");
+                const prevWasTypeAssertOp =
+                  (prevMt === "as" || prevMt === "satisfies") &&
+                  !prevWasProp &&
+                  !hasNewlineBetween(tokens[m - 2], tokens[m - 1]) &&
+                  isExprEndingToken(m - 2);
+                const prevForcesCont =
+                  !prevWasProp &&
+                  (prevMt === "as" || prevMt === "satisfies"
+                    ? prevWasTypeAssertOp
+                    : isExprContinuationToken(prevMt));
                 if (inFieldTypeAssertion) {
-                  if (prevMt !== "|" && prevMt !== "&" && mt !== "|" && mt !== "&") {
+                  if (
+                    prevMt !== "|" &&
+                    prevMt !== "&" &&
+                    !prevWasTypeAssertOp &&
+                    mt !== "|" &&
+                    mt !== "&"
+                  ) {
                     inFieldInit = false;
                     inFieldTypeAssertion = false;
+                    assertionHasUnmatchedExtends = false;
+                    assertionAngleDepth = 0;
                   }
-                } else if (!isExprContinuationToken(prevMt) && !isExprContinuationToken(mt)) {
+                } else if (!prevForcesCont && !isClassLineStartContinuationToken(m)) {
                   inFieldInit = false;
                 }
               }
@@ -734,33 +840,65 @@ export function collectTypeTokenIndices(
                 } else if (inDecorator && (mt === "class" || mt === "{")) {
                   inDecorator = false;
                 }
+                const prevMtTok = tokens[m - 1];
+                const nextMt = tokens[m + 1]?.text ?? "";
+                const isNullishPart =
+                  mt === "?" &&
+                  (nextMt === "?" ||
+                    (prevMtTok?.text === "?" && prevMtTok.pos + 1 === (tokens[m]?.pos ?? 0)));
                 if (
                   (mt === "as" || mt === "satisfies") &&
-                  tokens[m - 1]?.text !== "." &&
-                  tokens[m - 1]?.text !== "?." &&
-                  tokens[m - 1]?.text !== "#"
+                  !hasNewlineBetween(prevMtTok, tokens[m]) &&
+                  prevMtTok?.text !== "." &&
+                  prevMtTok?.text !== "?." &&
+                  prevMtTok?.text !== "#" &&
+                  isExprEndingToken(m - 1)
                 ) {
                   inFieldTypeAssertion = true;
+                  assertionHasUnmatchedExtends = false;
+                  assertionCondColonDebt = 0;
+                  assertionAngleDepth = 0;
                 } else if (inFieldTypeAssertion) {
-                  const nextMt = tokens[m + 1]?.text ?? "";
-                  if (
-                    (mt === "&" && nextMt === "&") ||
-                    (mt === "|" && nextMt === "|") ||
-                    (mt === "?" && nextMt === "?") ||
-                    mt === "+" ||
-                    mt === "-" ||
-                    mt === "*" ||
-                    mt === "/" ||
-                    mt === "%" ||
-                    mt === "," ||
-                    (mt === ":" && ternaryDepth > 0)
-                  ) {
-                    inFieldTypeAssertion = false;
+                  if (mt === "<" && skipBalancedAngleBrackets(tokens, m) > m) {
+                    assertionAngleDepth++;
+                  } else if (mt === ">" && assertionAngleDepth > 0) {
+                    assertionAngleDepth--;
+                  } else if (assertionAngleDepth === 0) {
+                    if (mt === "extends") {
+                      assertionHasUnmatchedExtends = true;
+                    } else if (mt === "?" && !isNullishPart && nextMt !== ".") {
+                      if (assertionHasUnmatchedExtends) {
+                        assertionHasUnmatchedExtends = false;
+                        assertionCondColonDebt++;
+                      } else if (assertionCondColonDebt === 0) {
+                        inFieldTypeAssertion = false;
+                        ternaryDepth++;
+                        continue;
+                      }
+                    } else if (mt === ":" && assertionCondColonDebt > 0) {
+                      assertionCondColonDebt--;
+                    } else if (
+                      assertionCondColonDebt === 0 &&
+                      ((mt === "&" && nextMt === "&") ||
+                        (mt === "|" && nextMt === "|") ||
+                        isNullishPart ||
+                        mt === "+" ||
+                        mt === "-" ||
+                        mt === "*" ||
+                        mt === "/" ||
+                        mt === "%" ||
+                        mt === "," ||
+                        mt === "in" ||
+                        mt === "instanceof" ||
+                        (mt === ":" && ternaryDepth > 0))
+                    ) {
+                      inFieldTypeAssertion = false;
+                      assertionHasUnmatchedExtends = false;
+                    }
                   }
                 }
                 if (!inFieldTypeAssertion) {
-                  const nextMt = tokens[m + 1]?.text ?? "";
-                  if (mt === "?" && nextMt !== "?" && nextMt !== ".") {
+                  if (mt === "?" && !isNullishPart && nextMt !== ".") {
                     ternaryDepth++;
                     continue;
                   }
@@ -784,6 +922,9 @@ export function collectTypeTokenIndices(
               if (mt === ";") {
                 inFieldInit = false;
                 inFieldTypeAssertion = false;
+                assertionHasUnmatchedExtends = false;
+                assertionCondColonDebt = 0;
+                assertionAngleDepth = 0;
                 inDecorator = false;
                 ternaryDepth = 0;
               } else if (
@@ -794,6 +935,9 @@ export function collectTypeTokenIndices(
               ) {
                 inFieldInit = true;
                 inFieldTypeAssertion = false;
+                assertionHasUnmatchedExtends = false;
+                assertionCondColonDebt = 0;
+                assertionAngleDepth = 0;
                 inDecorator = false;
                 ternaryDepth = 0;
               } else if (!inFieldInit && mt === ":") {
