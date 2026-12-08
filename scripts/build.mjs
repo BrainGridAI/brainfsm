@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { builtinModules } from "node:module";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -31,7 +31,7 @@ const NODE_BUILTIN_SET = new Set(
     mod.startsWith("node:") ? [mod, mod.slice(5)] : [mod, `node:${mod}`],
   ),
 );
-const FORBIDDEN_GLOBALS = new Set(["process", "Buffer", "__dirname", "__filename"]);
+const FORBIDDEN_GLOBALS = new Set(["process", "Buffer", "__dirname", "__filename", "global"]);
 const GLOBAL_HOSTS = new Set(["globalThis", "global"]);
 
 function collectTsFiles(dir) {
@@ -119,14 +119,39 @@ function assertIsomorphicPurity(parsedIsoConfig) {
         if (isForbiddenModuleSpec(spec)) {
           throw new Error(`Forbidden isomorphic module specifier "${spec}" in ${relPath}`);
         }
+      } else if (
+        ts.isImportEqualsDeclaration(node) &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        ts.isStringLiteralLike(node.moduleReference.expression)
+      ) {
+        const spec = node.moduleReference.expression.text;
+        if (isForbiddenModuleSpec(spec)) {
+          throw new Error(`Forbidden isomorphic import=require specifier "${spec}" in ${relPath}`);
+        }
       } else if (ts.isCallExpression(node)) {
         const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
         const isRequireCall =
           ts.isIdentifier(node.expression) && node.expression.text === "require";
         if (isDynamicImport || isRequireCall) {
           const arg0 = node.arguments[0];
-          if (arg0 && ts.isStringLiteralLike(arg0) && isForbiddenModuleSpec(arg0.text)) {
+          if (!arg0 || !ts.isStringLiteralLike(arg0)) {
+            throw new Error(
+              `Forbidden non-literal dynamic import/require in isomorphic module ${relPath}`,
+            );
+          }
+          if (isForbiddenModuleSpec(arg0.text)) {
             throw new Error(`Forbidden dynamic Node import "${arg0.text}" in ${relPath}`);
+          }
+        }
+        if (
+          ts.isPropertyAccessExpression(node.expression) &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === "Reflect" &&
+          node.expression.name.text === "get"
+        ) {
+          const targetArg = node.arguments[0] ? unwrapTsWrappers(node.arguments[0]) : undefined;
+          if (targetArg && ts.isIdentifier(targetArg) && GLOBAL_HOSTS.has(targetArg.text)) {
+            throw new Error(`Forbidden Reflect.get(${targetArg.text}, ...) in ${relPath}`);
           }
         }
       } else if (
@@ -149,21 +174,35 @@ function assertIsomorphicPurity(parsedIsoConfig) {
         }
       } else if (ts.isElementAccessExpression(node)) {
         const host = unwrapTsWrappers(node.expression);
-        if (
-          ts.isIdentifier(host) &&
-          GLOBAL_HOSTS.has(host.text) &&
-          node.argumentExpression &&
-          ts.isStringLiteralLike(node.argumentExpression) &&
-          FORBIDDEN_GLOBALS.has(node.argumentExpression.text)
-        ) {
-          throw new Error(
-            `Forbidden Node global access "${host.text}[${JSON.stringify(node.argumentExpression.text)}]" in ${relPath}`,
-          );
+        if (ts.isIdentifier(host) && GLOBAL_HOSTS.has(host.text)) {
+          if (
+            !node.argumentExpression ||
+            !ts.isStringLiteralLike(node.argumentExpression) ||
+            FORBIDDEN_GLOBALS.has(node.argumentExpression.text)
+          ) {
+            throw new Error(`Forbidden Node global element access on "${host.text}" in ${relPath}`);
+          }
         }
       } else if (
         ts.isIdentifier(node) &&
-        FORBIDDEN_GLOBALS.has(node.text) &&
-        !isPropertyNameIdentifier(node)
+        !isPropertyNameIdentifier(node) &&
+        (FORBIDDEN_GLOBALS.has(node.text) ||
+          (node.text === "globalThis" &&
+            !ts.isPropertyAccessExpression(node.parent) &&
+            !ts.isElementAccessExpression(node.parent) &&
+            !(
+              ts.isCallExpression(node.parent) &&
+              node.parent.arguments[0] === node &&
+              ((ts.isIdentifier(node.parent.expression) &&
+                node.parent.expression.text === "defSym") ||
+                (ts.isPropertyAccessExpression(node.parent.expression) &&
+                  ts.isIdentifier(node.parent.expression.expression) &&
+                  node.parent.expression.expression.text === "Object" &&
+                  node.parent.expression.name.text === "getOwnPropertyDescriptor" &&
+                  node.parent.arguments[1] &&
+                  ts.isIdentifier(node.parent.arguments[1]) &&
+                  node.parent.arguments[1].text === "INTERNAL_SYMBOL"))
+            )))
       ) {
         throw new Error(`Forbidden Node global identifier "${node.text}" in ${relPath}`);
       }
@@ -200,6 +239,12 @@ function collectRelativeSpecifierLiterals(code, isDeclarationFile) {
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
       literals.push(node.moduleSpecifier);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteral(node.moduleReference.expression)
+    ) {
+      literals.push(node.moduleReference.expression);
     } else if (
       ts.isImportTypeNode(node) &&
       ts.isLiteralTypeNode(node.argument) &&
@@ -340,20 +385,24 @@ function main() {
     }
   };
 
+  const hostTag =
+    hostname()
+      .replace(/[^A-Za-z0-9_-]/g, "_")
+      .slice(0, 48) || "host";
   const lockCacheDir = join(ROOT, "node_modules", ".cache");
   mkdirSync(lockCacheDir, { recursive: true });
   const buildLockDir = join(lockCacheDir, "brainfsm-build.lock");
-  const myOwnerEntry = `owner-${process.pid}`;
+  const myOwnerEntry = `owner-${hostTag}-${process.pid}`;
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   let lockAcquired = false;
   for (let spin = 0; spin < 1200; spin++) {
     const candidateLockDir = join(
       lockCacheDir,
-      `.brainfsm-lock-${process.pid}-${Date.now()}-${spin}`,
+      `.brainfsm-lock-${hostTag}-${process.pid}-${Date.now()}-${spin}`,
     );
     try {
       mkdirSync(candidateLockDir);
-      writeFileSync(join(candidateLockDir, myOwnerEntry), String(process.pid), "utf8");
+      writeFileSync(join(candidateLockDir, myOwnerEntry), `${hostTag}:${process.pid}`, "utf8");
       renameSync(candidateLockDir, buildLockDir);
       lockAcquired = true;
       break;
@@ -372,8 +421,8 @@ function main() {
       }
       try {
         for (const name of readdirSync(buildLockDir)) {
-          const m = /^owner-(\d+)$/.exec(name);
-          if (m && !isPidAlive(Number(m[1]))) {
+          const m = /^owner-([A-Za-z0-9_-]+)-(\d+)$/.exec(name);
+          if (m && m[1] === hostTag && !isPidAlive(Number(m[2]))) {
             try {
               unlinkSync(join(buildLockDir, name));
             } catch {}
@@ -395,18 +444,30 @@ function main() {
   let oldDistDir = null;
   let cleanupOldDist = false;
   try {
+    let distPresentAtStart = false;
+    try {
+      statSync(DIST_DIR);
+      distPresentAtStart = true;
+    } catch {}
     for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
       if (
         entry.isDirectory() &&
         (entry.name.startsWith(".dist-stage-") || entry.name.startsWith(".dist-old-"))
       ) {
-        const m = /^\.dist-(?:stage|old)-(\d+)-/.exec(entry.name);
-        if (m && isPidAlive(Number(m[1]))) continue;
+        const m = /^\.dist-(stage|old)-([A-Za-z0-9_-]+)-(\d+)-/.exec(entry.name);
+        if (!m || m[2] !== hostTag || isPidAlive(Number(m[3]))) continue;
+        if (m[1] === "old" && !distPresentAtStart) {
+          try {
+            renameSync(join(ROOT, entry.name), DIST_DIR);
+            distPresentAtStart = true;
+            continue;
+          } catch {}
+        }
         rmSync(join(ROOT, entry.name), { recursive: true, force: true });
       }
     }
 
-    stagedDistDir = mkdtempSync(join(ROOT, `.dist-stage-${process.pid}-`));
+    stagedDistDir = mkdtempSync(join(ROOT, `.dist-stage-${hostTag}-${process.pid}-`));
     chmodSync(stagedDistDir, 0o755);
     emitVariant(
       allSrcFiles,
@@ -454,7 +515,7 @@ function main() {
       }
     }
     if (distExists) {
-      oldDistDir = mkdtempSync(join(ROOT, `.dist-old-${process.pid}-`));
+      oldDistDir = mkdtempSync(join(ROOT, `.dist-old-${hostTag}-${process.pid}-`));
       rmSync(oldDistDir, { recursive: true, force: true });
       renameSync(DIST_DIR, oldDistDir);
     }

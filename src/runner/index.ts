@@ -404,13 +404,21 @@ function normalizeSnapshot<State extends string, Ctx, Token, Row>(
  * Resolves effect handlers from plain records or class-instance prototypes (binding `this`)
  * without walking onto `Object.prototype` / `Function.prototype` or invoking accessor getters.
  */
+function isRealmRootObjectPrototype(proto: object): boolean {
+  return (
+    proto === Object.prototype ||
+    (Object.getPrototypeOf(proto) === null &&
+      Object.getOwnPropertyDescriptor(proto, "__proto__")?.get !== undefined)
+  );
+}
+
 function lookupEffectHandler(
   rawEffects: unknown,
   effectName: string,
 ): ((...args: never[]) => unknown) | undefined {
   if (rawEffects === null || typeof rawEffects !== "object") return undefined;
   let proto: object | null = rawEffects;
-  while (proto !== null && proto !== Object.prototype && proto !== Function.prototype) {
+  while (proto !== null && typeof proto !== "function" && !isRealmRootObjectPrototype(proto)) {
     const desc = Object.getOwnPropertyDescriptor(proto, effectName);
     if (desc !== undefined) {
       if (effectName === "constructor" && proto !== rawEffects) return undefined;
@@ -798,6 +806,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       const onDeferRegFailure = (deferErr: unknown): void => {
         if (phase === "aborted") return;
         phase = "aborted";
+        if (deferErr !== null && typeof deferErr === "object") {
+          try {
+            Object.defineProperty(deferErr, "committedResult", {
+              value: immediateResult,
+              enumerable: false,
+              configurable: false,
+              writable: false,
+            });
+          } catch {
+            // Frozen or proxy error objects still propagate unchanged.
+          }
+        }
         logWithCorrelation(
           "warn",
           `[${machineName}] deferEffects registration failed after CAS write`,

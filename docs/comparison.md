@@ -160,32 +160,40 @@ export function evaluateXStateStep(row: { status: string; synthAttempts: number 
 ```ts
 import { createMachine, guard, interpret, state, transition } from "robot3";
 
-export const robotResearchMachine = createMachine(
-  "DRAFT",
-  {
-    DRAFT: state(transition("ENQUEUE", "QUEUED"), transition("CANCEL", "CANCELLED")),
-    QUEUED: state(transition("CLAIMED", "DISPATCHING"), transition("CANCEL", "CANCELLED")),
-    DISPATCHING: state(transition("PROVIDERS_STARTED", "RUNNING"), transition("CANCEL", "CANCELLED")),
-    RUNNING: state(transition("ALL_PROVIDERS_DONE", "SYNTHESIZING"), transition("CANCEL", "CANCELLED")),
-    SYNTHESIZING: state(
-      transition("SYNTH_OK", "COMPLETED"),
-      transition("SYNTH_FAILED", "SYNTHESIZING", guard((ctx: { synthAttempts: number }) => ctx.synthAttempts < 3)),
-      transition("SYNTH_FAILED", "FAILED"),
-      transition("CANCEL", "CANCELLED"),
-    ),
-    COMPLETED: state(),
-    FAILED: state(),
-    CANCELLED: state(),
-  },
-  (ctx: { synthAttempts: number }) => ctx,
-);
+export const robotResearchStates = {
+  DRAFT: state(transition("ENQUEUE", "QUEUED"), transition("CANCEL", "CANCELLED")),
+  QUEUED: state(transition("CLAIMED", "DISPATCHING"), transition("CANCEL", "CANCELLED")),
+  DISPATCHING: state(transition("PROVIDERS_STARTED", "RUNNING"), transition("CANCEL", "CANCELLED")),
+  RUNNING: state(transition("ALL_PROVIDERS_DONE", "SYNTHESIZING"), transition("CANCEL", "CANCELLED")),
+  SYNTHESIZING: state(
+    transition("SYNTH_OK", "COMPLETED"),
+    transition("SYNTH_FAILED", "SYNTHESIZING", guard((ctx: { synthAttempts: number }) => ctx.synthAttempts < 3)),
+    transition("SYNTH_FAILED", "FAILED"),
+    transition("CANCEL", "CANCELLED"),
+  ),
+  COMPLETED: state(),
+  FAILED: state(),
+  CANCELLED: state(),
+};
 
-// Every backend request must boot a new service from row.status, send the event,
+// Robot3 freezes machine.current to the initial state, so every backend request must
+// construct a fresh machine at row.status, boot an interpreted service, send the event,
 // detect silent no-ops manually, and write all CAS + fence + effect logic by hand.
-export function evaluateRobotStep(currentStatus: string, synthAttempts: number) {
-  const svc = interpret(robotResearchMachine, () => {}, { synthAttempts });
-  (svc.machine as { current: string }).current = currentStatus;
-  svc.send("CLAIMED");
+export function evaluateRobotStep(
+  currentStatus: keyof typeof robotResearchStates,
+  event:
+    | "ENQUEUE"
+    | "CLAIMED"
+    | "PROVIDERS_STARTED"
+    | "ALL_PROVIDERS_DONE"
+    | "SYNTH_OK"
+    | "SYNTH_FAILED"
+    | "CANCEL",
+  synthAttempts: number,
+) {
+  const machine = createMachine(currentStatus, robotResearchStates, (ctx: { synthAttempts: number }) => ctx);
+  const svc = interpret(machine, () => {}, { synthAttempts });
+  svc.send(event);
   return svc.machine.current;
 }
 ```

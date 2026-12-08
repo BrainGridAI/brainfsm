@@ -917,12 +917,17 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           if (
             off.machineName.trim().length === 0 ||
             off.reason.trim().length === 0 ||
-            !/<(?:module-evasion|unaccounted-reference|namespace-evasion|dynamic|dynamic-evasion|symbol-forgery|lexer|lexer-parity)>|correlate|projection|protected|defineMachine|refused|shadowed|unaccounted/.test(
-              `${off.machineName} ${off.reason}`,
+            !/refused|shadowed|passes no correlate|plain object literal|untracked wrapper|duplicate correlate|unaccounted reference|missing|protected|unterminated|ambiguous|unbalanced|escape|parity/.test(
+              off.reason,
             )
           ) {
             failures.push(`${label}: unexpected offence ${JSON.stringify(off)}`);
           }
+        }
+        if (label.includes("shadow") && !res.offences.some((o) => o.reason.includes("shadow"))) {
+          failures.push(
+            `${label}: expected shadowing offence, got ${JSON.stringify(res.offences)}`,
+          );
         }
       }
       expect(failures).toEqual([]);
@@ -1023,7 +1028,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       await expect(assertCorrelatedMachines({ rootDir: jsDir })).rejects.toThrowError(
         MachineCorrelationError,
       );
-      await expect(assertCorrelatedMachines({ rootDir: "   " })).rejects.toThrow();
+      await expect(assertCorrelatedMachines({ rootDir: "   " })).rejects.toThrowError(
+        /rootDir must be a non-empty directory path/,
+      );
 
       // : void return type + namespace import evasion fails closed while valid : void declarations pass
       const voidNsEvasion = scanCorrelatedMachinesInSource(
@@ -1955,6 +1962,16 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const [label, snippet] of evasionSnippets) {
         const res = scanCorrelatedMachinesInSource(`src/${label}.ts`, snippet);
         expect(res.offences.length, `Expected offence for ${label}`).toBeGreaterThan(0);
+        expect(
+          res.offences.some((o) =>
+            label.includes("shadow")
+              ? o.reason.includes("shadow")
+              : label.includes("constructor") || label.includes("Function")
+                ? o.reason.includes("constructor") || o.reason.includes("Function")
+                : o.reason.includes("refused") || o.reason.includes("unaccounted"),
+          ),
+          `Unexpected offence reason for ${label}: ${JSON.stringify(res.offences)}`,
+        ).toBe(true);
       }
 
       // 4. Realistic consumer code (`private _load()`, `styles["btn-" + variant]`, `.constructor.name`, external `../shared/` utility) passes with 0 offences
@@ -3986,6 +4003,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ].join("\n"),
       );
       expect(destructuredCastLeak.offences.length).toBeGreaterThan(0);
+      expect(
+        destructuredCastLeak.offences.some((o) =>
+          o.reason.includes('non-member value expression on key "id"'),
+        ),
+      ).toBe(true);
 
       const validCastProj = scanCorrelatedMachinesInSource(
         "src/machines/valid-cast.ts",
@@ -4006,13 +4028,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const ext of ["ts", "tsx", "js", "jsx", "cts"]) {
         const res = scanCorrelatedMachinesInSource(`src/machines/leak.${ext}`, scriptAwaitDivLeak);
         expect(res.offences.length).toBeGreaterThan(0);
+        expect(
+          res.offences.some(
+            (o) => o.reason.length > 0 && /correlate|refused|parity/.test(o.reason),
+          ),
+        ).toBe(true);
       }
       const scriptAwaitDir = makeFixtureDir({
         "src/machines/script-leak.ts": scriptAwaitDivLeak,
       });
       await expect(
         assertCorrelatedMachines({ rootDir: join(scriptAwaitDir, "src", "machines") }),
-      ).rejects.toThrow();
+      ).rejects.toThrowError(MachineCorrelationError);
 
       // - `as const`, `export const fn = function (...)`, function-type `satisfies`, and `defineMachine({ ... } as const)` pass cleanly
       for (const projDecl of [
@@ -4340,6 +4367,59 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(
         (await scanCorrelatedMachines({ rootDir: join(realIdiomsDir, "src") })).offences,
       ).toEqual([]);
+
+      // - Spoofed JSON import attributes (`pick({ with: { type: "json" } }, ...)`, `{ assert: { type: "json" } }`, overridden `with`, and trailing `&&`) fail closed
+      for (const spoofedImport of [
+        'const pick = (_a: unknown, s: string) => s;\nexport const m = await import(pick({ with: { type: "json" } }, "brain" + "fsm"));',
+        'const spec = "brain" + "fsm";\nexport const m = await import(spec, { assert: { type: "json" } });',
+        'const spec = "brain" + "fsm";\nexport const m = await import(spec, { with: { type: "json" }, ["wi" + "th"]: {} });',
+        'const spec = "brain" + "fsm";\nexport const m = await import(spec, { with: { type: "json" } } && undefined);',
+      ]) {
+        const spoofRes = scanCorrelatedMachinesInSource(
+          "src/machines/spoof-json.ts",
+          spoofedImport,
+        );
+        expect(
+          spoofRes.offences.some((o) => o.reason.includes("dynamic or concatenated import(")),
+          `Expected dynamic import offence for: ${spoofedImport}`,
+        ).toBe(true);
+      }
+
+      // - `.mjs`/`.cjs` relative imports resolve to `.mts`/`.mjs` and `.cts`/`.cjs` without being masked by sibling `.ts` files
+      const mjsShadowDir = makeFixtureDir({
+        "src/lib/helper.ts": "export const harmless = 1;\n",
+        "src/lib/helper.mts":
+          'import { defineMachine } from "brainfsm";\nexport const leaked = defineMachine({ name: "mtsLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/lib/cjsHelper.ts": "export const harmlessCjs = 1;\n",
+        "src/lib/cjsHelper.cts":
+          'import { defineMachine } from "brainfsm";\nexport const leakedCjs = defineMachine({ name: "ctsLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "src/machines/main.mts":
+          'import { leaked } from "../lib/helper.mjs";\nexport { leaked };\n',
+        "src/machines/main.cts":
+          'import { leakedCjs } from "../lib/cjsHelper.cjs";\nexport { leakedCjs };\n',
+      });
+      const mjsShadowRes = await scanCorrelatedMachines({
+        rootDir: join(mjsShadowDir, "src", "machines"),
+      });
+      expect(mjsShadowRes.offences.map((o) => o.machineName)).toEqual(
+        expect.arrayContaining(["mtsLeak", "ctsLeak"]),
+      );
+
+      // - Mermaid escapes `&` to `#38;` so HTML entity substrings (`&amp;`, `&copy`, `&notify`) render verbatim
+      const ampMachine = defineMachine({
+        name: "ampCheck",
+        events: { "SAVE&notify": null },
+        initial: "Q&amp;A",
+        terminal: ["Done&copy"],
+        transitions: {
+          "Q&amp;A": { "SAVE&notify": [{ to: "Done&copy" }] },
+          "Done&copy": {},
+        },
+      });
+      const ampChart = toMermaid(ampMachine);
+      expect(ampChart).toContain('state "Q#38;amp#59;A" as s0');
+      expect(ampChart).toContain('state "Done#38;copy" as s1');
+      expect(ampChart).toContain("s0 --> s1: SAVE#38;notify");
     });
   });
 });

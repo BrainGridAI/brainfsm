@@ -665,21 +665,51 @@ export function collectDefineMachineAliases(
         const isPlainLiteralSpec =
           resolvedSpec !== undefined && (closeP === i + 3 || afterArg === ",");
         let hasJsonTypeAttribute = false;
-        for (let k = i + 2; k < closeP - 3; k++) {
-          if (
-            (tokens[k]?.text === "with" || tokens[k]?.text === "assert") &&
-            tokens[k + 1]?.text === ":" &&
-            tokens[k + 2]?.text === "{"
-          ) {
-            const closeWith = findMatchingIndex(tokens, k + 2, "{", "}");
-            if (closeWith !== -1 && closeWith < closeP) {
-              for (let m = k + 3; m < closeWith; m++) {
-                if (
-                  (tokens[m]?.text === "type" || tokens[m]?.kind === "str") &&
-                  tokens[m + 1]?.text === ":" &&
-                  tokens[m + 2]?.kind === "str" &&
-                  tokens[m + 2]?.text === "json"
-                ) {
+        const topCommas: number[] = [];
+        let dp = 0;
+        let db = 0;
+        let dc = 0;
+        for (let k = i + 2; k < closeP; k++) {
+          const kt = tokens[k]?.text ?? "";
+          if (kt === "(") dp++;
+          else if (kt === ")") dp = Math.max(0, dp - 1);
+          else if (kt === "[") db++;
+          else if (kt === "]") db = Math.max(0, db - 1);
+          else if (kt === "{") dc++;
+          else if (kt === "}") dc = Math.max(0, dc - 1);
+          else if (kt === "," && dp === 0 && db === 0 && dc === 0) {
+            topCommas.push(k);
+          }
+        }
+        if (
+          tokens[i + 2]?.text !== "..." &&
+          (topCommas.length === 1 || (topCommas.length === 2 && topCommas[1] === closeP - 1))
+        ) {
+          const commaIdx = topCommas[0] ?? -1;
+          const arg2End = topCommas.length === 2 ? closeP - 2 : closeP - 1;
+          if (commaIdx > i + 2 && commaIdx < arg2End) {
+            const p = commaIdx + 1;
+            const withKey = tokens[p + 1];
+            const typeKey = tokens[p + 4];
+            const jsonVal = tokens[p + 6];
+            if (
+              tokens[p]?.text === "{" &&
+              ((withKey?.kind === "id" && withKey.text === "with") ||
+                (withKey?.kind === "str" && withKey.text === "with")) &&
+              tokens[p + 2]?.text === ":" &&
+              tokens[p + 3]?.text === "{" &&
+              ((typeKey?.kind === "id" && typeKey.text === "type") ||
+                (typeKey?.kind === "str" && typeKey.text === "type")) &&
+              tokens[p + 5]?.text === ":" &&
+              jsonVal?.kind === "str" &&
+              jsonVal.text === "json"
+            ) {
+              let cursor = p + 7;
+              if (tokens[cursor]?.text === ",") cursor++;
+              if (tokens[cursor]?.text === "}") {
+                cursor++;
+                if (tokens[cursor]?.text === ",") cursor++;
+                if (cursor === arg2End && tokens[cursor]?.text === "}") {
                   hasJsonTypeAttribute = true;
                 }
               }

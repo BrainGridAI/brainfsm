@@ -2775,6 +2775,56 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           isOwned: () => true,
         }),
       ).toThrowError(InvalidRunnerConfigError);
+
+      // Cross-realm Object.prototype effect maps are rejected at createRunner time, and post-CAS deferEffects errors carry committedResult
+      const { runInNewContext } = await import("node:vm");
+      const toStringEffectMachine = defineMachine({
+        name: "crossRealmEffect",
+        events: { GO: null },
+        initial: "A",
+        terminal: ["B"],
+        transitions: {
+          A: { GO: [{ to: "B", effects: ["toString"] }] },
+          B: {},
+        },
+      });
+      for (const foreignEffects of [runInNewContext("({})"), runInNewContext("Object.prototype")]) {
+        expect(() =>
+          createRunner(toStringEffectMachine, {
+            adapter: {
+              load: async () => null,
+              compareAndSet: async () => ({ applied: false }),
+            },
+            effects: foreignEffects as Record<"toString", () => void>,
+          }),
+        ).toThrowError(InvalidRunnerConfigError);
+      }
+
+      const deferPostCasRunner = createRunner(corrCasMachine, {
+        adapter: {
+          load: async () => ({ state: "A" as const, ctx: { id: "run-101" }, row: { v: 2 } }),
+          compareAndSet: async () => ({ applied: true, row: { v: 3 } }),
+        },
+      });
+      let caughtDeferErr: unknown;
+      try {
+        await deferPostCasRunner.dispatch("k101", "GO", {
+          deferEffects: () => {
+            throw new Error("tx-hook-boom");
+          },
+        });
+      } catch (err) {
+        caughtDeferErr = err;
+      }
+      expect(caughtDeferErr).toBeInstanceOf(Error);
+      expect((caughtDeferErr as { committedResult?: unknown }).committedResult).toMatchObject({
+        ok: true,
+        from: "A",
+        to: "B",
+        event: "GO",
+        row: { v: 3 },
+        attempts: 1,
+      });
     });
   });
 });

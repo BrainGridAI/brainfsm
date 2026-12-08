@@ -71,9 +71,10 @@ function escapeMermaidQuotedLabel(value: string): string {
   const needsColonEntity = /^\s*:|style|classdef/i.test(value);
   const escaped = value.replace(
     // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL/C1 control-character stripping for Mermaid syntax safety
-    /%%|[#"`\\:;<>[\]{}]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
+    /%%|[&"`#\\:;<>[\]{}]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
     (match) => {
       if (match === "%%") return "#37;#37;";
+      if (match === "&") return "#38;";
       if (match === "#") return "#35;";
       if (match === '"') return "#quot;";
       if (match === "`") return "#96;";
@@ -95,10 +96,11 @@ function escapeMermaidQuotedLabel(value: string): string {
 function sanitizeInlineSegment(value: string): string {
   const escaped = value.replace(
     // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL/C1 control-character stripping for Mermaid syntax safety
-    /%%|-->|[#"`\\:;<>[\]{}/]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
+    /%%|-->|[&"`#\\:;<>[\]{}/]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
     (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "-->") return "--#62;";
+      if (match === "&") return "#38;";
       if (match === "#") return "#35;";
       if (match === '"') return "#quot;";
       if (match === "`") return "#96;";

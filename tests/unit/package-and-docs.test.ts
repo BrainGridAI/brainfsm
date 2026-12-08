@@ -401,6 +401,13 @@ export const r = createRunner(m, {
     expect(heroLine).toContain(`\`${brainTreeFmt}\``);
     expect(heroLine).toContain(`\`${brainClosureFmt}\``);
 
+    const changelogMd = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
+    const docsChangelogMd = readFileSync(join(ROOT, "docs", "changelog.md"), "utf8");
+    expect(changelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
+    expect(changelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
+    expect(docsChangelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
+    expect(docsChangelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
+
     // Verify Ecosystem Comparison Matrix rows never drift from the benchmark table / bench:report
     const matrixLatencyLine = readme
       .split("\n")
@@ -771,8 +778,32 @@ export const r = createRunner(m, {
       }),
     ).toEqual([]);
 
-    // Execute the README durable-workflow recipe against a crash-before-checkpoint replay harness
+    // Execute the docs/comparison.md Robot3 snippet to prove hydration works without mutating frozen objects
     const { buildSync } = await import("esbuild");
+    const robotCompSrc = [...comparisonFiles.values()].find((s) => s.includes("evaluateRobotStep"));
+    expect(robotCompSrc).toBeDefined();
+    const robotCompBundle = buildSync({
+      stdin: {
+        contents: robotCompSrc ?? "",
+        resolveDir: ROOT,
+        sourcefile: "comparison-robot3-exec.ts",
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      write: false,
+    });
+    const robotMod = (await import(
+      `data:text/javascript;base64,${Buffer.from(robotCompBundle.outputFiles[0]?.text ?? "").toString("base64")}`
+    )) as {
+      evaluateRobotStep: (s: string, ev: string, attempts: number) => string;
+    };
+    expect(robotMod.evaluateRobotStep("QUEUED", "CLAIMED", 0)).toBe("DISPATCHING");
+    expect(robotMod.evaluateRobotStep("SYNTHESIZING", "SYNTH_FAILED", 1)).toBe("SYNTHESIZING");
+    expect(robotMod.evaluateRobotStep("SYNTHESIZING", "SYNTH_FAILED", 3)).toBe("FAILED");
+
+    // Execute the README durable-workflow recipe against a crash-before-checkpoint replay harness
     const wfSource = (snippets.get("adapter-workflow") ?? "")
       .replace('from "brainfsm"', 'from "./dist/index.mjs"')
       .replace('from "brainfsm/runner"', 'from "./dist/runner/index.mjs"');

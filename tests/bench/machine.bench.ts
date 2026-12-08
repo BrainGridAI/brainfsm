@@ -3,6 +3,7 @@ import { createMachine as createZagMachine, findTransition } from "@zag-js/core"
 import {
   createMachine as createRobotMachine,
   interpret,
+  guard as robotGuard,
   state as robotState,
   transition as robotTransition,
 } from "robot3";
@@ -51,54 +52,128 @@ const xstateEvents = [
   Object.freeze({ type: "SYNTH_OK" } as const),
 ];
 
-const robotMachine = createRobotMachine("DRAFT", {
-  DRAFT: robotState(robotTransition("ENQUEUE", "QUEUED")),
-  QUEUED: robotState(robotTransition("CLAIMED", "DISPATCHING")),
-  DISPATCHING: robotState(robotTransition("PROVIDERS_STARTED", "RUNNING")),
-  RUNNING: robotState(robotTransition("ALL_PROVIDERS_DONE", "SYNTHESIZING")),
-  SYNTHESIZING: robotState(robotTransition("SYNTH_OK", "COMPLETED")),
-  COMPLETED: robotState(),
-  FAILED: robotState(),
-  CANCELLED: robotState(),
-});
+const robotMachine = createRobotMachine(
+  "DRAFT",
+  {
+    DRAFT: robotState(robotTransition("ENQUEUE", "QUEUED"), robotTransition("CANCEL", "CANCELLED")),
+    QUEUED: robotState(
+      robotTransition("CLAIMED", "DISPATCHING"),
+      robotTransition("CANCEL", "CANCELLED"),
+    ),
+    DISPATCHING: robotState(
+      robotTransition("PROVIDERS_STARTED", "RUNNING"),
+      robotTransition("CANCEL", "CANCELLED"),
+    ),
+    RUNNING: robotState(
+      robotTransition("ALL_PROVIDERS_DONE", "SYNTHESIZING"),
+      robotTransition("CANCEL", "CANCELLED"),
+    ),
+    SYNTHESIZING: robotState(
+      robotTransition("SYNTH_OK", "COMPLETED"),
+      robotTransition(
+        "SYNTH_FAILED",
+        "SYNTHESIZING",
+        robotGuard((ctx: { synthAttempts: number }) => ctx.synthAttempts < 3),
+      ),
+      robotTransition("SYNTH_FAILED", "FAILED"),
+      robotTransition("CANCEL", "CANCELLED"),
+    ),
+    COMPLETED: robotState(),
+    FAILED: robotState(),
+    CANCELLED: robotState(),
+  },
+  (initialCtx: { runId: string; synthAttempts: number }) => initialCtx,
+);
 
 const zagMachine = createZagMachine({
   initialState: () => "DRAFT",
   states: {
-    DRAFT: { on: { ENQUEUE: { target: "QUEUED" } } },
-    QUEUED: { on: { CLAIMED: { target: "DISPATCHING" } } },
-    DISPATCHING: { on: { PROVIDERS_STARTED: { target: "RUNNING" } } },
-    RUNNING: { on: { ALL_PROVIDERS_DONE: { target: "SYNTHESIZING" } } },
-    SYNTHESIZING: { on: { SYNTH_OK: { target: "COMPLETED" } } },
+    DRAFT: { on: { ENQUEUE: { target: "QUEUED" }, CANCEL: { target: "CANCELLED" } } },
+    QUEUED: { on: { CLAIMED: { target: "DISPATCHING" }, CANCEL: { target: "CANCELLED" } } },
+    DISPATCHING: {
+      on: { PROVIDERS_STARTED: { target: "RUNNING" }, CANCEL: { target: "CANCELLED" } },
+    },
+    RUNNING: {
+      on: { ALL_PROVIDERS_DONE: { target: "SYNTHESIZING" }, CANCEL: { target: "CANCELLED" } },
+    },
+    SYNTHESIZING: {
+      on: {
+        SYNTH_OK: { target: "COMPLETED" },
+        SYNTH_FAILED: [
+          {
+            target: "SYNTHESIZING",
+            guard: (ctx?: unknown) =>
+              (ctx as { synthAttempts: number } | undefined)?.synthAttempts !== undefined &&
+              (ctx as { synthAttempts: number }).synthAttempts < 3,
+          },
+          { target: "FAILED" },
+        ],
+        CANCEL: { target: "CANCELLED" },
+      },
+    },
     COMPLETED: {},
     FAILED: {},
     CANCELLED: {},
   },
 });
 
-function zagStep(state: string, event: string): string {
+function zagStep(state: string, event: string, ctx: { synthAttempts: number }): string {
   const found = findTransition(zagMachine, state, event);
-  if (!found) return state;
-  const tx = Array.isArray(found.transitions) ? found.transitions[0] : found.transitions;
-  return tx?.target ?? state;
+  if (!found?.transitions) return state;
+  const txs = Array.isArray(found.transitions) ? found.transitions : [found.transitions];
+  for (const tx of txs) {
+    const guardFn = (tx as { guard?: ((c: unknown) => boolean) | string }).guard;
+    if (typeof guardFn !== "function" || guardFn(ctx)) {
+      return tx?.target ?? state;
+    }
+  }
+  return state;
 }
 
+const noopCb: SyncCallback = () => {};
 const tfsmEdges = [
-  t<string, string, SyncCallback>("DRAFT", "ENQUEUE", "QUEUED"),
-  t<string, string, SyncCallback>("QUEUED", "CLAIMED", "DISPATCHING"),
-  t<string, string, SyncCallback>("DISPATCHING", "PROVIDERS_STARTED", "RUNNING"),
-  t<string, string, SyncCallback>("RUNNING", "ALL_PROVIDERS_DONE", "SYNTHESIZING"),
-  t<string, string, SyncCallback>("SYNTHESIZING", "SYNTH_OK", "COMPLETED"),
+  t<string, string, SyncCallback>("DRAFT", "ENQUEUE", "QUEUED", noopCb),
+  t<string, string, SyncCallback>("DRAFT", "CANCEL", "CANCELLED", noopCb),
+  t<string, string, SyncCallback>("QUEUED", "CLAIMED", "DISPATCHING", noopCb),
+  t<string, string, SyncCallback>("QUEUED", "CANCEL", "CANCELLED", noopCb),
+  t<string, string, SyncCallback>("DISPATCHING", "PROVIDERS_STARTED", "RUNNING", noopCb),
+  t<string, string, SyncCallback>("DISPATCHING", "CANCEL", "CANCELLED", noopCb),
+  t<string, string, SyncCallback>("RUNNING", "ALL_PROVIDERS_DONE", "SYNTHESIZING", noopCb),
+  t<string, string, SyncCallback>("RUNNING", "CANCEL", "CANCELLED", noopCb),
+  t<string, string, SyncCallback>("SYNTHESIZING", "SYNTH_OK", "COMPLETED", noopCb),
+  t<string, string, SyncCallback>("SYNTHESIZING", "SYNTH_FAILED_RETRY", "SYNTHESIZING", noopCb),
+  t<string, string, SyncCallback>("SYNTHESIZING", "SYNTH_FAILED", "FAILED", noopCb),
+  t<string, string, SyncCallback>("SYNTHESIZING", "CANCEL", "CANCELLED", noopCb),
 ];
 const silentLogger = { error() {} };
+function dispatchTfsm(
+  fsm: SyncStateMachine<string, string, Record<string, SyncCallback>>,
+  event: string,
+  ctx: { synthAttempts: number },
+): void {
+  fsm.syncDispatch(
+    event === "SYNTH_FAILED" && ctx.synthAttempts < 3 ? "SYNTH_FAILED_RETRY" : event,
+  );
+}
 
-function tsPatternStep(state: string, event: string): string {
+function tsPatternStep(state: string, event: string, ctx: { synthAttempts: number }): string {
   return match([state, event] as [string, string])
     .with(["DRAFT", "ENQUEUE"], () => "QUEUED")
     .with(["QUEUED", "CLAIMED"], () => "DISPATCHING")
     .with(["DISPATCHING", "PROVIDERS_STARTED"], () => "RUNNING")
     .with(["RUNNING", "ALL_PROVIDERS_DONE"], () => "SYNTHESIZING")
     .with(["SYNTHESIZING", "SYNTH_OK"], () => "COMPLETED")
+    .with(["SYNTHESIZING", "SYNTH_FAILED"], () =>
+      ctx.synthAttempts < 3 ? "SYNTHESIZING" : "FAILED",
+    )
+    .with(
+      ["DRAFT", "CANCEL"],
+      ["QUEUED", "CANCEL"],
+      ["DISPATCHING", "CANCEL"],
+      ["RUNNING", "CANCEL"],
+      ["SYNTHESIZING", "CANCEL"],
+      () => "CANCELLED",
+    )
     .otherwise(() => state);
 }
 
@@ -131,7 +206,7 @@ describe("8-state researchRun full 5-step lifecycle benchmark", () => {
         actor.stop();
       }),
       bench("robot3 (interpret + send)", () => {
-        const svc = interpret(robotMachine, () => {});
+        const svc = interpret(robotMachine, () => {}, benchCtx);
         svc.send("ENQUEUE");
         svc.send("CLAIMED");
         svc.send("PROVIDERS_STARTED");
@@ -139,21 +214,31 @@ describe("8-state researchRun full 5-step lifecycle benchmark", () => {
         svc.send("SYNTH_OK");
       }),
       bench("@zag-js/core (findTransition)", () => {
-        const s1 = zagStep("DRAFT", "ENQUEUE");
-        const s2 = zagStep(s1, "CLAIMED");
-        const s3 = zagStep(s2, "PROVIDERS_STARTED");
-        const s4 = zagStep(s3, "ALL_PROVIDERS_DONE");
-        zagStep(s4, "SYNTH_OK");
+        const s1 = zagStep("DRAFT", "ENQUEUE", benchCtx);
+        const s2 = zagStep(s1, "CLAIMED", benchCtx);
+        const s3 = zagStep(s2, "PROVIDERS_STARTED", benchCtx);
+        const s4 = zagStep(s3, "ALL_PROVIDERS_DONE", benchCtx);
+        zagStep(s4, "SYNTH_OK", benchCtx);
       }),
       bench("@xstate/store (createStore + send)", () => {
         const store = createStore({
-          context: { status: "DRAFT" },
+          context: { status: "DRAFT", synthAttempts: 1 },
           on: {
-            ENQUEUE: (c) => (c.status === "DRAFT" ? { status: "QUEUED" } : c),
-            CLAIMED: (c) => (c.status === "QUEUED" ? { status: "DISPATCHING" } : c),
-            PROVIDERS_STARTED: (c) => (c.status === "DISPATCHING" ? { status: "RUNNING" } : c),
-            ALL_PROVIDERS_DONE: (c) => (c.status === "RUNNING" ? { status: "SYNTHESIZING" } : c),
-            SYNTH_OK: (c) => (c.status === "SYNTHESIZING" ? { status: "COMPLETED" } : c),
+            ENQUEUE: (c) => (c.status === "DRAFT" ? { ...c, status: "QUEUED" } : c),
+            CLAIMED: (c) => (c.status === "QUEUED" ? { ...c, status: "DISPATCHING" } : c),
+            PROVIDERS_STARTED: (c) =>
+              c.status === "DISPATCHING" ? { ...c, status: "RUNNING" } : c,
+            ALL_PROVIDERS_DONE: (c) =>
+              c.status === "RUNNING" ? { ...c, status: "SYNTHESIZING" } : c,
+            SYNTH_OK: (c) => (c.status === "SYNTHESIZING" ? { ...c, status: "COMPLETED" } : c),
+            SYNTH_FAILED: (c) =>
+              c.status === "SYNTHESIZING"
+                ? { ...c, status: c.synthAttempts < 3 ? "SYNTHESIZING" : "FAILED" }
+                : c,
+            CANCEL: (c) =>
+              c.status !== "COMPLETED" && c.status !== "FAILED" && c.status !== "CANCELLED"
+                ? { ...c, status: "CANCELLED" }
+                : c,
           },
         });
         store.send({ type: "ENQUEUE" });
@@ -164,18 +249,18 @@ describe("8-state researchRun full 5-step lifecycle benchmark", () => {
       }),
       bench("typescript-fsm (SyncStateMachine)", () => {
         const fsm = new SyncStateMachine("DRAFT", tfsmEdges, silentLogger);
-        fsm.syncDispatch("ENQUEUE");
-        fsm.syncDispatch("CLAIMED");
-        fsm.syncDispatch("PROVIDERS_STARTED");
-        fsm.syncDispatch("ALL_PROVIDERS_DONE");
-        fsm.syncDispatch("SYNTH_OK");
+        dispatchTfsm(fsm, "ENQUEUE", benchCtx);
+        dispatchTfsm(fsm, "CLAIMED", benchCtx);
+        dispatchTfsm(fsm, "PROVIDERS_STARTED", benchCtx);
+        dispatchTfsm(fsm, "ALL_PROVIDERS_DONE", benchCtx);
+        dispatchTfsm(fsm, "SYNTH_OK", benchCtx);
       }),
       bench("ts-pattern (match([state, event]))", () => {
-        const s1 = tsPatternStep("DRAFT", "ENQUEUE");
-        const s2 = tsPatternStep(s1, "CLAIMED");
-        const s3 = tsPatternStep(s2, "PROVIDERS_STARTED");
-        const s4 = tsPatternStep(s3, "ALL_PROVIDERS_DONE");
-        tsPatternStep(s4, "SYNTH_OK");
+        const s1 = tsPatternStep("DRAFT", "ENQUEUE", benchCtx);
+        const s2 = tsPatternStep(s1, "CLAIMED", benchCtx);
+        const s3 = tsPatternStep(s2, "PROVIDERS_STARTED", benchCtx);
+        const s4 = tsPatternStep(s3, "ALL_PROVIDERS_DONE", benchCtx);
+        tsPatternStep(s4, "SYNTH_OK", benchCtx);
       }),
       { time: 150, warmupTime: 50 },
     );

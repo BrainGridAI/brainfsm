@@ -488,20 +488,33 @@ export async function probeModuleFileCandidates(
   statFn: (p: string) => Promise<{ isFile(): boolean }>,
   realpathFn: (p: string) => Promise<string>,
 ): Promise<string | null> {
-  const stripped = baseTarget.replace(/\.(?:[cm]?js|jsx)$/i, "");
-  const bases = stripped !== baseTarget ? [stripped, baseTarget] : [baseTarget];
-
-  for (const b of bases) {
+  const candidates: string[] = [];
+  if (/\.mjs$/i.test(baseTarget)) {
+    const stem = baseTarget.slice(0, -4);
+    candidates.push(`${stem}.mts`, baseTarget);
+  } else if (/\.cjs$/i.test(baseTarget)) {
+    const stem = baseTarget.slice(0, -4);
+    candidates.push(`${stem}.cts`, baseTarget);
+  } else if (/\.jsx$/i.test(baseTarget)) {
+    const stem = baseTarget.slice(0, -4);
+    candidates.push(`${stem}.tsx`, `${stem}.ts`, baseTarget, `${stem}.js`);
+  } else if (/\.js$/i.test(baseTarget)) {
+    const stem = baseTarget.slice(0, -3);
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, baseTarget, `${stem}.jsx`);
+  } else {
     for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
-      const candidate = `${b}${ext}`;
-      try {
-        const st = await statFn(candidate);
-        if (st.isFile()) {
-          return await realpathFn(candidate);
-        }
-      } catch {
-        // try next extension
+      candidates.push(`${baseTarget}${ext}`);
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const st = await statFn(candidate);
+      if (st.isFile()) {
+        return await realpathFn(candidate);
       }
+    } catch {
+      // try next extension
     }
   }
   return null;

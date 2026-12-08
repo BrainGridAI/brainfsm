@@ -243,7 +243,10 @@ const zagResearchMachine = createZagMachine({
     SYNTHESIZING: {
       on: {
         SYNTH_OK: { target: "COMPLETED" },
-        SYNTH_FAILED: [{ target: "SYNTHESIZING" }, { target: "FAILED" }],
+        SYNTH_FAILED: [
+          { target: "SYNTHESIZING", guard: (ctx) => ctx.synthAttempts < 3 },
+          { target: "FAILED" },
+        ],
         CANCEL: { target: "CANCELLED" },
       },
     },
@@ -252,6 +255,19 @@ const zagResearchMachine = createZagMachine({
     CANCELLED: {},
   },
 });
+
+function zagStep(currentState, eventName, ctx) {
+  const found = findTransition(zagResearchMachine, currentState, eventName);
+  if (!found?.transitions) return currentState;
+  const txs = Array.isArray(found.transitions) ? found.transitions : [found.transitions];
+  for (let i = 0; i < txs.length; i++) {
+    const tx = txs[i];
+    if (!tx.guard || tx.guard(ctx)) {
+      return tx.target ?? currentState;
+    }
+  }
+  return currentState;
+}
 
 function evaluateXStateStoreLifecycle() {
   const store = createStore({
@@ -280,20 +296,28 @@ function evaluateXStateStoreLifecycle() {
   return store.getSnapshot().context.status;
 }
 
+const noopTfsmCb = () => {};
 const tfsmTransitions = [
-  t("DRAFT", "ENQUEUE", "QUEUED"),
-  t("DRAFT", "CANCEL", "CANCELLED"),
-  t("QUEUED", "CLAIMED", "DISPATCHING"),
-  t("QUEUED", "CANCEL", "CANCELLED"),
-  t("DISPATCHING", "PROVIDERS_STARTED", "RUNNING"),
-  t("DISPATCHING", "CANCEL", "CANCELLED"),
-  t("RUNNING", "ALL_PROVIDERS_DONE", "SYNTHESIZING"),
-  t("RUNNING", "CANCEL", "CANCELLED"),
-  t("SYNTHESIZING", "SYNTH_OK", "COMPLETED"),
-  t("SYNTHESIZING", "SYNTH_FAILED", "FAILED"),
-  t("SYNTHESIZING", "CANCEL", "CANCELLED"),
+  t("DRAFT", "ENQUEUE", "QUEUED", noopTfsmCb),
+  t("DRAFT", "CANCEL", "CANCELLED", noopTfsmCb),
+  t("QUEUED", "CLAIMED", "DISPATCHING", noopTfsmCb),
+  t("QUEUED", "CANCEL", "CANCELLED", noopTfsmCb),
+  t("DISPATCHING", "PROVIDERS_STARTED", "RUNNING", noopTfsmCb),
+  t("DISPATCHING", "CANCEL", "CANCELLED", noopTfsmCb),
+  t("RUNNING", "ALL_PROVIDERS_DONE", "SYNTHESIZING", noopTfsmCb),
+  t("RUNNING", "CANCEL", "CANCELLED", noopTfsmCb),
+  t("SYNTHESIZING", "SYNTH_OK", "COMPLETED", noopTfsmCb),
+  t("SYNTHESIZING", "SYNTH_FAILED_RETRY", "SYNTHESIZING", noopTfsmCb),
+  t("SYNTHESIZING", "SYNTH_FAILED", "FAILED", noopTfsmCb),
+  t("SYNTHESIZING", "CANCEL", "CANCELLED", noopTfsmCb),
 ];
 const silentTfsmLogger = { error() {} };
+function dispatchTfsm(fsm, eventName, ctx) {
+  const routed =
+    eventName === "SYNTH_FAILED" && ctx.synthAttempts < 3 ? "SYNTH_FAILED_RETRY" : eventName;
+  fsm.syncDispatch(routed);
+  return fsm.getState();
+}
 
 function evaluateTsPattern(currentState, currentEvent, ctx) {
   return match([currentState, currentEvent])
@@ -365,8 +389,130 @@ function runSyncBench(fn, warmupCount, iterations, opsPerIter = 1) {
   const medianNs = samples[2];
   const nsPerOp = Number(medianNs.toFixed(2));
   const opsPerSec = Math.round(1_000_000_000 / medianNs);
-  const heapDeltaBytes = Math.max(0, heapAfter - heapBefore);
-  return { nsPerOp, opsPerSec, heapDeltaBytes };
+  const rawHeapDeltaBytes = heapAfter - heapBefore;
+  const heapDeltaBytes = Math.max(0, rawHeapDeltaBytes);
+  return { nsPerOp, opsPerSec, heapDeltaBytes, rawHeapDeltaBytes };
+}
+
+function assertContenderGraphParity() {
+  const retryCtx = Object.freeze({ runId: "r-1", synthAttempts: 1 });
+  const failCtx = Object.freeze({ runId: "r-2", synthAttempts: 3 });
+
+  const evalStepByContender = {
+    brainfsm: (s, ev, ctx) => {
+      const r = brainResearchMachine.transition(s, ev, ctx);
+      return r.ok ? r.to : s;
+    },
+    xstateTransition: (s, ev, ctx) => {
+      const snap = xstateResearchMachine.resolveState({ value: s, context: ctx });
+      return xstateTransition(xstateResearchMachine, snap, { type: ev })[0].value;
+    },
+    xstateActor: (s, ev, ctx) => {
+      const snap = xstateResearchMachine.resolveState({ value: s, context: ctx });
+      const actor = createActor(xstateResearchMachine, { snapshot: snap });
+      actor.start();
+      actor.send({ type: ev });
+      const next = actor.getSnapshot().value;
+      actor.stop();
+      return next;
+    },
+    robot3: (s, ev, ctx) => {
+      const m = createRobotMachine(
+        s,
+        {
+          DRAFT: robotState(
+            robotTransition("ENQUEUE", "QUEUED"),
+            robotTransition("CANCEL", "CANCELLED"),
+          ),
+          QUEUED: robotState(
+            robotTransition("CLAIMED", "DISPATCHING"),
+            robotTransition("CANCEL", "CANCELLED"),
+          ),
+          DISPATCHING: robotState(
+            robotTransition("PROVIDERS_STARTED", "RUNNING"),
+            robotTransition("CANCEL", "CANCELLED"),
+          ),
+          RUNNING: robotState(
+            robotTransition("ALL_PROVIDERS_DONE", "SYNTHESIZING"),
+            robotTransition("CANCEL", "CANCELLED"),
+          ),
+          SYNTHESIZING: robotState(
+            robotTransition("SYNTH_OK", "COMPLETED"),
+            robotTransition(
+              "SYNTH_FAILED",
+              "SYNTHESIZING",
+              robotGuard((c) => c.synthAttempts < 3),
+            ),
+            robotTransition("SYNTH_FAILED", "FAILED"),
+            robotTransition("CANCEL", "CANCELLED"),
+          ),
+          COMPLETED: robotState(),
+          FAILED: robotState(),
+          CANCELLED: robotState(),
+        },
+        (initialCtx) => initialCtx,
+      );
+      const svc = interpret(m, noopRobotOnChange, ctx);
+      svc.send(ev);
+      return svc.machine.current;
+    },
+    zagCore: (s, ev, ctx) => zagStep(s, ev, ctx),
+    xstateStore: (s, ev, ctx) => {
+      const store = createStore({
+        context: { status: s, synthAttempts: ctx.synthAttempts },
+        on: {
+          ENQUEUE: (c) => (c.status === "DRAFT" ? { ...c, status: "QUEUED" } : c),
+          CLAIMED: (c) => (c.status === "QUEUED" ? { ...c, status: "DISPATCHING" } : c),
+          PROVIDERS_STARTED: (c) => (c.status === "DISPATCHING" ? { ...c, status: "RUNNING" } : c),
+          ALL_PROVIDERS_DONE: (c) =>
+            c.status === "RUNNING" ? { ...c, status: "SYNTHESIZING" } : c,
+          SYNTH_OK: (c) => (c.status === "SYNTHESIZING" ? { ...c, status: "COMPLETED" } : c),
+          SYNTH_FAILED: (c) =>
+            c.status === "SYNTHESIZING"
+              ? { ...c, status: c.synthAttempts < 3 ? "SYNTHESIZING" : "FAILED" }
+              : c,
+          CANCEL: (c) =>
+            c.status !== "COMPLETED" && c.status !== "FAILED" && c.status !== "CANCELLED"
+              ? { ...c, status: "CANCELLED" }
+              : c,
+        },
+      });
+      store.send({ type: ev });
+      return store.getSnapshot().context.status;
+    },
+    typescriptFsm: (s, ev, ctx) => {
+      const fsm = new SyncStateMachine(s, tfsmTransitions, silentTfsmLogger);
+      return dispatchTfsm(fsm, ev, ctx);
+    },
+    tsPattern: (s, ev, ctx) => {
+      const r = evaluateTsPattern(s, ev, ctx);
+      return r.ok ? r.to : s;
+    },
+  };
+
+  const cases = [
+    ["DRAFT", "ENQUEUE", retryCtx, "QUEUED"],
+    ["QUEUED", "CLAIMED", retryCtx, "DISPATCHING"],
+    ["DISPATCHING", "PROVIDERS_STARTED", retryCtx, "RUNNING"],
+    ["RUNNING", "ALL_PROVIDERS_DONE", retryCtx, "SYNTHESIZING"],
+    ["SYNTHESIZING", "SYNTH_OK", retryCtx, "COMPLETED"],
+    ["SYNTHESIZING", "SYNTH_FAILED", retryCtx, "SYNTHESIZING"],
+    ["SYNTHESIZING", "SYNTH_FAILED", failCtx, "FAILED"],
+    ["QUEUED", "CANCEL", retryCtx, "CANCELLED"],
+    ["RUNNING", "CANCEL", retryCtx, "CANCELLED"],
+    ["SYNTHESIZING", "CANCEL", retryCtx, "CANCELLED"],
+  ];
+
+  for (const [name, evalFn] of Object.entries(evalStepByContender)) {
+    for (const [from, ev, ctx, expected] of cases) {
+      const actual = evalFn(from, ev, ctx);
+      if (actual !== expected) {
+        throw new Error(
+          `Contender graph mismatch in ${name}: (${from}, ${ev}, attempts=${ctx.synthAttempts}) => ${actual}, expected ${expected}`,
+        );
+      }
+    }
+  }
 }
 
 async function runWorkerMessageChannelBench(warmupCount, iterations) {
@@ -422,6 +568,8 @@ async function runWorkerMessageChannelBench(warmupCount, iterations) {
     await worker.terminate();
   }
 }
+
+assertContenderGraphParity();
 
 // Promote OS thread from efficiency core to steady P-core frequency before timing
 {
@@ -506,11 +654,11 @@ const robotPerf = runSyncBench(
 );
 const zagPerf = runSyncBench(
   () => {
-    const s1 = findTransition(zagResearchMachine, "DRAFT", "ENQUEUE")?.transitions?.target;
-    const s2 = findTransition(zagResearchMachine, s1, "CLAIMED")?.transitions?.target;
-    const s3 = findTransition(zagResearchMachine, s2, "PROVIDERS_STARTED")?.transitions?.target;
-    const s4 = findTransition(zagResearchMachine, s3, "ALL_PROVIDERS_DONE")?.transitions?.target;
-    const s5 = findTransition(zagResearchMachine, s4, "SYNTH_OK")?.transitions?.target;
+    const s1 = zagStep("DRAFT", "ENQUEUE", benchCtx);
+    const s2 = zagStep(s1, "CLAIMED", benchCtx);
+    const s3 = zagStep(s2, "PROVIDERS_STARTED", benchCtx);
+    const s4 = zagStep(s3, "ALL_PROVIDERS_DONE", benchCtx);
+    const s5 = zagStep(s4, "SYNTH_OK", benchCtx);
     return s5 === "COMPLETED";
   },
   25_000,
@@ -526,11 +674,11 @@ const xstateStorePerf = runSyncBench(
 const tfsmPerf = runSyncBench(
   () => {
     const fsm = new SyncStateMachine("DRAFT", tfsmTransitions, silentTfsmLogger);
-    fsm.syncDispatch("ENQUEUE");
-    fsm.syncDispatch("CLAIMED");
-    fsm.syncDispatch("PROVIDERS_STARTED");
-    fsm.syncDispatch("ALL_PROVIDERS_DONE");
-    fsm.syncDispatch("SYNTH_OK");
+    dispatchTfsm(fsm, "ENQUEUE", benchCtx);
+    dispatchTfsm(fsm, "CLAIMED", benchCtx);
+    dispatchTfsm(fsm, "PROVIDERS_STARTED", benchCtx);
+    dispatchTfsm(fsm, "ALL_PROVIDERS_DONE", benchCtx);
+    dispatchTfsm(fsm, "SYNTH_OK", benchCtx);
     return fsm.getState() === "COMPLETED";
   },
   25_000,
@@ -730,10 +878,31 @@ if (brainUnguardedPerf.nsPerOp > K5_MAX_NS_PER_OP) {
     `K5 latency ceiling exceeded: brainfsm unguarded transition is ${brainUnguardedPerf.nsPerOp} ns/op (max ${K5_MAX_NS_PER_OP} ns/op)`,
   );
 }
-if (brainUnguardedPerf.heapDeltaBytes > K5_MAX_HEAP_DELTA_BYTES) {
+if (brainUnguardedPerf.rawHeapDeltaBytes > K5_MAX_HEAP_DELTA_BYTES) {
   throw new Error(
-    `K5 heap ceiling exceeded: brainfsm retained ${brainUnguardedPerf.heapDeltaBytes} B (max ${K5_MAX_HEAP_DELTA_BYTES} B)`,
+    `K5 heap ceiling exceeded: brainfsm retained ${brainUnguardedPerf.rawHeapDeltaBytes} B (max ${K5_MAX_HEAP_DELTA_BYTES} B)`,
   );
+}
+// Direct zero-allocation gate without intermediate GC: verify frozen singleton identity and < 0.33 B/op uncollected heap delta across 100,000 calls.
+{
+  const sA = brainResearchMachine.transition("QUEUED", "CLAIMED", benchCtx);
+  const sB = brainResearchMachine.transition("QUEUED", "CLAIMED", benchCtx);
+  if (!Object.is(sA, sB) || !Object.isFrozen(sA)) {
+    throw new Error("Unguarded transition did not return a frozen pre-allocated singleton");
+  }
+  globalThis.gc();
+  globalThis.gc();
+  const allocBefore = process.memoryUsage().heapUsed;
+  let allocSink = 0;
+  for (let i = 0; i < 100_000; i++) {
+    if (brainResearchMachine.transition("QUEUED", "CLAIMED", benchCtx).ok) allocSink++;
+  }
+  const allocDelta = process.memoryUsage().heapUsed - allocBefore;
+  if (allocSink !== 100_000 || allocDelta > 32_768) {
+    throw new Error(
+      `Per-op allocation regression detected: 100,000 unguarded transitions allocated ${allocDelta} B without GC`,
+    );
+  }
 }
 
 if (process.argv.includes("--json")) {

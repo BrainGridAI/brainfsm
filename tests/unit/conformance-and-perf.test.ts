@@ -128,5 +128,23 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
 
     expect(nsPerOp).toBeLessThanOrEqual(250);
     expect(heapDeltaBytes).toBeLessThanOrEqual(65_536);
+
+    // 3. Direct zero-per-op allocation check without intermediate GC:
+    // pre-allocated frozen singleton identity + < 0.33 B/op uncollected heap delta across 100,000 calls
+    const firstSingleton = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
+    const secondSingleton = researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx);
+    expect(Object.is(firstSingleton, secondSingleton)).toBe(true);
+    expect(Object.isFrozen(firstSingleton)).toBe(true);
+
+    runGc();
+    runGc();
+    const noGcBefore = process.memoryUsage().heapUsed;
+    let noGcCount = 0;
+    for (let i = 0; i < 100_000; i++) {
+      if (researchRunMachine.transition("QUEUED", "CLAIMED", benchCtx).ok) noGcCount += 1;
+    }
+    const noGcDeltaBytes = process.memoryUsage().heapUsed - noGcBefore;
+    expect(noGcCount).toBe(100_000);
+    expect(noGcDeltaBytes).toBeLessThanOrEqual(32_768);
   });
 });
