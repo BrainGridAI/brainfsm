@@ -368,6 +368,31 @@ export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx
       memo[startIdx] = startIdx;
       return startIdx;
     }
+    const nextAdj =
+      tokens[i + 1]?.kind === "punc" && tokens[i + 1]?.pos === (tokens[i]?.pos ?? -2) + 1
+        ? tokens[i + 1]?.text
+        : undefined;
+    if (
+      i > startIdx &&
+      (t === "+" ||
+        t === "*" ||
+        t === "/" ||
+        t === "%" ||
+        t === "^" ||
+        t === "!" ||
+        t === "~" ||
+        t === "?." ||
+        (t === "-" && tokens[i + 1]?.kind !== "num") ||
+        (t === "&" && nextAdj === "&") ||
+        (t === "|" && nextAdj === "|") ||
+        (t === "?" && nextAdj === "?") ||
+        (t === "=" && nextAdj === "=") ||
+        (t === "<" && nextAdj === "=") ||
+        (t === ">" && nextAdj === "="))
+    ) {
+      memo[startIdx] = startIdx;
+      return startIdx;
+    }
     if (t === "<") depth++;
     else if (t === ">") {
       depth--;
@@ -753,6 +778,279 @@ function findBalancedOpenAngle(tokens: readonly CodeToken[], closeIdx: number): 
   return -1;
 }
 
+function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: number): number {
+  const brackets = getBracketLookupTable(tokens);
+  if (tokens[endIdx]?.text === ")") return brackets.closeParen[endIdx] ?? -1;
+  let retAd = 0;
+  for (let j = endIdx; j >= 0 && endIdx - j < 64; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) break;
+      if (retAd === 0) {
+        const b = tokens[o - 1]?.text;
+        if (
+          b !== ":" &&
+          b !== "|" &&
+          b !== "&" &&
+          b !== "?" &&
+          b !== "extends" &&
+          b !== "=>" &&
+          b !== "is"
+        ) {
+          break;
+        }
+      }
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      if (retAd === 0 && tokens[j + 1]?.text === ":" && j + 1 <= endIdx) {
+        return brackets.closeParen[j] ?? -1;
+      }
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ">") retAd++;
+    else if (jt === "<" && retAd > 0) retAd--;
+    else if (retAd === 0 && (jt === ";" || jt === "{" || jt === "(" || jt === "=")) break;
+  }
+  return -1;
+}
+
+function isArrowAsyncBeforeFatArrow(tokens: readonly CodeToken[], arrowIdx: number): boolean {
+  if (arrowIdx <= 0) return false;
+  if (
+    tokens[arrowIdx - 1]?.kind === "id" &&
+    !tokens[arrowIdx - 1]?.lineBreakBefore &&
+    tokens[arrowIdx - 2]?.text === "async" &&
+    tokens[arrowIdx - 3]?.text !== "." &&
+    tokens[arrowIdx - 3]?.text !== "?." &&
+    tokens[arrowIdx - 3]?.text !== "#"
+  ) {
+    return true;
+  }
+  const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
+  if (openParen <= 0) return false;
+  let cur = openParen - 1;
+  if (tokens[cur]?.text === ">") {
+    const oa = stepBackPastAngleBrackets(tokens, cur);
+    if (oa > 0) cur = oa - 1;
+  }
+  return (
+    tokens[cur]?.text === "async" &&
+    !tokens[cur + 1]?.lineBreakBefore &&
+    tokens[cur - 1]?.text !== "." &&
+    tokens[cur - 1]?.text !== "?." &&
+    tokens[cur - 1]?.text !== "#"
+  );
+}
+
+const STMT_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "throw",
+  "const",
+  "let",
+  "var",
+  "if",
+  "for",
+  "while",
+  "do",
+  "switch",
+  "try",
+  "catch",
+  "finally",
+  "break",
+  "continue",
+  "debugger",
+]);
+
+function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
+  const brackets = getBracketLookupTable(tokens);
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]?.text;
+    if (t === "{") {
+      const c = brackets.brace[i] ?? -1;
+      if (c === -1) break;
+      i = c;
+      continue;
+    }
+    if (t === "(") {
+      const c = brackets.paren[i] ?? -1;
+      if (c === -1) break;
+      i = c;
+      continue;
+    }
+    if (t === "[") {
+      const c = brackets.bracket[i] ?? -1;
+      if (c === -1) break;
+      i = c;
+      continue;
+    }
+    if (
+      (t === "import" && tokens[i + 1]?.text !== "(" && tokens[i + 1]?.text !== ".") ||
+      t === "export"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isRuntimeArrowAtFatArrow(tokens: readonly CodeToken[], arrowIdx: number): boolean {
+  if (arrowIdx <= 0) return false;
+  if (tokens[arrowIdx - 1]?.kind === "id") {
+    const prev = tokens[arrowIdx - 2]?.text;
+    return prev !== ":" && prev !== "|" && prev !== "&" && prev !== "?" && prev !== "type";
+  }
+  const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
+  if (openParen < 0) return false;
+  let cur = openParen - 1;
+  if (tokens[cur]?.text === ">") {
+    const oa = stepBackPastAngleBrackets(tokens, cur);
+    if (oa >= 0) cur = oa - 1;
+  }
+  const prev = tokens[cur]?.text;
+  return (
+    prev !== ":" &&
+    prev !== "|" &&
+    prev !== "&" &&
+    prev !== "=>" &&
+    prev !== "type" &&
+    !(prev === "=" && tokens[cur - 2]?.text === "type")
+  );
+}
+
+function enclosingCallableFlags(
+  tokens: readonly CodeToken[],
+  idx: number,
+): { readonly isAsync: boolean; readonly isGenerator: boolean } {
+  const brackets = getBracketLookupTable(tokens);
+  let sawStmtBoundary = false;
+  for (let j = idx - 1; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ";") {
+      sawStmtBoundary = true;
+      continue;
+    }
+    if (
+      tokens[j]?.kind === "id" &&
+      STMT_BOUNDARY_KEYWORDS.has(jt ?? "") &&
+      tokens[j - 1]?.text !== "." &&
+      tokens[j - 1]?.text !== "?." &&
+      tokens[j - 1]?.text !== "#"
+    ) {
+      sawStmtBoundary = true;
+    }
+    if (jt === "=>") {
+      if (!sawStmtBoundary && tokens[j + 1]?.text !== "{" && isRuntimeArrowAtFatArrow(tokens, j)) {
+        return { isAsync: isArrowAsyncBeforeFatArrow(tokens, j), isGenerator: false };
+      }
+      continue;
+    }
+    if (jt === "{") {
+      if (tokens[j - 1]?.text === "=>" && isRuntimeArrowAtFatArrow(tokens, j - 1)) {
+        return { isAsync: isArrowAsyncBeforeFatArrow(tokens, j - 1), isGenerator: false };
+      }
+      const openParen = findOpenParenBeforeBodyOrArrow(tokens, j - 1);
+      if (openParen >= 0) {
+        let cur = openParen - 1;
+        if (tokens[cur]?.text === ">") {
+          const oa = stepBackPastAngleBrackets(tokens, cur);
+          if (oa > 0) cur = oa - 1;
+        }
+        const kw = tokens[cur]?.text ?? "";
+        const kwPrev = tokens[cur - 1]?.text;
+        const isProp = kwPrev === "." || kwPrev === "?." || kwPrev === "#";
+        if (
+          (!isProp && CONTROL_FLOW_HEADER_PAREN_KEYWORDS.has(kw)) ||
+          (kw === "await" && kwPrev === "for" && tokens[cur - 2]?.text !== ".")
+        ) {
+          continue;
+        }
+        let hasStar = false;
+        if (tokens[cur]?.text === "]") {
+          const ob = brackets.closeBracket[cur] ?? -1;
+          if (ob >= 0) cur = ob - 1;
+        } else if (
+          (tokens[cur]?.kind === "id" && tokens[cur]?.text !== "function") ||
+          tokens[cur]?.kind === "str" ||
+          tokens[cur]?.kind === "num"
+        ) {
+          cur--;
+          if (tokens[cur]?.text === "#") cur--;
+        }
+        if (tokens[cur]?.text === "*") {
+          hasStar = true;
+          cur--;
+        }
+        if (
+          tokens[cur]?.text === "function" &&
+          tokens[cur - 1]?.text !== "." &&
+          tokens[cur - 1]?.text !== "?." &&
+          tokens[cur - 1]?.text !== "#"
+        ) {
+          cur--;
+        }
+        const hasAsync =
+          tokens[cur]?.text === "async" &&
+          !tokens[cur + 1]?.lineBreakBefore &&
+          tokens[cur - 1]?.text !== "." &&
+          tokens[cur - 1]?.text !== "?." &&
+          tokens[cur - 1]?.text !== "#";
+        return { isAsync: hasAsync, isGenerator: hasStar };
+      }
+      let clsScan = j - 1;
+      let clsAd = 0;
+      for (; clsScan >= 0 && j - clsScan < 32; clsScan--) {
+        const ct = tokens[clsScan]?.text;
+        if (ct === ">") clsAd++;
+        else if (ct === "<" && clsAd > 0) clsAd--;
+        else if (clsAd === 0) {
+          if (ct === ";" || ct === "{" || ct === "}" || ct === "=") break;
+          if (ct === "class" && tokens[clsScan - 1]?.text !== ".") {
+            return { isAsync: false, isGenerator: false };
+          }
+        }
+      }
+    }
+  }
+  return { isAsync: hasTopLevelModuleSyntax(tokens), isGenerator: false };
+}
+
+function isContextualAwaitOrYieldKeywordAt(tokens: readonly CodeToken[], kwIdx: number): boolean {
+  const txt = tokens[kwIdx]?.text;
+  if (txt !== "await" && txt !== "yield") return true;
+  const flags = enclosingCallableFlags(tokens, kwIdx);
+  return txt === "await" ? flags.isAsync : flags.isGenerator;
+}
+
 function isClosingNonCastGenericAnglesAt(tokens: readonly CodeToken[], closeIdx: number): boolean {
   const openAngle = findBalancedOpenAngle(tokens, closeIdx);
   if (openAngle <= 0) return false;
@@ -761,14 +1059,19 @@ function isClosingNonCastGenericAnglesAt(tokens: readonly CodeToken[], closeIdx:
   const angleAtLineEnd = Boolean(tokens[closeIdx + 1]?.lineBreakBefore);
   if (beforeAngle.kind === "str" || beforeAngle.kind === "num") return angleAtLineEnd;
   if (beforeAngle.text === "}" && !angleAtLineEnd) return false;
-  if (beforeAngle.kind === "id" && (beforeAngle.text === "yield" || beforeAngle.text === "await")) {
-    return true;
-  }
   const beforeAngleWasProp =
     beforeAngle.kind === "id" &&
     (tokens[openAngle - 2]?.text === "." ||
       tokens[openAngle - 2]?.text === "?." ||
       tokens[openAngle - 2]?.text === "#");
+  if (
+    beforeAngle.kind === "id" &&
+    !beforeAngleWasProp &&
+    (beforeAngle.text === "yield" || beforeAngle.text === "await")
+  ) {
+    if (!angleAtLineEnd) return false;
+    return !isContextualAwaitOrYieldKeywordAt(tokens, openAngle - 1);
+  }
   const isAngleCastPrefix =
     beforeAngle.kind === "punc"
       ? (beforeAngle.text !== ")" &&
@@ -781,6 +1084,41 @@ function isClosingNonCastGenericAnglesAt(tokens: readonly CodeToken[], closeIdx:
         !beforeAngleWasProp &&
         REAL_EXPR_PREFIX_KEYWORDS.has(beforeAngle.text);
   return !isAngleCastPrefix;
+}
+
+function isUnaryBangRunAt(tokens: readonly CodeToken[], bangIdx: number): boolean {
+  let bangStart = bangIdx;
+  while (
+    bangStart > 0 &&
+    !tokens[bangStart]?.lineBreakBefore &&
+    tokens[bangStart - 1]?.text === "!"
+  ) {
+    bangStart--;
+  }
+  if (tokens[bangStart]?.lineBreakBefore) return true;
+  const beforeBang = tokens[bangStart - 1];
+  const beforeBangWasProp =
+    beforeBang?.kind === "id" &&
+    (tokens[bangStart - 2]?.text === "." ||
+      tokens[bangStart - 2]?.text === "?." ||
+      tokens[bangStart - 2]?.text === "#");
+  return (
+    bangStart === 0 ||
+    (beforeBang !== undefined &&
+      (beforeBang.kind === "punc"
+        ? beforeBang.text !== ")" &&
+          beforeBang.text !== "]" &&
+          beforeBang.text !== "}" &&
+          !(beforeBang.text === ">" && isClosingNonCastGenericAnglesAt(tokens, bangStart - 1))
+        : beforeBang.kind === "id" &&
+          !beforeBangWasProp &&
+          REAL_EXPR_PREFIX_KEYWORDS.has(beforeBang.text) &&
+          !(
+            (beforeBang.text === "yield" || beforeBang.text === "await") &&
+            tokens[bangIdx + 1]?.lineBreakBefore &&
+            !isContextualAwaitOrYieldKeywordAt(tokens, bangStart - 1)
+          )))
+  );
 }
 
 function isBraceExprPrefixAt(
@@ -810,40 +1148,7 @@ function isBraceExprPrefixAt(
   ) {
     return false;
   }
-  if (pt === "!") {
-    let bangStart = prefixIdx;
-    while (
-      bangStart > 0 &&
-      !tokens[bangStart]?.lineBreakBefore &&
-      tokens[bangStart - 1]?.text === "!"
-    ) {
-      bangStart--;
-    }
-    if (!tokens[bangStart]?.lineBreakBefore) {
-      const beforeBang = tokens[bangStart - 1];
-      const beforeBangWasProp =
-        beforeBang?.kind === "id" &&
-        (tokens[bangStart - 2]?.text === "." ||
-          tokens[bangStart - 2]?.text === "?." ||
-          tokens[bangStart - 2]?.text === "#");
-      const isPrefixBeforeBang =
-        bangStart === 0 ||
-        (beforeBang !== undefined &&
-          (beforeBang.kind === "punc"
-            ? beforeBang.text !== ")" &&
-              beforeBang.text !== "]" &&
-              beforeBang.text !== "}" &&
-              !(beforeBang.text === ">" && isClosingNonCastGenericAnglesAt(tokens, bangStart - 1))
-            : beforeBang.kind === "id" &&
-              !beforeBangWasProp &&
-              REAL_EXPR_PREFIX_KEYWORDS.has(beforeBang.text) &&
-              !(
-                (beforeBang.text === "yield" || beforeBang.text === "await") &&
-                tokens[prefixIdx + 1]?.lineBreakBefore
-              )));
-      if (!isPrefixBeforeBang) return false;
-    }
-  }
+  if (pt === "!" && !isUnaryBangRunAt(tokens, prefixIdx)) return false;
   if (
     tokens[prefixIdx + 1]?.lineBreakBefore &&
     (pt === "<" || pt === "yield" || pt === "return" || pt === "throw")
@@ -1373,35 +1678,46 @@ export function collectTypeTokenIndices(
   const isTypeContinuationToken = (txt: string | undefined): boolean =>
     txt === "|" || txt === "&" || txt === "?" || txt === ":" || txt === "extends" || txt === "<";
 
-  const isExprContinuationToken = (txt: string | undefined): boolean =>
-    txt === "+" ||
-    txt === "-" ||
-    txt === "*" ||
-    txt === "/" ||
-    txt === "%" ||
-    txt === "|" ||
-    txt === "&" ||
-    txt === "^" ||
-    txt === "?" ||
-    txt === ":" ||
-    txt === "=" ||
-    txt === "." ||
-    txt === "?." ||
-    txt === "," ||
-    txt === "=>" ||
-    txt === "typeof" ||
-    txt === "void" ||
-    txt === "delete" ||
-    txt === "new" ||
-    txt === "in" ||
-    txt === "instanceof" ||
-    txt === "as" ||
-    txt === "satisfies";
+  const isExprContinuationTokenAt = (prevIdx: number): boolean => {
+    const txt = tokens[prevIdx]?.text;
+    if (txt === "!") return isUnaryBangRunAt(tokens, prevIdx);
+    if (txt === ">") return !isClosingNonCastGenericAnglesAt(tokens, prevIdx);
+    return (
+      txt === "+" ||
+      txt === "-" ||
+      txt === "*" ||
+      txt === "/" ||
+      txt === "%" ||
+      txt === "|" ||
+      txt === "&" ||
+      txt === "^" ||
+      txt === "~" ||
+      txt === "<" ||
+      txt === "?" ||
+      txt === ":" ||
+      txt === "=" ||
+      txt === "." ||
+      txt === "?." ||
+      txt === "..." ||
+      txt === "," ||
+      txt === "=>" ||
+      txt === "typeof" ||
+      txt === "void" ||
+      txt === "delete" ||
+      txt === "new" ||
+      txt === "in" ||
+      txt === "instanceof" ||
+      txt === "as" ||
+      txt === "satisfies"
+    );
+  };
 
   const isClassLineStartContinuationToken = (idx: number, afterTypeAssertion = false): boolean => {
     const tok = tokens[idx];
     const txt = tok?.text;
-    if (txt === "=") return tokens[idx + 1]?.text === "=";
+    if (txt === "=" || txt === "!") {
+      return tokens[idx + 1]?.text === "=" && tokens[idx + 1]?.pos === (tok?.pos ?? -2) + 1;
+    }
     if (!afterTypeAssertion) {
       if (txt === "(" || txt === "[") return true;
       if (tok?.isTemplate === true) return true;
@@ -1770,7 +2086,7 @@ export function collectTypeTokenIndices(
                   !prevWasProp &&
                   (prevMt === "as" || prevMt === "satisfies"
                     ? prevWasTypeAssertOp
-                    : isExprContinuationToken(prevMt));
+                    : isExprContinuationTokenAt(m - 1));
                 if (inFieldTypeAssertion) {
                   const prevContTypeAssert =
                     prevWasTypeAssertOp || (!prevWasProp && doesPrevContinueTypeAssert(m - 1, m));
