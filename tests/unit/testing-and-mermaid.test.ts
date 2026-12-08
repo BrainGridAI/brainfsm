@@ -5642,6 +5642,26 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./dec-ns.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "dec-ns.cts": `namespace as {\n  Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nvoid as\n`,
           },
+          "r59-generic-return-and-void-return-before-callee-named-as": {
+            "machine.cjs": `require("./gen-ret.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "gen-ret.cts": `const as = (v: unknown) => v\nfunction f(): Array<number> { return [] } as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid f\n`,
+          },
+          "r59-void-return-fn-and-method-before-callee-named-as": {
+            "machine.cjs": `require("./void-ret.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "void-ret.cts": `const as = (v: unknown) => v\nfunction f(): void {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid f\n`,
+          },
+          "r59-generic-class-and-interface-before-callee-named-as": {
+            "machine.cjs": `require("./gen-cls.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "gen-cls.cts": `const as = (v: unknown) => v\ninterface I<T> { x?: T } as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r59-postfix-inc-and-nonnull-newline-block-before-callee-named-as": {
+            "machine.cjs": `require("./inc-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "inc-blk.cts": `const as = (v: unknown) => v\nlet x = 0\nx++\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r59-yield-newline-block-before-callee-named-as": {
+            "machine.cjs": `require("./yield-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "yield-blk.cts": `const as = (v: unknown) => v\nfunction* gen() {\n  yield\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\ngen().next(); gen().next()\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });

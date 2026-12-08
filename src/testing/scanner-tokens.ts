@@ -636,6 +636,49 @@ function findDecoratorAtSignEndingAt(tokens: readonly CodeToken[], idx: number):
   return -1;
 }
 
+function hasUnmatchedTernaryQuestionBeforeColon(
+  tokens: readonly CodeToken[],
+  colonIdx: number,
+): boolean {
+  const brackets = getBracketLookupTable(tokens);
+  let colonDebt = 0;
+  for (let j = colonIdx - 1; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) return false;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) return false;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) return false;
+      j = o;
+      continue;
+    }
+    if (jt === ";" || jt === "{" || jt === "(" || jt === "[") return false;
+    if (jt === ":") {
+      colonDebt++;
+      continue;
+    }
+    if (
+      jt === "?" &&
+      tokens[j + 1]?.text !== "?" &&
+      !(tokens[j - 1]?.text === "?" && (tokens[j - 1]?.pos ?? -2) + 1 === tokens[j]?.pos)
+    ) {
+      if (colonDebt === 0) return j < colonIdx - 1;
+      colonDebt--;
+    }
+  }
+  return false;
+}
+
 function isBraceExprPrefixAt(
   tokens: readonly CodeToken[],
   prefixIdx: number,
@@ -652,6 +695,41 @@ function isBraceExprPrefixAt(
     (tokens[prefixIdx - 1]?.text === "." ||
       tokens[prefixIdx - 1]?.text === "?." ||
       tokens[prefixIdx - 1]?.text === "#")
+  ) {
+    return false;
+  }
+  if (pt === ">" && closesBalancedAngleBrackets(tokens, prefixIdx)) return false;
+  if (
+    (pt === "+" || pt === "-") &&
+    tokens[prefixIdx - 1]?.text === pt &&
+    (tokens[prefixIdx - 1]?.pos ?? -2) + 1 === tok.pos
+  ) {
+    return false;
+  }
+  if (pt === "!") {
+    const beforeBang = tokens[prefixIdx - 1];
+    const beforeBangWasProp =
+      beforeBang?.kind === "id" &&
+      (tokens[prefixIdx - 2]?.text === "." ||
+        tokens[prefixIdx - 2]?.text === "?." ||
+        tokens[prefixIdx - 2]?.text === "#");
+    if (
+      beforeBang &&
+      (beforeBang.kind === "str" ||
+        beforeBang.kind === "num" ||
+        beforeBang.text === ")" ||
+        beforeBang.text === "]" ||
+        beforeBang.text === "}" ||
+        (beforeBang.text === ">" && closesBalancedAngleBrackets(tokens, prefixIdx - 1)) ||
+        (beforeBang.kind === "id" &&
+          (beforeBangWasProp || !NON_TYPE_ASSERT_EXPR_END_KEYWORDS.has(beforeBang.text))))
+    ) {
+      return false;
+    }
+  }
+  if (
+    tokens[prefixIdx + 1]?.lineBreakBefore &&
+    (pt === ">" || pt === "<" || pt === "yield" || pt === "return" || pt === "throw")
   ) {
     return false;
   }
@@ -711,73 +789,8 @@ function canEndBraceExprBeforeTypeAssertion(
   const brackets = getBracketLookupTable(tokens);
   const openBrace = brackets.closeBrace[closeBraceIdx] ?? -1;
   if (openBrace <= 0) return false;
-  if (isBraceExprPrefixAt(tokens, openBrace - 1, true, false)) return true;
 
-  // FunctionExpression: `[async] function [* ] [name] [<T>] (...) [: Ret] { ... }`
-  const fnCur = openBrace - 1;
-  let openParen = -1;
-  if (tokens[fnCur]?.text === ")") {
-    openParen = brackets.closeParen[fnCur] ?? -1;
-  } else {
-    let ad = 0;
-    for (let j = fnCur; j >= 0 && fnCur - j < 64; j--) {
-      const jt = tokens[j]?.text;
-      if (jt === "}") {
-        const o = brackets.closeBrace[j] ?? -1;
-        if (o === -1) break;
-        j = o;
-        continue;
-      }
-      if (jt === ")") {
-        if (ad === 0 && tokens[j + 1]?.text === ":") {
-          openParen = brackets.closeParen[j] ?? -1;
-          break;
-        }
-        const o = brackets.closeParen[j] ?? -1;
-        if (o === -1) break;
-        j = o;
-        continue;
-      }
-      if (jt === "]") {
-        const o = brackets.closeBracket[j] ?? -1;
-        if (o === -1) break;
-        j = o;
-        continue;
-      }
-      if (jt === ">") ad++;
-      else if (jt === "<" && ad > 0) ad--;
-      else if (ad === 0 && (jt === ";" || jt === "{" || jt === "(" || jt === "=")) break;
-    }
-  }
-  if (openParen > 0) {
-    let cur = openParen - 1;
-    if (tokens[cur]?.text === ">") {
-      const openAngle = stepBackPastAngleBrackets(tokens, cur);
-      if (openAngle > 0) cur = openAngle - 1;
-    }
-    if (tokens[cur]?.kind === "id" && tokens[cur]?.text !== "function") cur--;
-    if (tokens[cur]?.text === "*") cur--;
-    if (
-      tokens[cur]?.text === "function" &&
-      tokens[cur - 1]?.text !== "." &&
-      tokens[cur - 1]?.text !== "?." &&
-      tokens[cur - 1]?.text !== "#"
-    ) {
-      cur--;
-      if (
-        tokens[cur]?.text === "async" &&
-        !tokens[cur + 1]?.lineBreakBefore &&
-        tokens[cur - 1]?.text !== "." &&
-        tokens[cur - 1]?.text !== "?." &&
-        tokens[cur - 1]?.text !== "#"
-      ) {
-        cur--;
-      }
-      return cur >= 0 && isBraceExprPrefixAt(tokens, cur, false, true);
-    }
-  }
-
-  // ClassExpression: `[@dec ...] class [Name] [<T>] [extends ...] [implements ...] { ... }`
+  // 1. Class / interface / enum / namespace / module header before `{`
   let ad = 0;
   for (let j = openBrace - 1; j >= 0 && openBrace - j < 64; j--) {
     const jt = tokens[j]?.text;
@@ -808,15 +821,38 @@ function canEndBraceExprBeforeTypeAssertion(
       continue;
     }
     if (ad === 0) {
-      if (jt === ";" || jt === "{" || jt === "(" || jt === "[" || jt === "=" || jt === ",") {
+      if (
+        jt === ";" ||
+        jt === "{" ||
+        jt === "(" ||
+        jt === "[" ||
+        jt === "=" ||
+        jt === "=>" ||
+        jt === "?" ||
+        jt === ":" ||
+        jt === "+" ||
+        jt === "-" ||
+        jt === "*" ||
+        jt === "/" ||
+        jt === "%" ||
+        jt === "!" ||
+        jt === "~" ||
+        jt === "|" ||
+        jt === "&" ||
+        jt === "^"
+      ) {
         break;
       }
+      const prevHdr = tokens[j - 1]?.text;
+      const isUnprefixedKw = prevHdr !== "." && prevHdr !== "?." && prevHdr !== "#";
       if (
-        jt === "class" &&
-        tokens[j - 1]?.text !== "." &&
-        tokens[j - 1]?.text !== "?." &&
-        tokens[j - 1]?.text !== "#"
+        isUnprefixedKw &&
+        (jt === "interface" || jt === "enum" || jt === "namespace" || jt === "module")
       ) {
+        return false;
+      }
+      if (isUnprefixedKw && jt === "class") {
+        if (prevHdr === "abstract" && tokens[j - 2]?.text !== ".") return false;
         let prefixIdx = j - 1;
         while (prefixIdx >= 0) {
           const decAt = findDecoratorAtSignEndingAt(tokens, prefixIdx);
@@ -828,7 +864,87 @@ function canEndBraceExprBeforeTypeAssertion(
     }
   }
 
-  return false;
+  // 2. Callable / method / control-flow header `(params) [: Ret] { ... }`
+  const fnCur = openBrace - 1;
+  let openParen = -1;
+  let colonAfterParen = -1;
+  if (tokens[fnCur]?.text === ")") {
+    openParen = brackets.closeParen[fnCur] ?? -1;
+  } else {
+    let retAd = 0;
+    for (let j = fnCur; j >= 0 && fnCur - j < 64; j--) {
+      const jt = tokens[j]?.text;
+      if (jt === "}") {
+        const o = brackets.closeBrace[j] ?? -1;
+        if (o === -1) break;
+        j = o;
+        continue;
+      }
+      if (jt === ")") {
+        if (retAd === 0 && tokens[j + 1]?.text === ":" && j + 1 < openBrace - 1) {
+          openParen = brackets.closeParen[j] ?? -1;
+          colonAfterParen = j + 1;
+          break;
+        }
+        const o = brackets.closeParen[j] ?? -1;
+        if (o === -1) break;
+        j = o;
+        continue;
+      }
+      if (jt === "]") {
+        const o = brackets.closeBracket[j] ?? -1;
+        if (o === -1) break;
+        j = o;
+        continue;
+      }
+      if (jt === ">") retAd++;
+      else if (jt === "<" && retAd > 0) retAd--;
+      else if (retAd === 0 && (jt === ";" || jt === "{" || jt === "(" || jt === "=")) break;
+    }
+  }
+  if (
+    openParen >= 0 &&
+    (colonAfterParen === -1 || !hasUnmatchedTernaryQuestionBeforeColon(tokens, colonAfterParen))
+  ) {
+    let cur = openParen - 1;
+    if (tokens[cur]?.text === ">") {
+      const openAngle = stepBackPastAngleBrackets(tokens, cur);
+      if (openAngle > 0) cur = openAngle - 1;
+    }
+    const beforeParams = tokens[cur];
+    if (beforeParams?.kind === "id" && beforeParams.text !== "function") cur--;
+    if (tokens[cur]?.text === "*") cur--;
+    if (
+      tokens[cur]?.text === "function" &&
+      tokens[cur - 1]?.text !== "." &&
+      tokens[cur - 1]?.text !== "?." &&
+      tokens[cur - 1]?.text !== "#"
+    ) {
+      cur--;
+      if (
+        tokens[cur]?.text === "async" &&
+        !tokens[cur + 1]?.lineBreakBefore &&
+        tokens[cur - 1]?.text !== "." &&
+        tokens[cur - 1]?.text !== "?." &&
+        tokens[cur - 1]?.text !== "#"
+      ) {
+        cur--;
+      }
+      return cur >= 0 && isBraceExprPrefixAt(tokens, cur, false, true);
+    }
+    if (
+      colonAfterParen === -1 ||
+      beforeParams?.kind === "id" ||
+      beforeParams?.kind === "str" ||
+      beforeParams?.kind === "num" ||
+      beforeParams?.text === "]"
+    ) {
+      return false;
+    }
+  }
+
+  // 3. ObjectLiteralExpression
+  return isBraceExprPrefixAt(tokens, openBrace - 1, true, false);
 }
 
 function canEndExprBeforeTypeAssertionAt(
@@ -900,9 +1016,10 @@ function canEndExprBeforeTypeAssertionAt(
         beforeHeadTxt === ";" ||
         beforeHeadTxt === "," ||
         beforeHeadTxt === ")" ||
-        (Boolean(tokens[headIdx]?.lineBreakBefore) && !OPERAND_PREFIX_TOKENS.has(beforeHeadTxt));
+        (Boolean(tokens[headIdx]?.lineBreakBefore) &&
+          !isBraceExprPrefixAt(tokens, headIdx - 1, false, true));
       if (atStatementOrMemberHead) {
-        if (tok.text === "using") return false;
+        if (tok.text === "using" && beforeHeadTxt !== ",") return false;
         const nextTxt = nextAfterOpTok?.text ?? "";
         if (tok.text === "namespace" || tok.text === "module" || tok.text === "global") {
           if (nextTxt === "{" || nextTxt === "." || nextAfterOpTok?.kind === "str") {
