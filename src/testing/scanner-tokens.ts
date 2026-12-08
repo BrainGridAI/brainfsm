@@ -1675,6 +1675,95 @@ function isTypeOrInterfaceBraceAt(
   return false;
 }
 
+function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx: number): boolean {
+  const prevTok = tokens[prevIdx];
+  if (!prevTok) return false;
+  const pt = prevTok.text;
+  if (pt === ":") return !isCaseClauseColonAt(tokens, prevIdx);
+  const pre = tokens[prevIdx - 1]?.text;
+  const isUnprefixed = pre !== "." && pre !== "?." && pre !== "#";
+  return (
+    pt === "=" ||
+    pt === "," ||
+    pt === "?" ||
+    pt === "|" ||
+    pt === "&" ||
+    pt === "^" ||
+    pt === "*" ||
+    pt === "/" ||
+    pt === "%" ||
+    pt === "<" ||
+    pt === "." ||
+    pt === "?." ||
+    pt === "..." ||
+    pt === "=>" ||
+    pt === "~" ||
+    pt === "(" ||
+    pt === "[" ||
+    (isUnprefixed &&
+      (pt === "typeof" ||
+        pt === "void" ||
+        pt === "delete" ||
+        pt === "new" ||
+        pt === "await" ||
+        pt === "in" ||
+        pt === "instanceof")) ||
+    (pt === "!" && isUnaryBangRunAt(tokens, prevIdx)) ||
+    ((pt === "+" || pt === "-") && !isPostfixIncDecAt(tokens, prevIdx)) ||
+    (pt === ">" && !isClosingNonCastGenericAnglesAt(tokens, prevIdx))
+  );
+}
+
+function isUsingDeclarationAt(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
+  if (tok?.text !== "using") return false;
+  const prevTxt = tokens[idx - 1]?.text;
+  if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return false;
+  const next = tokens[idx + 1];
+  if (
+    !next ||
+    next.lineBreakBefore ||
+    next.kind !== "id" ||
+    next.text === "as" ||
+    next.text === "satisfies" ||
+    next.text === "instanceof" ||
+    next.text === "in" ||
+    next.text === "of" ||
+    next.text === "is"
+  ) {
+    return false;
+  }
+  const afterNext = tokens[idx + 2]?.text;
+  if (afterNext !== "=" && afterNext !== ":" && afterNext !== "of") return false;
+
+  let checkIdx = idx;
+  if (
+    prevTxt === "await" &&
+    !tok.lineBreakBefore &&
+    tokens[idx - 2]?.text !== "." &&
+    tokens[idx - 2]?.text !== "?." &&
+    tokens[idx - 2]?.text !== "#"
+  ) {
+    checkIdx = idx - 1;
+  }
+  const before = tokens[checkIdx - 1];
+  if (!before) return true;
+  if (!tokens[checkIdx]?.lineBreakBefore) {
+    const isForParen =
+      before.text === "(" &&
+      (tokens[checkIdx - 2]?.text === "for" ||
+        (tokens[checkIdx - 2]?.text === "await" && tokens[checkIdx - 3]?.text === "for"));
+    return (
+      before.text === ";" ||
+      before.text === "{" ||
+      before.text === "}" ||
+      (before.text === ":" && isCaseClauseColonAt(tokens, checkIdx - 1)) ||
+      isForParen
+    );
+  }
+  return !doesExprContinueBeforeDeclKeyword(tokens, checkIdx - 1);
+}
+
 function doesDeclaratorContinueAcrossNewline(
   tokens: readonly CodeToken[],
   prevIdx: number,
@@ -1684,11 +1773,22 @@ function doesDeclaratorContinueAcrossNewline(
   if (!prevTok || !nextTok) return false;
   const pt = prevTok.text;
   const nt = nextTok.text;
+  const pre = tokens[prevIdx - 1]?.text;
+  const isUnprefixed = pre !== "." && pre !== "?." && pre !== "#";
   if (
-    pt === "const" ||
-    pt === "let" ||
-    pt === "var" ||
-    pt === "using" ||
+    (isUnprefixed &&
+      (pt === "const" ||
+        pt === "let" ||
+        pt === "var" ||
+        pt === "typeof" ||
+        pt === "void" ||
+        pt === "delete" ||
+        pt === "new" ||
+        pt === "await" ||
+        pt === "in" ||
+        pt === "instanceof")) ||
+    isUsingDeclarationAt(tokens, prevIdx) ||
+    ((pt === "as" || pt === "satisfies") && canOpenTypeAssertionAt(tokens, prevIdx)) ||
     pt === "," ||
     pt === ":" ||
     pt === "=" ||
@@ -1704,23 +1804,6 @@ function doesDeclaratorContinueAcrossNewline(
     pt === "?." ||
     pt === "..." ||
     pt === "=>" ||
-    pt === "typeof" ||
-    pt === "void" ||
-    pt === "delete" ||
-    pt === "new" ||
-    pt === "await" ||
-    pt === "yield" ||
-    pt === "in" ||
-    pt === "instanceof" ||
-    pt === "as" ||
-    pt === "satisfies" ||
-    pt === "extends" ||
-    pt === "keyof" ||
-    pt === "readonly" ||
-    pt === "unique" ||
-    pt === "infer" ||
-    pt === "abstract" ||
-    pt === "is" ||
     pt === "~" ||
     (pt === "!" && isUnaryBangRunAt(tokens, prevIdx)) ||
     ((pt === "+" || pt === "-") && !isPostfixIncDecAt(tokens, prevIdx)) ||
@@ -1751,8 +1834,6 @@ function doesDeclaratorContinueAcrossNewline(
     nt === "instanceof" ||
     nt === "as" ||
     nt === "satisfies" ||
-    nt === "extends" ||
-    nt === "is" ||
     (nextTok.kind === "str" && nextTok.text.startsWith("`"))
   ) {
     return true;
@@ -1840,7 +1921,7 @@ function isRuntimeColonBeforeArrow(
   ) {
     return false;
   }
-  if (firstUnprefixed && firstBefore.text === "using" && !tokens[bindingIdx]?.lineBreakBefore) {
+  if (isUsingDeclarationAt(tokens, scanStart)) {
     return false;
   }
   if (firstBefore.text !== ",") return true;
@@ -1883,7 +1964,8 @@ function isRuntimeColonBeforeArrow(
     if (pt === ":" || pt === "?") continue;
     const prevTxt = tokens[p - 1]?.text;
     const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
-    if (isUnprefixed && pt === "using" && !tokens[p + 1]?.lineBreakBefore) {
+    if (isUnprefixed && (pt === "case" || pt === "default")) return true;
+    if (isUsingDeclarationAt(tokens, p)) {
       return false;
     }
     if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var")) {
@@ -2145,6 +2227,9 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
     if (next?.kind !== "id" && next?.text !== "{" && next?.text !== "[") {
       return false;
     }
+    if (next.text === "[" && (tokens[idx + 2]?.kind === "num" || tokens[idx + 2]?.kind === "str")) {
+      return false;
+    }
     const prev = tokens[idx - 1];
     if (!prev) return true;
     if (!tok.lineBreakBefore) {
@@ -2156,7 +2241,7 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
         prev.text === ";" ||
         prev.text === "{" ||
         prev.text === "}" ||
-        prev.text === ":" ||
+        (prev.text === ":" && isCaseClauseColonAt(tokens, idx - 1)) ||
         prev.text === ")" ||
         prev.text === "else" ||
         prev.text === "do" ||
@@ -2165,7 +2250,7 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
         isForHeaderParen
       );
     }
-    return prev.text !== "=>";
+    return !doesExprContinueBeforeDeclKeyword(tokens, idx - 1);
   }
   return STMT_BOUNDARY_KEYWORDS.has(tok.text);
 }
@@ -3992,7 +4077,8 @@ export function collectTypeTokenIndices(
       if (pt === ":" || pt === "?") continue;
       const prevTxt = tokens[p - 1]?.text;
       const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
-      if (isUnprefixed && pt === "using" && !tokens[p + 1]?.lineBreakBefore) {
+      if (isUnprefixed && (pt === "case" || pt === "default")) return false;
+      if (isUsingDeclarationAt(tokens, p)) {
         return true;
       }
       if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var")) {
@@ -4597,11 +4683,7 @@ export function collectTypeTokenIndices(
         prev !== "?." &&
         prev !== "#" &&
         isStmtBoundaryKeywordAt(tokens, i)) ||
-      (t === "using" &&
-        prev !== "." &&
-        prev !== "?." &&
-        prev !== "#" &&
-        !tokens[i + 1]?.lineBreakBefore) ||
+      isUsingDeclarationAt(tokens, i) ||
       (t === "," && isMultiDeclaratorCommaAt(i))
     ) {
       let colonIdx = -1;
@@ -4615,7 +4697,7 @@ export function collectTypeTokenIndices(
           colonIdx = closePat + 1;
         }
       }
-      if (colonIdx !== -1) {
+      if (colonIdx !== -1 && (t !== "," || !isRuntimeColonBeforeArrow(tokens, colonIdx))) {
         let bd = 0;
         let pd = 0;
         let kd = 0;
