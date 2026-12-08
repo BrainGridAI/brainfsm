@@ -42,19 +42,28 @@ const EXPRESSION_CONTINUATION_KEYWORDS: ReadonlySet<string> = new Set([
 export function isArrowStatementEndToken(tokens: readonly CodeToken[], idx: number): boolean {
   const tok = tokens[idx];
   if (tok === undefined) return true;
-  if (tok.text === ";") return true;
+  if (tok.isTemplate) return false;
+  if (tok.kind === "punc" && tok.text === ";") return true;
   if (tok.kind === "id" && TOP_LEVEL_BOUNDARY_KEYWORDS.has(tok.text)) return true;
   if (tok.lineBreakBefore) {
     if (tok.kind === "id" && !EXPRESSION_CONTINUATION_KEYWORDS.has(tok.text)) return true;
-    if ((tok.kind === "num" || tok.kind === "str") && !tok.isTemplate) return true;
-    if (tok.text === "{" || tok.text === "@" || tok.text === "~") return true;
-    if (tok.text === "!" && tokens[idx + 1]?.text !== "=") return true;
-    if (
-      (tok.text === "+" || tok.text === "-") &&
-      tokens[idx + 1]?.text === tok.text &&
-      tokens[idx + 1]?.pos === tok.pos + 1
-    ) {
-      return true;
+    if (tok.kind === "num" || tok.kind === "str") return true;
+    if (tok.kind === "punc") {
+      if (tok.text === "{" || tok.text === "@" || tok.text === "~") return true;
+      if (
+        tok.text === "!" &&
+        !(tokens[idx + 1]?.kind === "punc" && tokens[idx + 1]?.text === "=")
+      ) {
+        return true;
+      }
+      if (
+        (tok.text === "+" || tok.text === "-") &&
+        tokens[idx + 1]?.kind === "punc" &&
+        tokens[idx + 1]?.text === tok.text &&
+        tokens[idx + 1]?.pos === tok.pos + 1
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -185,6 +194,7 @@ function getBracketLookupTable(tokens: readonly CodeToken[]): BracketLookupTable
   const bracketStack: number[] = [];
 
   for (let i = 0; i < n; i++) {
+    if (tokens[i]?.kind !== "punc") continue;
     const t = tokens[i]?.text;
     if (t === "(") parenStack.push(i);
     else if (t === ")") {
@@ -213,6 +223,7 @@ export function findMatchingIndex(
   closeText: string,
 ): number {
   if (openIdx < 0 || openIdx >= tokens.length) return -1;
+  if (tokens[openIdx]?.kind !== "punc") return -1;
   if (tokens[openIdx]?.text === openText) {
     if (openText === "(" && closeText === ")") {
       return getBracketLookupTable(tokens).paren[openIdx] ?? -1;
@@ -226,6 +237,7 @@ export function findMatchingIndex(
   }
   let depth = 0;
   for (let i = openIdx; i < tokens.length; i++) {
+    if (tokens[i]?.kind !== "punc") continue;
     const t = tokens[i]?.text;
     if (t === openText) depth++;
     else if (t === closeText) {
@@ -237,7 +249,12 @@ export function findMatchingIndex(
 }
 
 export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx: number): number {
-  if (startIdx < 0 || startIdx >= tokens.length || tokens[startIdx]?.text !== "<") {
+  if (
+    startIdx < 0 ||
+    startIdx >= tokens.length ||
+    tokens[startIdx]?.kind !== "punc" ||
+    tokens[startIdx]?.text !== "<"
+  ) {
     return startIdx;
   }
   let memo = ANGLE_SKIP_CACHE.get(tokens);
@@ -256,6 +273,7 @@ export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx
       memo[startIdx] = startIdx;
       return startIdx;
     }
+    if (tokens[i]?.kind !== "punc") continue;
     const t = tokens[i]?.text;
     if (t === "{") {
       const close = brackets.brace[i] ?? -1;

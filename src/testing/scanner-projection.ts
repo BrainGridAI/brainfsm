@@ -652,17 +652,19 @@ function validateProjectionObjectTokens(
         continue;
       }
     }
-    if (tok.text === "{") braceDepth++;
-    else if (tok.text === "}") braceDepth--;
-    else if (tok.text === "(") parenDepth++;
-    else if (tok.text === ")") parenDepth--;
-    else if (tok.text === "[") bracketDepth++;
-    else if (tok.text === "]") bracketDepth--;
+    if (tok.kind === "punc") {
+      if (tok.text === "{") braceDepth++;
+      else if (tok.text === "}") braceDepth--;
+      else if (tok.text === "(") parenDepth++;
+      else if (tok.text === ")") parenDepth--;
+      else if (tok.text === "[") bracketDepth++;
+      else if (tok.text === "]") bracketDepth--;
 
-    if (tok.text === "," && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-      if (current.length > 0) entries.push(current);
-      current = [];
-      continue;
+      if (tok.text === "," && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        if (current.length > 0) entries.push(current);
+        current = [];
+        continue;
+      }
     }
     current.push(tok);
   }
@@ -680,10 +682,10 @@ function validateProjectionObjectTokens(
     const first = entry[0];
     if (!first) continue;
 
-    if (first.text === "...") {
+    if (first.kind === "punc" && first.text === "...") {
       return "spread property refused in correlation projection";
     }
-    if (first.text === "[") {
+    if (first.kind === "punc" && first.text === "[") {
       return "computed property key refused in correlation projection";
     }
     if (
@@ -863,7 +865,8 @@ function extractArrowReturnedObjectRange(
       let scan = endIdx + 1;
       let ad = 0;
       while (scan < tokens.length) {
-        const st = tokens[scan]?.text ?? "";
+        const scanTok = tokens[scan];
+        const st = scanTok?.kind === "punc" ? scanTok.text : "";
         if (st === "{" || st === "(" || st === "[") {
           const closer = st === "{" ? "}" : st === "(" ? ")" : "]";
           const close = findMatchingIndex(tokens, scan, st, closer);
@@ -883,7 +886,10 @@ function extractArrowReturnedObjectRange(
         }
         if (
           ad === 0 &&
-          !TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "") &&
+          !(
+            tokens[scan - 1]?.kind !== "str" &&
+            TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "")
+          ) &&
           isArrowStatementEndToken(tokens, scan)
         ) {
           break;
@@ -1213,7 +1219,8 @@ function parseFunctionExprProjectionFromRhs(
     let scan = endIdx + 1;
     let ad = 0;
     while (scan < tokens.length) {
-      const st = tokens[scan]?.text ?? "";
+      const scanTok = tokens[scan];
+      const st = scanTok?.kind === "punc" ? scanTok.text : "";
       if (st === "{" || st === "(" || st === "[") {
         const closer = st === "{" ? "}" : st === "(" ? ")" : "]";
         const close = findMatchingIndex(tokens, scan, st, closer);
@@ -1240,7 +1247,10 @@ function parseFunctionExprProjectionFromRhs(
       }
       if (
         ad === 0 &&
-        !TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "") &&
+        !(
+          tokens[scan - 1]?.kind !== "str" &&
+          TYPE_ASSERTION_CONTINUATION_PREV.has(tokens[scan - 1]?.text ?? "")
+        ) &&
         isArrowStatementEndToken(tokens, scan)
       ) {
         break;
@@ -1406,7 +1416,7 @@ export function parseExportedProjections(
   {
     let preBraceDepth = 0;
     for (let i = 0; i < tokens.length; i++) {
-      const t = tokens[i]?.text;
+      const t = tokens[i]?.kind !== "str" ? tokens[i]?.text : "";
       if (t === "{") {
         preBraceDepth++;
         continue;
@@ -1565,7 +1575,7 @@ export function parseExportedProjections(
   let moduleBraceDepth = 0;
 
   for (let i = 0; i < tokens.length; i++) {
-    const curText = tokens[i]?.text;
+    const curText = tokens[i]?.kind !== "str" ? tokens[i]?.text : "";
     if (curText === "{") {
       moduleBraceDepth++;
       continue;
@@ -1731,7 +1741,7 @@ export function parseExportedProjections(
       let parenDepth = 0;
       let braceDepth = 0;
       for (let k = kwIdx + 2; k < tokens.length; k++) {
-        const t = tokens[k]?.text ?? "";
+        const t = tokens[k]?.kind === "punc" ? (tokens[k]?.text ?? "") : "";
         if (t === ";" && angleDepth === 0 && parenDepth === 0 && braceDepth === 0) break;
         if (t === "<") angleDepth++;
         else if (t === ">" && angleDepth > 0) angleDepth--;
@@ -2412,7 +2422,7 @@ export function isProjectionNameShadowed(
 ): boolean {
   let braceDepth = 0;
   for (let i = 0; i < tokens.length; i++) {
-    const curText = tokens[i]?.text;
+    const curText = tokens[i]?.kind === "punc" ? tokens[i]?.text : "";
     if (!typeIndices?.has(i)) {
       if (curText === "{") braceDepth++;
       else if (curText === "}" && braceDepth > 0) braceDepth--;
@@ -2474,6 +2484,7 @@ export function isProjectionNameShadowed(
         if (prev === ":") {
           let braceDepth = 0;
           for (let k = openP + 1; k < i; k++) {
+            if (tokens[k]?.kind !== "punc") continue;
             if (tokens[k]?.text === "{") braceDepth++;
             else if (tokens[k]?.text === "}") braceDepth--;
           }
@@ -2483,6 +2494,7 @@ export function isProjectionNameShadowed(
         } else {
           let braceDepth = 0;
           for (let k = openP + 1; k < i; k++) {
+            if (tokens[k]?.kind !== "punc") continue;
             if (tokens[k]?.text === "{") braceDepth++;
             else if (tokens[k]?.text === "}") braceDepth--;
           }

@@ -92,17 +92,19 @@ function inspectConfigObjectTokens(
   for (let i = openBraceIdx + 1; i < closeBraceIdx; i++) {
     const tok = tokens[i];
     if (!tok) continue;
-    if (tok.text === "{") braceDepth++;
-    else if (tok.text === "}") braceDepth--;
-    else if (tok.text === "(") parenDepth++;
-    else if (tok.text === ")") parenDepth--;
-    else if (tok.text === "[") bracketDepth++;
-    else if (tok.text === "]") bracketDepth--;
+    if (tok.kind === "punc") {
+      if (tok.text === "{") braceDepth++;
+      else if (tok.text === "}") braceDepth--;
+      else if (tok.text === "(") parenDepth++;
+      else if (tok.text === ")") parenDepth--;
+      else if (tok.text === "[") bracketDepth++;
+      else if (tok.text === "]") bracketDepth--;
 
-    if (tok.text === "," && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-      if (current.length > 0) entries.push(current);
-      current = [];
-      continue;
+      if (tok.text === "," && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        if (current.length > 0) entries.push(current);
+        current = [];
+        continue;
+      }
     }
     current.push(tok);
   }
@@ -112,7 +114,7 @@ function inspectConfigObjectTokens(
     const first = entry[0];
     if (!first) continue;
 
-    if (first.text === "...") {
+    if (first.kind === "punc" && first.text === "...") {
       errorReason = "config spread refused in defineMachine({...}) config";
       continue;
     }

@@ -4756,7 +4756,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nvoid 0;\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `import { context, defineMachine } from "brainfsm"\nfunction sideEffect() {}\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nsideEffect()\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id }) as\n  Record<string, string>\nvoid 0\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nlet seq = 0\nconst is = (v: number) => v\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\n42\n"directive"\n!seq\n++seq\n--seq\nis(seq)\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "brainfsm"\nlet seq = 0\nconst openBraceStr = "{"\nconst is = (v: number) => v + openBraceStr.length\nexport const corr = (ctx: { id: string }) => ({ "run.id": ctx.id })\n42\n";"\n"{"\n!seq\n++seq\n--seq\nis(seq)\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nvoid 0\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
       ]) {
         const file = validSource.startsWith("const { defineMachine }") ? "valid.cjs" : "valid.ts";
@@ -4777,7 +4777,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "(leak(ctx))",
         "+ +bad(ctx)",
         "`tagged`",
-        `${"`$"}{bad(ctx)}\``,
+        "`${" + "bad(ctx)}`",
+        "`;`",
+        "`{`",
+        "`@`",
+        "`~`",
+        "`!`",
       ]) {
         const badSource = `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: any): any => ({ runId: ctx.id })\n  ${invalidTail}\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`;
         const badReport = scanCorrelatedMachinesInSource("invalid-tail.ts", badSource);
