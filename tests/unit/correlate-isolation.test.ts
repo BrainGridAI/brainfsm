@@ -313,6 +313,81 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       },
     });
     expect(safeCorrelate(() => protoCtorTrap, {})).toEqual({});
+    const guardProtoCtorTrap = Promise.resolve(1);
+    Object.setPrototypeOf(guardProtoCtorTrap, {
+      get constructor() {
+        protoGetterCalls++;
+        return Promise;
+      },
+    });
+    const guardTrapMachine = defineMachine({
+      name: "guardProtoTrap",
+      initial: "A",
+      events: { GO: null },
+      transitions: {
+        A: { GO: [{ to: "B", guard: () => guardProtoCtorTrap as unknown as boolean }] },
+        B: {},
+      },
+    });
+    expect(guardTrapMachine.transition("A", "GO", {})).toMatchObject({
+      ok: false,
+      reason: "GUARD_BLOCKED",
+    });
     expect(protoGetterCalls).toBe(0);
+
+    // Rejected Promises with own data constructor or chained Promise prototype are silenced across safeCorrelate, guard, and isOwned
+    const unhandledDataCtor: unknown[] = [];
+    const onUnhandledDataCtor = (reason: unknown) => unhandledDataCtor.push(reason);
+    process.on("unhandledRejection", onUnhandledDataCtor);
+    try {
+      const ownDataCtorRej = Promise.reject(new Error("own-data-ctor-corr"));
+      ownDataCtorRej.constructor = Promise;
+      expect(safeCorrelate(() => ownDataCtorRej, {})).toEqual({});
+
+      const chainedProtoRej = Promise.reject(new Error("chained-proto-corr"));
+      Object.setPrototypeOf(chainedProtoRej, Object.create(Promise.prototype));
+      expect(safeCorrelate(() => chainedProtoRej, {})).toEqual({});
+
+      const ownDataGuardRej = Promise.reject(new Error("own-data-ctor-guard"));
+      ownDataGuardRej.constructor = Promise;
+      const ownDataGuardMachine = defineMachine({
+        name: "ownDataGuard",
+        initial: "A",
+        events: { GO: null },
+        transitions: {
+          A: { GO: [{ to: "B", guard: () => ownDataGuardRej as unknown as boolean }] },
+          B: {},
+        },
+      });
+      expect(ownDataGuardMachine.transition("A", "GO", {})).toMatchObject({
+        ok: false,
+        reason: "GUARD_BLOCKED",
+      });
+
+      const ownDataOwnedRej = Promise.reject(new Error("own-data-ctor-owned"));
+      ownDataOwnedRej.constructor = Promise;
+      const ownedRunner = createRunner(reservedProbeMachine, {
+        adapter: {
+          async load() {
+            return { state: "A" as const, ctx: {}, row: {} };
+          },
+          async compareAndSet() {
+            return { applied: true, row: {} };
+          },
+        },
+      });
+      expect(
+        await ownedRunner.dispatch("k1", "GO", {
+          isOwned: () => ownDataOwnedRej as unknown as boolean,
+        }),
+      ).toMatchObject({
+        ok: false,
+        reason: "OWNERSHIP_LOST",
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandledDataCtor).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandledDataCtor);
+    }
   });
 });

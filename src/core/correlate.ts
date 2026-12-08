@@ -1,3 +1,5 @@
+import { q } from "./machine.js";
+
 export type ProtectedCorrelationKey =
   | "requestId"
   | "route"
@@ -38,7 +40,6 @@ const SKIP_KEYS: ReadonlySet<string> = new Set<string>([
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
-const pThen = Promise.prototype.then;
 
 export const safeCorrelate = <Ctx>(
   correlate: ((ctx: Ctx) => object) | undefined,
@@ -73,9 +74,7 @@ export const safeCorrelate = <Ctx>(
         }
         return { ...buf };
       }
-      if (!getDesc(c, "constructor") && "value" in (getDesc(p, "constructor") || SKIP_KEYS)) {
-        pThen.call(c, 0 as never, () => {});
-      }
+      q(c);
     }
   } catch {}
   return {};

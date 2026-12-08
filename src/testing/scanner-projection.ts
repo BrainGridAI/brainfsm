@@ -8,6 +8,7 @@ import {
 } from "./scanner-rules.js";
 import {
   type CodeToken,
+  canOpenTypeAssertionAt,
   closesBalancedAngleBrackets,
   closesGenericTypeParameters,
   findMatchingIndex,
@@ -2693,43 +2694,6 @@ const FIELD_INIT_LINE_START_CONTINUATIONS = new Set([
   "instanceof",
 ]);
 
-const NON_EXPR_ENDING_KEYWORDS_FOR_TYPE_ASSERT = new Set([
-  "return",
-  "throw",
-  "case",
-  "delete",
-  "void",
-  "typeof",
-  "await",
-  "yield",
-  "new",
-  "in",
-  "instanceof",
-  "else",
-  "do",
-  "extends",
-  "implements",
-  "as",
-  "satisfies",
-  "function",
-  "class",
-]);
-
-function canEndExprBeforeTypeAssertion(tokens: readonly CodeToken[], idx: number): boolean {
-  const tok = tokens[idx];
-  if (!tok) return false;
-  if (tok.kind === "str" || tok.kind === "num") return true;
-  if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
-  if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
-  if (tok.text === "!" && idx > 0) return canEndExprBeforeTypeAssertion(tokens, idx - 1);
-  if (tok.kind === "id") {
-    const prev = tokens[idx - 1]?.text;
-    if (prev === "." || prev === "?." || prev === "#") return true;
-    return !NON_EXPR_ENDING_KEYWORDS_FOR_TYPE_ASSERT.has(tok.text);
-  }
-  return false;
-}
-
 interface ClassOrObjBraceFrame {
   readonly kind: "class" | "obj" | "block";
   readonly parenDepth: number;
@@ -2876,16 +2840,7 @@ function advanceClassMemberFieldState(
         t === "?" &&
         (nextText === "?" ||
           (prevTok?.text === "?" && prevTok.pos + 1 === (tokens[idx]?.pos ?? 0)));
-      if (
-        !isJsOnlyFile &&
-        (t === "as" || t === "satisfies") &&
-        nextText !== "=>" &&
-        !tokens[idx]?.lineBreakBefore &&
-        prevTok?.text !== "." &&
-        prevTok?.text !== "?." &&
-        prevTok?.text !== "#" &&
-        canEndExprBeforeTypeAssertion(tokens, idx - 1)
-      ) {
+      if (!isJsOnlyFile && canOpenTypeAssertionAt(tokens, idx)) {
         frame.inFieldTypeAssertion = true;
         frame.assertionHasUnmatchedExtends = false;
         frame.assertionCondColonDebt = 0;
@@ -3621,8 +3576,7 @@ export function doesTokenForceLineContinuation(
   }
   const pt = prevTok.text;
   if (pt === "as" || pt === "satisfies") {
-    if (isJsOnlyFile || prevTok.lineBreakBefore || tokens[prevIdx + 1]?.text === "=>") return false;
-    return canEndExprBeforeTypeAssertion(tokens, prevIdx - 1);
+    return !isJsOnlyFile && canOpenTypeAssertionAt(tokens, prevIdx);
   }
   if (pt === ">") {
     if (typeIndices?.has(prevIdx)) return false;

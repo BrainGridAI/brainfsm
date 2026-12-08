@@ -9,6 +9,7 @@ import {
   OwnershipLostError,
   TransitionConflictError,
 } from "../core/errors.js";
+import { q as silencePromise } from "../core/machine.js";
 import type {
   AnyMachine,
   EventPayload,
@@ -308,19 +309,6 @@ function safeStr(v: unknown): string {
     return String(v);
   } catch {
     return "[object]";
-  }
-}
-
-/** Silences unhandled rejections when a synchronous callback (such as `isOwned`) accidentally returns a native Promise without triggering lazy `.then` query builders. */
-function silencePromise(v: unknown): void {
-  if (v !== null && typeof v === "object") {
-    try {
-      const p = Object.getPrototypeOf(v);
-      const d = Object.getOwnPropertyDescriptor;
-      if (p !== null && !d(v, "constructor") && "value" in (d(p, "constructor") || {})) {
-        Promise.prototype.then.call(v, 0 as never, () => {});
-      }
-    } catch {}
   }
 }
 

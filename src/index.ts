@@ -1,6 +1,6 @@
 export * from "./core/correlate.js";
 export * from "./core/errors.js";
-export * from "./core/machine.js";
+export { context, defineMachine, payload } from "./core/machine.js";
 export type {
   AnyMachine,
   ContextMarker,

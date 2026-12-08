@@ -439,9 +439,188 @@ export function closesBalancedAngleBrackets(
   return false;
 }
 
+const NON_TYPE_ASSERT_EXPR_END_KEYWORDS: ReadonlySet<string> = new Set([
+  ...EXPRESSION_PREFIX_KEYWORDS,
+  "function",
+  "class",
+  "const",
+  "let",
+  "var",
+  "import",
+  "export",
+  "from",
+  "interface",
+  "type",
+  "enum",
+  "namespace",
+  "declare",
+  "static",
+  "public",
+  "private",
+  "protected",
+  "implements",
+  "else",
+  "do",
+  "of",
+]);
+
+const CONTEXTUAL_MEMBER_MODIFIERS: ReadonlySet<string> = new Set([
+  "get",
+  "set",
+  "async",
+  "override",
+  "readonly",
+  "accessor",
+  "abstract",
+  "using",
+]);
+
+const MEMBER_MODIFIER_CHAIN_WORDS: ReadonlySet<string> = new Set([
+  "static",
+  "public",
+  "private",
+  "protected",
+  "override",
+  "readonly",
+  "accessor",
+  "abstract",
+  "declare",
+  "get",
+  "set",
+  "async",
+  "await",
+]);
+
+const OPERAND_PREFIX_TOKENS: ReadonlySet<string> = new Set([
+  "=",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "|",
+  "&",
+  "^",
+  "?",
+  ":",
+  "(",
+  "[",
+  "=>",
+  "!",
+  "~",
+  "<",
+  ">",
+  "return",
+  "throw",
+  "case",
+  "delete",
+  "void",
+  "typeof",
+  "await",
+  "yield",
+  "new",
+  "in",
+  "instanceof",
+]);
+
+const INVALID_AFTER_TYPE_ASSERT_OP: ReadonlySet<string> = new Set([
+  "=>",
+  "=",
+  ":",
+  "?",
+  "!",
+  ";",
+  "}",
+  ",",
+  ")",
+  "]",
+]);
+
+const TYPE_ONLY_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
+  "keyof",
+  "readonly",
+  "infer",
+  "unique",
+  "typeof",
+  "abstract",
+  "asserts",
+  "is",
+]);
+
+function canEndExprBeforeTypeAssertionAt(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
+  if (!tok) return false;
+  if (tok.kind === "str" || tok.kind === "num") return true;
+  if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
+  if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
+  if (tok.text === "!" && idx > 0) return canEndExprBeforeTypeAssertionAt(tokens, idx - 1);
+  if (tok.kind === "id") {
+    const prevTxt = tokens[idx - 1]?.text;
+    if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return true;
+    if (NON_TYPE_ASSERT_EXPR_END_KEYWORDS.has(tok.text)) return false;
+    if (CONTEXTUAL_MEMBER_MODIFIERS.has(tok.text)) {
+      let headIdx = idx;
+      while (
+        headIdx > 0 &&
+        tokens[headIdx - 1]?.kind === "id" &&
+        MEMBER_MODIFIER_CHAIN_WORDS.has(tokens[headIdx - 1]?.text ?? "") &&
+        tokens[headIdx - 2]?.text !== "." &&
+        tokens[headIdx - 2]?.text !== "?." &&
+        tokens[headIdx - 2]?.text !== "#"
+      ) {
+        headIdx--;
+      }
+      if (headIdx === 0) return false;
+      const beforeHead = tokens[headIdx - 1];
+      const beforeHeadTxt = beforeHead?.text ?? "";
+      if (
+        beforeHeadTxt === "{" ||
+        beforeHeadTxt === "}" ||
+        beforeHeadTxt === ";" ||
+        beforeHeadTxt === "," ||
+        beforeHeadTxt === ")" ||
+        beforeHeadTxt === "export"
+      ) {
+        return false;
+      }
+      if (tokens[headIdx]?.lineBreakBefore && !OPERAND_PREFIX_TOKENS.has(beforeHeadTxt)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `tokens[asIdx]` (`"as"` or `"satisfies"`) opens a genuine TypeScript
+ * `AsExpression` or `SatisfiesExpression` rather than a declaration, method, accessor, arrow
+ * parameter, or type reference named `as` / `satisfies`.
+ */
+export function canOpenTypeAssertionAt(tokens: readonly CodeToken[], asIdx: number): boolean {
+  const tok = tokens[asIdx];
+  if (!tok || (tok.text !== "as" && tok.text !== "satisfies")) return false;
+  if (asIdx <= 0 || tok.lineBreakBefore) return false;
+  const prevTok = tokens[asIdx - 1];
+  if (!prevTok || prevTok.text === "." || prevTok.text === "?." || prevTok.text === "#") {
+    return false;
+  }
+  const nextTok = tokens[asIdx + 1];
+  if (!nextTok || INVALID_AFTER_TYPE_ASSERT_OP.has(nextTok.text)) return false;
+  if (nextTok.text === "(") {
+    const closeParen = getBracketLookupTable(tokens).paren[asIdx + 1] ?? -1;
+    if (closeParen === -1 || tokens[closeParen + 1]?.text === "{") return false;
+  } else if (nextTok.text === "<") {
+    const afterAngles = skipBalancedAngleBrackets(tokens, asIdx + 1);
+    if (afterAngles > asIdx + 1 && tokens[afterAngles]?.text === "(") {
+      const closeParen = getBracketLookupTable(tokens).paren[afterAngles] ?? -1;
+      if (closeParen === -1 || tokens[closeParen + 1]?.text !== "=>") return false;
+    }
+  }
+  return canEndExprBeforeTypeAssertionAt(tokens, asIdx - 1);
+}
+
 const GENERIC_FN_TYPE_ANGLE_PREFIXES: ReadonlySet<string> = new Set([
-  "as",
-  "satisfies",
   "new",
   "=>",
   ":",
@@ -466,6 +645,10 @@ export function closesGenericTypeParameters(
     return false;
   }
   const brackets = getBracketLookupTable(tokens);
+  if (tokens[closeIdx + 1]?.text === "(") {
+    const closeParen = brackets.paren[closeIdx + 1] ?? -1;
+    if (closeParen === -1 || tokens[closeParen + 1]?.text !== "=>") return false;
+  }
   let ad = 0;
   for (let j = closeIdx; j >= 0; j--) {
     if (tokens[j]?.kind !== "punc") continue;
@@ -496,6 +679,7 @@ export function closesGenericTypeParameters(
     if (t === "<") {
       ad--;
       if (ad === 0) {
+        if (skipBalancedAngleBrackets(tokens, j) !== closeIdx + 1) return false;
         const prevTok = tokens[j - 1];
         const prevTxt = prevTok?.text ?? "";
         const beforePrev = tokens[j - 2]?.text;
@@ -505,10 +689,19 @@ export function closesGenericTypeParameters(
         ) {
           return false;
         }
-        return (
-          GENERIC_FN_TYPE_ANGLE_PREFIXES.has(prevTxt) &&
-          skipBalancedAngleBrackets(tokens, j) === closeIdx + 1
-        );
+        if (prevTxt === "as" || prevTxt === "satisfies") {
+          if (
+            tokens[j - 2]?.kind === "id" &&
+            TYPE_ONLY_PREFIX_KEYWORDS.has(beforePrev ?? "") &&
+            tokens[j - 3]?.text !== "." &&
+            tokens[j - 3]?.text !== "?." &&
+            tokens[j - 3]?.text !== "#"
+          ) {
+            return false;
+          }
+          return canOpenTypeAssertionAt(tokens, j - 1);
+        }
+        return GENERIC_FN_TYPE_ANGLE_PREFIXES.has(prevTxt);
       }
     }
   }
@@ -644,6 +837,7 @@ export function collectTypeTokenIndices(
       tokens[prevIdx - 2]?.text !== "?." &&
       tokens[prevIdx - 2]?.text !== "#";
     if (afterTypeofKeyword && tokens[prevIdx]?.kind === "id" && prevTxt !== "import") return false;
+    if (prevTxt === "as" || prevTxt === "satisfies") return canOpenTypeAssertionAt(tokens, prevIdx);
     if (prevTxt === "abstract") return nextTxt === "new";
     if (prevTxt === "import") return nextTxt === "(";
     if (prevTxt === ")" && nextTxt === "=>") return true;
@@ -678,22 +872,6 @@ export function collectTypeTokenIndices(
       return true;
     }
     return prevTok?.kind === "id" && !NON_GENERIC_TYPE_KEYWORDS.has(prevTxt);
-  };
-
-  const isExprEndingToken = (idx: number): boolean => {
-    const tok = tokens[idx];
-    if (!tok) return false;
-    if (tok.kind === "str" || tok.kind === "num") return true;
-    if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
-    if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
-    if (tok.text === "!" && idx > 0) return isExprEndingToken(idx - 1);
-    if (tok.kind === "id") {
-      const prevTxt = tokens[idx - 1]?.text;
-      if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return true;
-      if (tok.text === "function" || tok.text === "class") return false;
-      return !EXPRESSION_PREFIX_KEYWORDS.has(tok.text);
-    }
-    return false;
   };
 
   const nonExprClassIndices = new Set<number>();
@@ -969,12 +1147,7 @@ export function collectTypeTokenIndices(
                   (tokens[m - 2]?.text === "." ||
                     tokens[m - 2]?.text === "?." ||
                     tokens[m - 2]?.text === "#");
-                const prevWasTypeAssertOp =
-                  (prevMt === "as" || prevMt === "satisfies") &&
-                  !prevWasProp &&
-                  tokens[m]?.text !== "=>" &&
-                  !hasNewlineBetween(tokens[m - 2], tokens[m - 1]) &&
-                  isExprEndingToken(m - 2);
+                const prevWasTypeAssertOp = canOpenTypeAssertionAt(tokens, m - 1);
                 const prevForcesCont =
                   !prevWasProp &&
                   (prevMt === "as" || prevMt === "satisfies"
@@ -1005,15 +1178,7 @@ export function collectTypeTokenIndices(
                   mt === "?" &&
                   (nextMt === "?" ||
                     (prevMtTok?.text === "?" && prevMtTok.pos + 1 === (tokens[m]?.pos ?? 0)));
-                if (
-                  (mt === "as" || mt === "satisfies") &&
-                  nextMt !== "=>" &&
-                  !hasNewlineBetween(prevMtTok, tokens[m]) &&
-                  prevMtTok?.text !== "." &&
-                  prevMtTok?.text !== "?." &&
-                  prevMtTok?.text !== "#" &&
-                  isExprEndingToken(m - 1)
-                ) {
+                if (canOpenTypeAssertionAt(tokens, m)) {
                   inFieldTypeAssertion = true;
                   assertionHasUnmatchedExtends = false;
                   assertionCondColonDebt = 0;
@@ -1229,17 +1394,7 @@ export function collectTypeTokenIndices(
       }
     }
 
-    if (
-      (t === "as" || t === "satisfies") &&
-      prev !== "." &&
-      prev !== "?." &&
-      prev !== "#" &&
-      tokens[i + 1]?.text !== "const" &&
-      tokens[i + 1]?.text !== "=>" &&
-      i > 0 &&
-      isExprEndingToken(i - 1) &&
-      !hasNewlineBetween(tokens[i - 1], tokens[i])
-    ) {
+    if (canOpenTypeAssertionAt(tokens, i) && tokens[i + 1]?.text !== "const") {
       let bd = 0;
       let pd = 0;
       let kd = 0;

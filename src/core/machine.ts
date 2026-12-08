@@ -40,6 +40,19 @@ const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? [..
 const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
+export const q = (v: unknown): void => {
+  try {
+    for (let o = v as object | null; o; o = Object.getPrototypeOf(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, "constructor");
+      if (d) {
+        if (!("value" in d)) return;
+        break;
+      }
+    }
+    pThen.call(v, 0 as never, () => {});
+  } catch {}
+};
+
 export const context = <Ctx>(): ContextMarker<Ctx> => CONTEXT_MARKER as ContextMarker<Ctx>;
 
 export const payload = <P>(): PayloadMarker<P> => PAYLOAD_MARKER as PayloadMarker<P>;
@@ -70,15 +83,15 @@ export function defineMachine<
     name = typeof rawNameVal === "string" ? rawNameVal.trim() : "";
     if (!name) throw fail("blank name");
 
-    const rawEvents = own(config, "events");
-    if (!isObj(rawEvents)) throw inv("events");
-    const eventList = Object.keys(rawEvents) as Event[];
-    if (!eventList.length) throw fail("empty events");
-
-    const rawTransitions = own(config, "transitions");
-    if (!isObj(rawTransitions)) throw inv("transitions");
-    const stateList = Object.keys(rawTransitions) as State[];
-    if (!stateList.length) throw fail("empty transitions");
+    const reqMap = <K extends string>(k: string): [Record<string, unknown>, K[]] => {
+      const m = own(config, k);
+      if (!isObj(m)) throw inv(k);
+      const list = Object.keys(m) as K[];
+      if (!list.length) throw fail(`empty ${k}`);
+      return [m, list];
+    };
+    const [rawEvents, eventList] = reqMap<Event>("events");
+    const [rawTransitions, stateList] = reqMap<State>("transitions");
 
     const rawCorrelate = own<MachineConfig<Ctx, EventsMap, State, Effect, Terminal>["correlate"]>(
       config,
@@ -111,13 +124,14 @@ export function defineMachine<
 
     const initialState = reqState(own(config, "initial"), "initial");
 
+    const optArr = (k: string) => {
+      const v = own(config, k);
+      const a = v === undefined ? [] : snapArr(v);
+      if (!a) throw inv(k);
+      return a;
+    };
     const terminalSet = new Set<string>();
-    const rawTerminal = own(config, "terminal");
-    if (rawTerminal !== undefined) {
-      const termSnap = snapArr(rawTerminal);
-      if (!termSnap) throw inv("terminal");
-      for (const term of termSnap) terminalSet.add(reqState(term, "terminal"));
-    }
+    for (const term of optArr("terminal")) terminalSet.add(reqState(term, "terminal"));
 
     const E = eventList.length;
     const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
@@ -209,16 +223,11 @@ export function defineMachine<
 
     for (const sName of stateList) installMap(sName, own(rawTransitions, sName), false);
 
-    const rawShared = own(config, "shared");
-    if (rawShared !== undefined) {
-      const sharedSnap = snapArr(rawShared);
-      if (!sharedSnap) throw inv("shared");
-      for (const block of sharedSnap) {
-        const fromSnap = snapArr(own(block, "from"));
-        const rawOn = own(block, "on");
-        if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-        for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, true);
-      }
+    for (const block of optArr("shared")) {
+      const fromSnap = snapArr(own(block, "from"));
+      const rawOn = own(block, "on");
+      if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
+      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, true);
     }
 
     const staticValidEvents = stateList.map((sName, s) =>
@@ -258,11 +267,7 @@ export function defineMachine<
             const ok: unknown = guardFn(input);
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
-              try {
-                if (!Object.hasOwn(ok as object, "constructor")) {
-                  pThen.call(ok, 0 as never, () => {});
-                }
-              } catch {}
+              q(ok);
               throw new TypeError("non-boolean guard");
             }
           } catch (err) {

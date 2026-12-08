@@ -5611,6 +5611,17 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false\nfunction g(m: any) { Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) }\nclass A {\n  x = a as number\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\n`,
           },
+          "r57-type-named-as-or-satisfies-before-newline-iife": {
+            "machine.cjs": `require("./as-type.cts")\nrequire("./sat-type.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "as-type.cts": `type as<T> = any\nconst a: any = (f: any) => f\nconst y = a as as<number>\n(function () { Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) })()\nvoid y\n`,
+            "sat-type.cts": `type satisfies<T> = any\nconst a: any = (f: any) => f\nconst y = a satisfies satisfies<number>\n((v: any) => Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))(0)\nvoid y\n`,
+          },
+          "r57-modifier-before-method-or-accessor-named-as": {
+            "machine.cjs": `require("./static-as.cts")\nrequire("./get-as.cts")\nrequire("./obj-async-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "static-as.cts": `class A {\n  static as() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n  }\n}\nA.as()\n`,
+            "get-as.cts": `class B {\n  get as() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n    return 1\n  }\n}\nvoid new B().as\n`,
+            "obj-async-as.cts": `const o = {\n  async satisfies() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n  }\n}\nvoid o.satisfies()\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });
@@ -5630,6 +5641,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "r53-clean-abstract-new-ctor": `export class BoxE {\n  z = 0 as abstract\n    new () => object\n}\n`,
           "r54-clean-typeof-unique": `const unique = 1\nconst key = "f" as const\nexport class BoxF {\n  x = 0 as typeof unique\n  [key]: Function = () => {}\n}\n`,
           "r56-clean-numeric-literal-type-before-computed": `export class BoxG {\n  x = 0 as 1 | 0\n  [Symbol.iterator]() { return [][Symbol.iterator]() }\n}\n`,
+          "r57-clean-contextual-get-var-and-prop-as": `const get = 1\nconst holder = { static: 2, get: 3 }\nexport const castGet = get as number\nexport const castMultiline =\n  get as number\nexport const castProp = holder.static as number\n`,
         })) {
           const cleanDir = join(multiCycleRoot, cleanName);
           mkdirSync(join(cleanDir, "node_modules"), { recursive: true });
