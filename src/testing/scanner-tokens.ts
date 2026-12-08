@@ -516,7 +516,7 @@ export function collectTypeTokenIndices(
     if (txt === "=") return tokens[idx + 1]?.text === "=";
     if (!afterTypeAssertion) {
       if (txt === "(" || txt === "[") return true;
-      if (tok?.kind === "str" && code.charCodeAt(tok.pos) === 96) return true;
+      if (tok?.isTemplate === true) return true;
     }
     return (
       txt === "." ||
@@ -538,6 +538,27 @@ export function collectTypeTokenIndices(
       (afterTypeAssertion && txt === "extends")
     );
   };
+
+  const TYPE_ASSERT_PREV_CONTINUATIONS = new Set([
+    "|",
+    "&",
+    "extends",
+    "?",
+    ":",
+    "=>",
+    "keyof",
+    "typeof",
+    "readonly",
+    "infer",
+    "unique",
+    "new",
+    "abstract",
+    ".",
+  ]);
+  const isPrevTypePredicateIs = (prevIdx: number): boolean =>
+    tokens[prevIdx]?.text === "is" &&
+    (tokens[prevIdx - 2]?.text === "=>" ||
+      (tokens[prevIdx - 3]?.text === "=>" && tokens[prevIdx - 2]?.text === "asserts"));
 
   const canOpenTypeAnglesAt = (angleIdx: number, rangeStartIdx: number): boolean => {
     if (skipBalancedAngleBrackets(tokens, angleIdx) <= angleIdx) return false;
@@ -832,6 +853,7 @@ export function collectTypeTokenIndices(
                 !inDecorator &&
                 ternaryDepth === 0 &&
                 assertionCondColonDebt === 0 &&
+                assertionAngleDepth === 0 &&
                 hasNewlineBetween(tokens[m - 1], tokens[m])
               ) {
                 const prevMt = tokens[m - 1]?.text ?? "";
@@ -851,13 +873,11 @@ export function collectTypeTokenIndices(
                     ? prevWasTypeAssertOp
                     : isExprContinuationToken(prevMt));
                 if (inFieldTypeAssertion) {
-                  if (
-                    prevMt !== "|" &&
-                    prevMt !== "&" &&
-                    prevMt !== "extends" &&
-                    !prevWasTypeAssertOp &&
-                    !isClassLineStartContinuationToken(m, true)
-                  ) {
+                  const prevContTypeAssert =
+                    prevWasTypeAssertOp ||
+                    (!prevWasProp &&
+                      (TYPE_ASSERT_PREV_CONTINUATIONS.has(prevMt) || isPrevTypePredicateIs(m - 1)));
+                  if (!prevContTypeAssert && !isClassLineStartContinuationToken(m, true)) {
                     inFieldInit = false;
                     inFieldTypeAssertion = false;
                     assertionHasUnmatchedExtends = false;
@@ -925,7 +945,6 @@ export function collectTypeTokenIndices(
                         mt === "<" ||
                         mt === ">" ||
                         mt === "=" ||
-                        mt === "." ||
                         mt === "?." ||
                         mt === "in" ||
                         mt === "instanceof" ||
@@ -1114,17 +1133,20 @@ export function collectTypeTokenIndices(
             kt === "?" &&
             (nextInType === "?" ||
               (prevInTypeTok?.text === "?" && prevInTypeTok.pos + 1 === (tokens[k]?.pos ?? 0)));
+          const prevInTypeWasProp =
+            prevInTypeTok?.kind === "id" &&
+            (tokens[k - 2]?.text === "." ||
+              tokens[k - 2]?.text === "?." ||
+              tokens[k - 2]?.text === "#");
           if (
             k > i + 1 &&
             condColonDebt === 0 &&
             hasNewlineBetween(prevInTypeTok, tokens[k]) &&
-            prevInType !== "|" &&
-            prevInType !== "&" &&
-            prevInType !== "extends" &&
-            prevInType !== "?" &&
-            prevInType !== ":" &&
+            (prevInTypeWasProp ||
+              (!TYPE_ASSERT_PREV_CONTINUATIONS.has(prevInType) && !isPrevTypePredicateIs(k - 1))) &&
             kt !== "|" &&
             kt !== "&" &&
+            kt !== "." &&
             kt !== "extends" &&
             !(kt === "?" && !isNullishInType && nextInType !== "." && condHasUnmatchedExtends)
           ) {

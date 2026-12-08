@@ -33,6 +33,8 @@ const TYPE_ASSERTION_CONTINUATION_PREV: ReadonlySet<string> = new Set([
   "readonly",
   "infer",
   "unique",
+  "new",
+  "abstract",
   ".",
 ]);
 
@@ -2760,9 +2762,35 @@ function createClassOrObjBraceFrame(
   };
 }
 
+function doesPrevContinueTypeAssertionAcrossNewline(
+  tokens: readonly CodeToken[],
+  prevIdx: number,
+  isJsOnlyFile: boolean,
+): boolean {
+  const prevTok = tokens[prevIdx];
+  if (!prevTok) return false;
+  const prevText = prevTok.text;
+  const prevWasProp =
+    prevTok.kind === "id" &&
+    (tokens[prevIdx - 1]?.text === "." ||
+      tokens[prevIdx - 1]?.text === "?." ||
+      tokens[prevIdx - 1]?.text === "#");
+  if (prevWasProp) return false;
+  if (prevText === "as" || prevText === "satisfies") {
+    return doesTokenForceLineContinuation(tokens, prevIdx, undefined, isJsOnlyFile);
+  }
+  if (
+    prevText === "is" &&
+    (tokens[prevIdx - 2]?.text === "=>" ||
+      (tokens[prevIdx - 3]?.text === "=>" && tokens[prevIdx - 2]?.text === "asserts"))
+  ) {
+    return true;
+  }
+  return TYPE_ASSERTION_CONTINUATION_PREV.has(prevText);
+}
+
 function advanceClassMemberFieldState(
   tokens: readonly CodeToken[],
-  code: string,
   idx: number,
   frame: ClassOrObjBraceFrame,
   isJsOnlyFile: boolean,
@@ -2783,25 +2811,20 @@ function advanceClassMemberFieldState(
       tokens[idx]?.lineBreakBefore &&
       !frame.inDecorator &&
       frame.ternaryDepth === 0 &&
-      frame.assertionCondColonDebt === 0
+      frame.assertionCondColonDebt === 0 &&
+      frame.assertionAngleDepth === 0
     ) {
       const prevText = tokens[idx - 1]?.text ?? "";
       const prevForcesCont =
         prevText !== "await" &&
         prevText !== "yield" &&
         doesTokenForceLineContinuation(tokens, idx - 1, undefined, isJsOnlyFile);
-      const isTemplateToken =
-        tokens[idx]?.kind === "str" && code.charCodeAt(tokens[idx]?.pos ?? -1) === 96;
+      const isTemplateToken = tokens[idx]?.isTemplate === true;
       const lineStartOpCont =
         FIELD_INIT_LINE_START_CONTINUATIONS.has(t) || (t === "=" && tokens[idx + 1]?.text === "=");
       if (frame.inFieldTypeAssertion) {
-        const prevWasTypeAssertKw =
-          (prevText === "as" || prevText === "satisfies") && prevForcesCont;
         if (
-          prevText !== "|" &&
-          prevText !== "&" &&
-          prevText !== "extends" &&
-          !prevWasTypeAssertKw &&
+          !doesPrevContinueTypeAssertionAcrossNewline(tokens, idx - 1, isJsOnlyFile) &&
           !lineStartOpCont &&
           t !== "extends"
         ) {
@@ -2875,7 +2898,6 @@ function advanceClassMemberFieldState(
               t === "<" ||
               t === ">" ||
               t === "=" ||
-              t === "." ||
               t === "?." ||
               t === "in" ||
               t === "instanceof" ||
@@ -3093,7 +3115,9 @@ export function collectParamListSpans(
       topBrace.inFieldTypeAssertion &&
       tokens[i]?.lineBreakBefore &&
       topBrace.ternaryDepth === 0 &&
-      topBrace.assertionCondColonDebt === 0
+      topBrace.assertionCondColonDebt === 0 &&
+      topBrace.assertionAngleDepth === 0 &&
+      !doesPrevContinueTypeAssertionAcrossNewline(tokens, i - 1, isJsOnlyFile)
     ) {
       topBrace.inFieldInit = false;
       topBrace.inFieldTypeAssertion = false;
@@ -3109,7 +3133,7 @@ export function collectParamListSpans(
       t !== "[" &&
       t !== "]"
     ) {
-      advanceClassMemberFieldState(tokens, code, i, topBrace, isJsOnlyFile);
+      advanceClassMemberFieldState(tokens, i, topBrace, isJsOnlyFile);
     }
     if (t === "class") {
       if (atDirectClassMember && !topBrace.inFieldInit) {
@@ -3388,7 +3412,9 @@ export function collectNonArrowFunctionBodiesAndBraces(
       topBrace.inFieldTypeAssertion &&
       tokens[i]?.lineBreakBefore &&
       topBrace.ternaryDepth === 0 &&
-      topBrace.assertionCondColonDebt === 0
+      topBrace.assertionCondColonDebt === 0 &&
+      topBrace.assertionAngleDepth === 0 &&
+      !doesPrevContinueTypeAssertionAcrossNewline(tokens, i - 1, isJsOnlyFile)
     ) {
       topBrace.inFieldInit = false;
       topBrace.inFieldTypeAssertion = false;
@@ -3404,7 +3430,7 @@ export function collectNonArrowFunctionBodiesAndBraces(
       t !== "[" &&
       t !== "]"
     ) {
-      advanceClassMemberFieldState(tokens, code, i, topBrace, isJsOnlyFile);
+      advanceClassMemberFieldState(tokens, i, topBrace, isJsOnlyFile);
     }
     if (t === "class") {
       if (atDirectClassMember && !topBrace.inFieldInit) {
