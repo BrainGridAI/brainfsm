@@ -441,27 +441,28 @@ export function closesBalancedAngleBrackets(
 
 const NON_TYPE_ASSERT_EXPR_END_KEYWORDS: ReadonlySet<string> = new Set([
   ...EXPRESSION_PREFIX_KEYWORDS,
+  "instanceof",
   "function",
   "class",
-  "const",
-  "let",
-  "var",
-  "import",
-  "export",
-  "from",
   "interface",
-  "type",
   "enum",
-  "namespace",
-  "declare",
   "static",
   "public",
   "private",
   "protected",
-  "implements",
-  "else",
-  "do",
-  "of",
+  "package",
+  "super",
+  "if",
+  "for",
+  "while",
+  "switch",
+  "try",
+  "catch",
+  "finally",
+  "with",
+  "break",
+  "continue",
+  "debugger",
 ]);
 
 const CONTEXTUAL_MEMBER_MODIFIERS: ReadonlySet<string> = new Set([
@@ -469,10 +470,13 @@ const CONTEXTUAL_MEMBER_MODIFIERS: ReadonlySet<string> = new Set([
   "set",
   "async",
   "override",
-  "readonly",
   "accessor",
   "abstract",
+  "declare",
   "using",
+  "namespace",
+  "module",
+  "global",
 ]);
 
 const MEMBER_MODIFIER_CHAIN_WORDS: ReadonlySet<string> = new Set([
@@ -489,6 +493,8 @@ const MEMBER_MODIFIER_CHAIN_WORDS: ReadonlySet<string> = new Set([
   "set",
   "async",
   "await",
+  "export",
+  "default",
 ]);
 
 const OPERAND_PREFIX_TOKENS: ReadonlySet<string> = new Set([
@@ -505,6 +511,7 @@ const OPERAND_PREFIX_TOKENS: ReadonlySet<string> = new Set([
   ":",
   "(",
   "[",
+  ",",
   "=>",
   "!",
   "~",
@@ -521,6 +528,15 @@ const OPERAND_PREFIX_TOKENS: ReadonlySet<string> = new Set([
   "new",
   "in",
   "instanceof",
+]);
+
+const CONTROL_FLOW_HEADER_PAREN_KEYWORDS: ReadonlySet<string> = new Set([
+  "if",
+  "while",
+  "for",
+  "with",
+  "switch",
+  "catch",
 ]);
 
 const INVALID_AFTER_TYPE_ASSERT_OP: ReadonlySet<string> = new Set([
@@ -547,44 +563,361 @@ const TYPE_ONLY_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
   "is",
 ]);
 
-function canEndExprBeforeTypeAssertionAt(tokens: readonly CodeToken[], idx: number): boolean {
+function stepBackPastAngleBrackets(tokens: readonly CodeToken[], closeIdx: number): number {
+  if (!closesBalancedAngleBrackets(tokens, closeIdx)) return -1;
+  const brackets = getBracketLookupTable(tokens);
+  let ad = 0;
+  for (let j = closeIdx; j >= 0; j--) {
+    if (tokens[j]?.kind !== "punc") continue;
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === ">") ad++;
+    else if (jt === "<") {
+      ad--;
+      if (ad === 0) return j;
+    }
+  }
+  return -1;
+}
+
+function findDecoratorAtSignEndingAt(tokens: readonly CodeToken[], idx: number): number {
+  const brackets = getBracketLookupTable(tokens);
+  let cur = idx;
+  for (let steps = 0; cur >= 0 && steps < 64; steps++) {
+    const tok = tokens[cur];
+    if (!tok) return -1;
+    if (tok.text === ")") {
+      const open = brackets.closeParen[cur] ?? -1;
+      if (open === -1) return -1;
+      if (tokens[open - 1]?.text === "@") return open - 1;
+      cur = open - 1;
+      continue;
+    }
+    if (tok.text === "]") {
+      const open = brackets.closeBracket[cur] ?? -1;
+      if (open === -1) return -1;
+      cur = open - 1;
+      continue;
+    }
+    if (tok.text === ">") {
+      const openAngle = stepBackPastAngleBrackets(tokens, cur);
+      if (openAngle <= 0) return -1;
+      cur = openAngle - 1;
+      continue;
+    }
+    if (tok.kind === "id") {
+      const prev = tokens[cur - 1]?.text;
+      if (prev === "@") return cur - 1;
+      if (prev === "." || prev === "?." || prev === "#") {
+        cur -= 2;
+        continue;
+      }
+      return -1;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+function isBraceExprPrefixAt(
+  tokens: readonly CodeToken[],
+  prefixIdx: number,
+  allowExportDefault: boolean,
+  allowFatArrow: boolean,
+  depth = 0,
+): boolean {
+  if (prefixIdx < 0 || depth > 16) return false;
+  const tok = tokens[prefixIdx];
+  if (!tok) return false;
+  const pt = tok.text;
+  if (
+    tok.kind === "id" &&
+    (tokens[prefixIdx - 1]?.text === "." ||
+      tokens[prefixIdx - 1]?.text === "?." ||
+      tokens[prefixIdx - 1]?.text === "#")
+  ) {
+    return false;
+  }
+  if (allowExportDefault && pt === "default" && tokens[prefixIdx - 1]?.text === "export") {
+    return true;
+  }
+  if (pt === "=>") return allowFatArrow;
+  if (pt === ":") {
+    const brackets = getBracketLookupTable(tokens);
+    let colonDebt = 0;
+    for (let j = prefixIdx - 1; j >= 0; j--) {
+      const jt = tokens[j]?.text;
+      if (jt === "}") {
+        const o = brackets.closeBrace[j] ?? -1;
+        if (o === -1) return false;
+        j = o;
+        continue;
+      }
+      if (jt === ")") {
+        const o = brackets.closeParen[j] ?? -1;
+        if (o === -1) return false;
+        j = o;
+        continue;
+      }
+      if (jt === "]") {
+        const o = brackets.closeBracket[j] ?? -1;
+        if (o === -1) return false;
+        j = o;
+        continue;
+      }
+      if (jt === ";" || jt === "(" || jt === "[") return false;
+      if (jt === "{") {
+        return j > 0 && isBraceExprPrefixAt(tokens, j - 1, true, false, depth + 1);
+      }
+      if (jt === ":") {
+        colonDebt++;
+        continue;
+      }
+      if (
+        jt === "?" &&
+        tokens[j + 1]?.text !== "?" &&
+        !(tokens[j - 1]?.text === "?" && (tokens[j - 1]?.pos ?? -2) + 1 === tokens[j]?.pos)
+      ) {
+        if (colonDebt === 0) return j < prefixIdx - 1;
+        colonDebt--;
+      }
+    }
+    return false;
+  }
+  return OPERAND_PREFIX_TOKENS.has(pt);
+}
+
+function canEndBraceExprBeforeTypeAssertion(
+  tokens: readonly CodeToken[],
+  closeBraceIdx: number,
+): boolean {
+  const brackets = getBracketLookupTable(tokens);
+  const openBrace = brackets.closeBrace[closeBraceIdx] ?? -1;
+  if (openBrace <= 0) return false;
+  if (isBraceExprPrefixAt(tokens, openBrace - 1, true, false)) return true;
+
+  // FunctionExpression: `[async] function [* ] [name] [<T>] (...) [: Ret] { ... }`
+  const fnCur = openBrace - 1;
+  let openParen = -1;
+  if (tokens[fnCur]?.text === ")") {
+    openParen = brackets.closeParen[fnCur] ?? -1;
+  } else {
+    let ad = 0;
+    for (let j = fnCur; j >= 0 && fnCur - j < 64; j--) {
+      const jt = tokens[j]?.text;
+      if (jt === "}") {
+        const o = brackets.closeBrace[j] ?? -1;
+        if (o === -1) break;
+        j = o;
+        continue;
+      }
+      if (jt === ")") {
+        if (ad === 0 && tokens[j + 1]?.text === ":") {
+          openParen = brackets.closeParen[j] ?? -1;
+          break;
+        }
+        const o = brackets.closeParen[j] ?? -1;
+        if (o === -1) break;
+        j = o;
+        continue;
+      }
+      if (jt === "]") {
+        const o = brackets.closeBracket[j] ?? -1;
+        if (o === -1) break;
+        j = o;
+        continue;
+      }
+      if (jt === ">") ad++;
+      else if (jt === "<" && ad > 0) ad--;
+      else if (ad === 0 && (jt === ";" || jt === "{" || jt === "(" || jt === "=")) break;
+    }
+  }
+  if (openParen > 0) {
+    let cur = openParen - 1;
+    if (tokens[cur]?.text === ">") {
+      const openAngle = stepBackPastAngleBrackets(tokens, cur);
+      if (openAngle > 0) cur = openAngle - 1;
+    }
+    if (tokens[cur]?.kind === "id" && tokens[cur]?.text !== "function") cur--;
+    if (tokens[cur]?.text === "*") cur--;
+    if (
+      tokens[cur]?.text === "function" &&
+      tokens[cur - 1]?.text !== "." &&
+      tokens[cur - 1]?.text !== "?." &&
+      tokens[cur - 1]?.text !== "#"
+    ) {
+      cur--;
+      if (
+        tokens[cur]?.text === "async" &&
+        !tokens[cur + 1]?.lineBreakBefore &&
+        tokens[cur - 1]?.text !== "." &&
+        tokens[cur - 1]?.text !== "?." &&
+        tokens[cur - 1]?.text !== "#"
+      ) {
+        cur--;
+      }
+      return cur >= 0 && isBraceExprPrefixAt(tokens, cur, false, true);
+    }
+  }
+
+  // ClassExpression: `[@dec ...] class [Name] [<T>] [extends ...] [implements ...] { ... }`
+  let ad = 0;
+  for (let j = openBrace - 1; j >= 0 && openBrace - j < 64; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ">") {
+      ad++;
+      continue;
+    }
+    if (jt === "<" && ad > 0) {
+      ad--;
+      continue;
+    }
+    if (ad === 0) {
+      if (jt === ";" || jt === "{" || jt === "(" || jt === "[" || jt === "=" || jt === ",") {
+        break;
+      }
+      if (
+        jt === "class" &&
+        tokens[j - 1]?.text !== "." &&
+        tokens[j - 1]?.text !== "?." &&
+        tokens[j - 1]?.text !== "#"
+      ) {
+        let prefixIdx = j - 1;
+        while (prefixIdx >= 0) {
+          const decAt = findDecoratorAtSignEndingAt(tokens, prefixIdx);
+          if (decAt === -1) break;
+          prefixIdx = decAt - 1;
+        }
+        return prefixIdx >= 0 && isBraceExprPrefixAt(tokens, prefixIdx, false, true);
+      }
+    }
+  }
+
+  return false;
+}
+
+function canEndExprBeforeTypeAssertionAt(
+  tokens: readonly CodeToken[],
+  idx: number,
+  nextAfterOpTok: CodeToken | undefined,
+): boolean {
   const tok = tokens[idx];
   if (!tok) return false;
   if (tok.kind === "str" || tok.kind === "num") return true;
-  if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
-  if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
-  if (tok.text === "!" && idx > 0) return canEndExprBeforeTypeAssertionAt(tokens, idx - 1);
+  if (tok.text === "]") return findDecoratorAtSignEndingAt(tokens, idx) === -1;
+  if (tok.text === ")") {
+    if (findDecoratorAtSignEndingAt(tokens, idx) !== -1) return false;
+    const openParen = getBracketLookupTable(tokens).closeParen[idx] ?? -1;
+    if (openParen === -1) return false;
+    const beforeOpen = tokens[openParen - 1]?.text ?? "";
+    const beforeOpen2 = tokens[openParen - 2]?.text;
+    const isPropCall = beforeOpen2 === "." || beforeOpen2 === "?." || beforeOpen2 === "#";
+    if (!isPropCall && CONTROL_FLOW_HEADER_PAREN_KEYWORDS.has(beforeOpen)) return false;
+    if (
+      beforeOpen === "await" &&
+      beforeOpen2 === "for" &&
+      tokens[openParen - 3]?.text !== "." &&
+      tokens[openParen - 3]?.text !== "?." &&
+      tokens[openParen - 3]?.text !== "#"
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (tok.text === "}") return canEndBraceExprBeforeTypeAssertion(tokens, idx);
+  if (tok.text === ">") {
+    if (findDecoratorAtSignEndingAt(tokens, idx) !== -1) return false;
+    return closesBalancedAngleBrackets(tokens, idx);
+  }
+  if (tok.text === "!" && idx > 0) {
+    return canEndExprBeforeTypeAssertionAt(tokens, idx - 1, nextAfterOpTok);
+  }
   if (tok.kind === "id") {
+    if (findDecoratorAtSignEndingAt(tokens, idx) !== -1) return false;
     const prevTxt = tokens[idx - 1]?.text;
     if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return true;
     if (NON_TYPE_ASSERT_EXPR_END_KEYWORDS.has(tok.text)) return false;
     if (CONTEXTUAL_MEMBER_MODIFIERS.has(tok.text)) {
       let headIdx = idx;
-      while (
-        headIdx > 0 &&
-        tokens[headIdx - 1]?.kind === "id" &&
-        MEMBER_MODIFIER_CHAIN_WORDS.has(tokens[headIdx - 1]?.text ?? "") &&
-        tokens[headIdx - 2]?.text !== "." &&
-        tokens[headIdx - 2]?.text !== "?." &&
-        tokens[headIdx - 2]?.text !== "#"
-      ) {
-        headIdx--;
+      while (headIdx > 0) {
+        const decAt = findDecoratorAtSignEndingAt(tokens, headIdx - 1);
+        if (decAt !== -1) {
+          headIdx = decAt;
+          continue;
+        }
+        if (
+          tokens[headIdx - 1]?.kind === "id" &&
+          MEMBER_MODIFIER_CHAIN_WORDS.has(tokens[headIdx - 1]?.text ?? "") &&
+          tokens[headIdx - 2]?.text !== "." &&
+          tokens[headIdx - 2]?.text !== "?." &&
+          tokens[headIdx - 2]?.text !== "#"
+        ) {
+          headIdx--;
+          continue;
+        }
+        break;
       }
-      if (headIdx === 0) return false;
-      const beforeHead = tokens[headIdx - 1];
-      const beforeHeadTxt = beforeHead?.text ?? "";
-      if (
+      const beforeHeadTxt = headIdx > 0 ? (tokens[headIdx - 1]?.text ?? "") : "";
+      const atStatementOrMemberHead =
+        headIdx === 0 ||
         beforeHeadTxt === "{" ||
         beforeHeadTxt === "}" ||
         beforeHeadTxt === ";" ||
         beforeHeadTxt === "," ||
         beforeHeadTxt === ")" ||
-        beforeHeadTxt === "export"
-      ) {
-        return false;
-      }
-      if (tokens[headIdx]?.lineBreakBefore && !OPERAND_PREFIX_TOKENS.has(beforeHeadTxt)) {
-        return false;
+        (Boolean(tokens[headIdx]?.lineBreakBefore) && !OPERAND_PREFIX_TOKENS.has(beforeHeadTxt));
+      if (atStatementOrMemberHead) {
+        if (tok.text === "using") return false;
+        const nextTxt = nextAfterOpTok?.text ?? "";
+        if (tok.text === "namespace" || tok.text === "module" || tok.text === "global") {
+          if (nextTxt === "{" || nextTxt === "." || nextAfterOpTok?.kind === "str") {
+            return false;
+          }
+          return true;
+        }
+        if (
+          headIdx < idx ||
+          nextTxt === "(" ||
+          nextTxt === "<" ||
+          nextAfterOpTok?.lineBreakBefore
+        ) {
+          return false;
+        }
       }
     }
     return true;
@@ -617,7 +950,7 @@ export function canOpenTypeAssertionAt(tokens: readonly CodeToken[], asIdx: numb
       if (closeParen === -1 || tokens[closeParen + 1]?.text !== "=>") return false;
     }
   }
-  return canEndExprBeforeTypeAssertionAt(tokens, asIdx - 1);
+  return canEndExprBeforeTypeAssertionAt(tokens, asIdx - 1, nextTok);
 }
 
 const GENERIC_FN_TYPE_ANGLE_PREFIXES: ReadonlySet<string> = new Set([
@@ -1455,6 +1788,26 @@ export function collectTypeTokenIndices(
                 prevInType === "?" ||
                 prevInType === ":" ||
                 prevInType === "=>");
+            const canOpenParenInType =
+              k === i + 1 ||
+              prevInType === "|" ||
+              prevInType === "&" ||
+              prevInType === "?" ||
+              prevInType === ":" ||
+              prevInType === "extends" ||
+              prevInType === "=>" ||
+              isPrevTypePredicateIs(k - 1) ||
+              (!prevInTypeWasProp && (prevInType === "import" || prevInType === "new")) ||
+              (prevInType === ">" && closesGenericTypeParameters(tokens, k - 1));
+            const canOpenBraceInType =
+              k === i + 1 ||
+              prevInType === "|" ||
+              prevInType === "&" ||
+              prevInType === "?" ||
+              prevInType === ":" ||
+              prevInType === "extends" ||
+              prevInType === "=>" ||
+              isPrevTypePredicateIs(k - 1);
             if (
               kt === "," ||
               kt === ";" ||
@@ -1474,6 +1827,8 @@ export function collectTypeTokenIndices(
               kt === "in" ||
               kt === "of" ||
               kt === "instanceof" ||
+              (kt === "(" && !canOpenParenInType) ||
+              (kt === "{" && !canOpenBraceInType) ||
               (kt === "<" && !canOpenTypeAnglesAt(k, i + 1)) ||
               (kt === "|" && nextInType === "|") ||
               (kt === "&" && nextInType === "&")

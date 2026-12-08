@@ -4,7 +4,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 `brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,315` B tree-shaken gzip, `3,053` B bundled ESM closure (`3,057` B `dist/` closure, `<= 3,072` B budget), `13.84` ns/op (`72.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
+- **Core Guarantees**: `0` runtime dependencies, `2,324` B tree-shaken gzip, `3,065` B bundled ESM closure (`3,067` B `dist/` closure, `<= 3,072` B budget), `13.84` ns/op (`72.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
 
@@ -215,7 +215,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`2,315`** | **`3,053`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`2,324`** | **`3,065`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -225,7 +225,7 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 | `xstate` v5 (stateless `transition`) | `5.33.5` | `5,673.79` | `176,249` | `410.0x` | `12,058` | `15,018` |
 | `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `12,921.53` | `77,390` | `933.6x` | `0` | `0` |
 
-*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,057` B gzipped against the `<= 3,072` B `K1` budget).
+*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,067` B gzipped against the `<= 3,072` B `K1` budget).
 
 Supplementary `brainfsm@0.1.0` hot paths from the same run:
 
@@ -865,7 +865,7 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`13.84`** | `2,208.19` to `5,673.79` | `499.99` | `116.59` | `564.48` | `28.74` | `251.86` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,315` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **3. Tree-shaken gzip** | **`2,324` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
 | **4. Runtime dependencies** | **`0`** | `0` | `0` | `2` (`@zag-js/*`) | `0` (optional `xstate` peer) | `0` | `0` | SDK + broker/server |
 | **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |

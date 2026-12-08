@@ -384,10 +384,56 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
         ok: false,
         reason: "OWNERSHIP_LOST",
       });
+
+      const setterOnlyProto = Object.create(Promise.prototype);
+      Object.defineProperty(setterOnlyProto, "constructor", {
+        set() {},
+      });
+      const setterOnlyRej = Promise.reject(new Error("setter-only-ctor"));
+      Object.setPrototypeOf(setterOnlyRej, setterOnlyProto);
+      expect(safeCorrelate(() => setterOnlyRej, {})).toEqual({});
+
       await new Promise((resolve) => setImmediate(resolve));
       expect(unhandledDataCtor).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandledDataCtor);
     }
+
+    // Cyclic Proxy prototype chains terminate cleanly across transition, safeCorrelate, and dispatch
+    const cyclicTarget = {};
+    Object.setPrototypeOf(cyclicTarget, new Proxy(cyclicTarget, {}));
+    const cyclicGuardMachine = defineMachine({
+      name: "cyclicProtoGuard",
+      initial: "A",
+      terminal: ["B"],
+      events: { GO: null },
+      transitions: {
+        A: { GO: [{ to: "B", guard: () => cyclicTarget as unknown as boolean }] },
+        B: {},
+      },
+    });
+    expect(cyclicGuardMachine.transition("A", "GO", {})).toMatchObject({
+      ok: false,
+      reason: "GUARD_BLOCKED",
+    });
+    expect(safeCorrelate(() => cyclicTarget, {})).toEqual({});
+    const cyclicOwnedRunner = createRunner(reservedProbeMachine, {
+      adapter: {
+        async load() {
+          return { state: "A" as const, ctx: {}, row: {} };
+        },
+        async compareAndSet() {
+          return { applied: true, row: {} };
+        },
+      },
+    });
+    expect(
+      await cyclicOwnedRunner.dispatch("k-cyclic", "GO", {
+        isOwned: () => cyclicTarget as unknown as boolean,
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: "OWNERSHIP_LOST",
+    });
   });
 });

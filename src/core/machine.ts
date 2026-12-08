@@ -42,10 +42,11 @@ const own = <T = unknown>(o: unknown, k: string): T | undefined =>
 
 export const q = (v: unknown): void => {
   try {
-    for (let o = v as object | null; o; o = Object.getPrototypeOf(o)) {
+    for (let o = v as object | null, n = 16; o; o = Object.getPrototypeOf(o)) {
+      if (!n--) return;
       const d = Object.getOwnPropertyDescriptor(o, "constructor");
       if (d) {
-        if (!("value" in d)) return;
+        if (d.get) return;
         break;
       }
     }
