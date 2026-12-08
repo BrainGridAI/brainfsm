@@ -6,14 +6,20 @@ import {
 import { type LexResult, lexTypeScriptNonCode } from "./lex.js";
 import { collectDefineMachineAliases } from "./scanner-aliases.js";
 import {
+  buildObjectShadowChecker,
   collectNonArrowFunctionBodiesAndBraces,
   collectParamListSpans,
+  collectSafeErrorConstructorRanges,
   collectSingleAssignedCjsExports,
+  findDeclaredParamBindingIndex,
   findMemberChainStart,
+  findParamBodyRange,
+  getEnclosingSafeErrorConstructor,
   isAssignmentOrUpdateAfter,
   isProjectionNameShadowed,
   isPureTypeAssertionTail,
   isRealObjectOrPatternPropertyKey,
+  isSafeErrorSubclassSetPrototypeOfCall,
   isUnconditionalTopLevelStatementStart,
   parseExportedProjections,
 } from "./scanner-projection.js";
@@ -37,7 +43,6 @@ import {
   type CodeToken,
   collectTypeTokenIndices,
   findMatchingIndex,
-  isArrowStatementEndToken,
   isEqualityOperatorEndingAt,
   isEqualityOperatorStartingAt,
   skipBalancedAngleBrackets,
@@ -121,17 +126,6 @@ const SAFE_BUILTIN_PROTO_METHODS: Readonly<Record<string, ReadonlySet<string>>> 
   Map: new Set(["has", "get", "set", "delete", "clear", "forEach", "keys", "values", "entries"]),
   Promise: new Set(["then", "catch", "finally"]),
 };
-
-const BUILTIN_ERROR_BASES: ReadonlySet<string> = new Set([
-  "Error",
-  "TypeError",
-  "RangeError",
-  "SyntaxError",
-  "ReferenceError",
-  "URIError",
-  "EvalError",
-  "AggregateError",
-]);
 
 function isTopLevelEagerDefineMachineCall(
   tokens: readonly CodeToken[],
@@ -248,226 +242,6 @@ function isTopLevelEagerDefineMachineCall(
     return isUnconditionalTopLevelStatementStart(tokens, stmtStart, typeIndices);
   }
   return false;
-}
-
-function findDeclaredParamBindingIndex(
-  tokens: readonly CodeToken[],
-  openP: number,
-  closeP: number,
-  targetName: string,
-): number {
-  const stack: Array<{ kind: "(" | "{" | "["; inDefault: boolean; isComputedKey: boolean }> = [];
-  let inDefault = false;
-  let inType = false;
-  let ad = 0;
-  for (let p = openP + 1; p < closeP; p++) {
-    const pt = tokens[p]?.text ?? "";
-    if (pt === "<" && stack.length === 0 && inType) {
-      ad++;
-      continue;
-    }
-    if (pt === ">" && ad > 0) {
-      ad--;
-      continue;
-    }
-    if (pt === "(" || pt === "{" || pt === "[") {
-      const top = stack.length > 0 ? stack[stack.length - 1] : undefined;
-      const parentDef = top ? top.inDefault : inDefault;
-      const parentComp = top ? top.isComputedKey : false;
-      const opensComputedKey =
-        pt === "[" && top?.kind === "{" && !parentDef && tokens[p - 1]?.text !== ":";
-      stack.push({
-        kind: pt,
-        inDefault: parentDef,
-        isComputedKey: parentComp || opensComputedKey,
-      });
-      continue;
-    }
-    if (pt === ")" || pt === "}" || pt === "]") {
-      if (stack.length > 0) stack.pop();
-      continue;
-    }
-    if (stack.length === 0 && ad === 0) {
-      if (pt === ",") {
-        inDefault = false;
-        inType = false;
-        continue;
-      }
-      if (pt === ":" && !inDefault) {
-        inType = true;
-        continue;
-      }
-      if (pt === "=" && tokens[p + 1]?.text !== "=" && tokens[p + 1]?.text !== ">") {
-        inDefault = true;
-        inType = false;
-        continue;
-      }
-    } else if (stack.length > 0) {
-      const top = stack[stack.length - 1];
-      if (top && !top.isComputedKey && pt === "," && (top.kind === "{" || top.kind === "[")) {
-        const parentDef =
-          stack.length > 1 ? (stack[stack.length - 2]?.inDefault ?? inDefault) : inDefault;
-        top.inDefault = parentDef;
-        continue;
-      }
-      if (
-        top &&
-        !top.isComputedKey &&
-        pt === "=" &&
-        tokens[p + 1]?.text !== "=" &&
-        tokens[p + 1]?.text !== ">"
-      ) {
-        top.inDefault = true;
-        continue;
-      }
-    }
-    const topAfter = stack.length > 0 ? stack[stack.length - 1] : undefined;
-    const activeDefault = topAfter ? topAfter.inDefault : inDefault;
-    const activeComputed = topAfter ? topAfter.isComputedKey : false;
-    if (activeDefault || activeComputed || inType) continue;
-    if (tokens[p]?.kind === "id" && pt === targetName) {
-      const topKind = topAfter?.kind ?? null;
-      // Ignore destructuring property source keys `{ module: m }` (whereas `{ m: module }` and `{ module }` ARE bindings)
-      if (topKind === "{" && tokens[p + 1]?.text === ":" && tokens[p - 1]?.text !== ":") {
-        continue;
-      }
-      return p;
-    }
-  }
-  return -1;
-}
-
-const CONCISE_ARROW_CONTINUATION_PREV = new Set([
-  "+",
-  "-",
-  "*",
-  "/",
-  "%",
-  "&",
-  "|",
-  "^",
-  "=",
-  "<",
-  ">",
-  "?",
-  ":",
-  ".",
-  "?.",
-  "=>",
-  "~",
-  "typeof",
-  "void",
-  "delete",
-  "await",
-  "yield",
-  "new",
-  "in",
-  "instanceof",
-  "as",
-  "satisfies",
-]);
-
-function doesTokenForceLineContinuation(tokens: readonly CodeToken[], prevIdx: number): boolean {
-  const prevTok = tokens[prevIdx];
-  if (!prevTok) return false;
-  const pt = prevTok.text;
-  if (pt === "+" || pt === "-") {
-    // Postfix `++` / `--` ends an expression and allows ASI on the next line
-    const prev2Tok = tokens[prevIdx - 1];
-    if (prev2Tok?.text === pt && prev2Tok.pos + 1 === prevTok.pos) {
-      return false;
-    }
-    return true;
-  }
-  if (pt === "!") {
-    // Postfix TS non-null `expr!` ends an expression; unary `!` continues onto next line
-    const before = tokens[prevIdx - 1];
-    if (
-      before &&
-      (before.kind === "id" ||
-        before.kind === "str" ||
-        before.kind === "num" ||
-        before.text === ")" ||
-        before.text === "]" ||
-        before.text === "}")
-    ) {
-      return false;
-    }
-    return true;
-  }
-  return CONCISE_ARROW_CONTINUATION_PREV.has(pt);
-}
-
-function findParamBodyRange(
-  tokens: readonly CodeToken[],
-  closeP: number,
-): readonly [number, number] | null {
-  let bStart = closeP + 1;
-  if (tokens[bStart]?.text === ":") {
-    let ad = 0;
-    let bd = 0;
-    let pd = 0;
-    let kd = 0;
-    bStart++;
-    while (bStart < tokens.length) {
-      const bt = tokens[bStart]?.text ?? "";
-      if (ad === 0 && bd === 0 && pd === 0 && kd === 0) {
-        if (bt === "=>") break;
-        if (bt === "{") {
-          const prevRet = tokens[bStart - 1]?.text ?? "";
-          if (bStart > closeP + 2 && prevRet !== ":" && prevRet !== "|" && prevRet !== "&") {
-            break;
-          }
-        }
-        if (bt === ";") return null;
-      }
-      if (bt === "<") ad++;
-      else if (bt === ">" && ad > 0) ad--;
-      else if (bt === "{") bd++;
-      else if (bt === "}" && bd > 0) bd--;
-      else if (bt === "(") pd++;
-      else if (bt === ")" && pd > 0) pd--;
-      else if (bt === "[") kd++;
-      else if (bt === "]" && kd > 0) kd--;
-      bStart++;
-    }
-  }
-  if (tokens[bStart]?.text === "=>") bStart++;
-  if (tokens[bStart]?.text === "{") {
-    const bEnd = findMatchingIndex(tokens, bStart, "{", "}");
-    return bEnd !== -1 ? [bStart, bEnd] : null;
-  }
-  let pd = 0;
-  let bd = 0;
-  let kd = 0;
-  let bEnd = bStart;
-  while (bEnd < tokens.length) {
-    const bt = tokens[bEnd]?.text;
-    if (bEnd > bStart && pd === 0 && bd === 0 && kd === 0) {
-      if (bt === "," || bt === ";") break;
-      if (
-        isArrowStatementEndToken(tokens, bEnd) &&
-        !doesTokenForceLineContinuation(tokens, bEnd - 1)
-      ) {
-        break;
-      }
-    }
-    if (bt === "(") pd++;
-    else if (bt === ")") {
-      if (pd === 0) break;
-      pd--;
-    } else if (bt === "{") bd++;
-    else if (bt === "}") {
-      if (bd === 0) break;
-      bd--;
-    } else if (bt === "[") kd++;
-    else if (bt === "]") {
-      if (kd === 0) break;
-      kd--;
-    }
-    bEnd++;
-  }
-  return [bStart, bEnd - 1];
 }
 
 function inspectConfigObjectTokens(
@@ -1430,228 +1204,13 @@ function scanLexedCorrelatedMachines(
   const isInsideNonArrowFunctionBody = (tokIdx: number): boolean =>
     nonArrowFunctionBodySpans.some(([bOpen, bClose]) => tokIdx > bOpen && tokIdx < bClose);
 
-  const objectShadowScopes: Array<readonly [number, number]> = [];
-  let hasImportBoundObject = false;
-  {
-    for (const [openP, closeP] of paramSpans) {
-      if (findDeclaredParamBindingIndex(tokens, openP, closeP, "Object") !== -1) {
-        const bRange = findParamBodyRange(tokens, closeP);
-        objectShadowScopes.push([openP, bRange ? bRange[1] : closeP]);
-      }
-    }
-    const blockStack: number[] = [];
-    for (let sIdx = 0; sIdx < tokens.length; sIdx++) {
-      const st = tokens[sIdx]?.text ?? "";
-      if (st === "{" && !classOrObjBraces.has(sIdx) && !typeIndices.has(sIdx)) {
-        blockStack.push(sIdx);
-        continue;
-      }
-      if (st === "}" && blockStack.length > 0) {
-        const topBrace = blockStack[blockStack.length - 1];
-        if (topBrace !== undefined && findMatchingIndex(tokens, topBrace, "{", "}") === sIdx) {
-          blockStack.pop();
-        }
-        continue;
-      }
-      if (typeIndices.has(sIdx)) continue;
-      if (
-        tokens[sIdx]?.kind === "id" &&
-        st === "Object" &&
-        tokens[sIdx + 1]?.text === "=>" &&
-        tokens[sIdx - 1]?.text !== "." &&
-        tokens[sIdx - 1]?.text !== "?."
-      ) {
-        const bRange = findParamBodyRange(tokens, sIdx);
-        objectShadowScopes.push([sIdx, bRange ? bRange[1] : sIdx]);
-        continue;
-      }
-      if (
-        st === "import" &&
-        tokens[sIdx - 1]?.text !== "." &&
-        tokens[sIdx - 1]?.text !== "?." &&
-        tokens[sIdx + 1]?.text !== "(" &&
-        tokens[sIdx + 1]?.text !== "."
-      ) {
-        if (tokens[sIdx + 1]?.text === "type" && tokens[sIdx + 2]?.text !== "from") continue;
-        let k = sIdx + 1;
-        while (k < tokens.length && tokens[k]?.kind !== "str" && tokens[k]?.text !== ";") {
-          if (
-            tokens[k]?.kind === "id" &&
-            tokens[k]?.text === "Object" &&
-            !typeIndices.has(k) &&
-            !(tokens[k + 1]?.text === "as" && tokens[k + 2]?.kind === "id")
-          ) {
-            hasImportBoundObject = true;
-            break;
-          }
-          k++;
-        }
-        continue;
-      }
-      if (
-        (st === "function" || st === "class") &&
-        tokens[sIdx - 1]?.text !== "." &&
-        tokens[sIdx - 1]?.text !== "?."
-      ) {
-        let nameIdx = sIdx + 1;
-        if (st === "function" && tokens[nameIdx]?.text === "*") nameIdx++;
-        if (tokens[nameIdx]?.kind === "id" && tokens[nameIdx]?.text === "Object") {
-          const encBlock = blockStack.length > 0 ? (blockStack[blockStack.length - 1] ?? -1) : -1;
-          if (encBlock === -1) {
-            objectShadowScopes.push([0, tokens.length - 1]);
-          } else {
-            const closeEnc = findMatchingIndex(tokens, encBlock, "{", "}");
-            objectShadowScopes.push([encBlock, closeEnc !== -1 ? closeEnc : tokens.length - 1]);
-          }
-        }
-        continue;
-      }
-      if (
-        (st === "const" || st === "let" || st === "var" || st === "using") &&
-        tokens[sIdx - 1]?.text !== "." &&
-        tokens[sIdx - 1]?.text !== "?." &&
-        tokens[sIdx - 1]?.text !== "as"
-      ) {
-        // Scan declarators (supporting multi-declarators `const a = 0, Object = ...` and destructuring `const { Object } = ...`)
-        const patStack: Array<{ kind: "(" | "{" | "["; inInit: boolean; isComputedKey: boolean }> =
-          [];
-        let inInit = false;
-        let inAnnot = false;
-        let ad = 0;
-        let bindsObject = false;
-        let d = sIdx + 1;
-        while (d < tokens.length) {
-          const dt = tokens[d]?.text ?? "";
-          if (patStack.length === 0 && ad === 0) {
-            if (dt === ";") break;
-            if (dt === "in" || dt === "of") break;
-            if (
-              d > sIdx + 1 &&
-              isArrowStatementEndToken(tokens, d) &&
-              !doesTokenForceLineContinuation(tokens, d - 1)
-            ) {
-              break;
-            }
-          }
-          if (dt === "<" && patStack.length === 0 && inAnnot) {
-            ad++;
-            d++;
-            continue;
-          }
-          if (dt === ">" && ad > 0) {
-            ad--;
-            d++;
-            continue;
-          }
-          if (dt === "(" || dt === "{" || dt === "[") {
-            const topPat = patStack.length > 0 ? patStack[patStack.length - 1] : undefined;
-            const pInit = topPat ? topPat.inInit : inInit;
-            const pComp = topPat ? topPat.isComputedKey : false;
-            const opensComp =
-              dt === "[" && topPat?.kind === "{" && !pInit && tokens[d - 1]?.text !== ":";
-            patStack.push({ kind: dt, inInit: pInit, isComputedKey: pComp || opensComp });
-            d++;
-            continue;
-          }
-          if (dt === ")" || dt === "}" || dt === "]") {
-            if (patStack.length === 0) break;
-            patStack.pop();
-            d++;
-            continue;
-          }
-          if (patStack.length === 0 && ad === 0) {
-            if (dt === ",") {
-              inInit = false;
-              inAnnot = false;
-              d++;
-              continue;
-            }
-            if (dt === ":" && !inInit) {
-              inAnnot = true;
-              d++;
-              continue;
-            }
-            if (dt === "=" && tokens[d + 1]?.text !== "=" && tokens[d + 1]?.text !== ">") {
-              inInit = true;
-              inAnnot = false;
-              d++;
-              continue;
-            }
-          } else if (patStack.length > 0) {
-            const top = patStack[patStack.length - 1];
-            if (top && !top.isComputedKey && dt === "," && (top.kind === "{" || top.kind === "[")) {
-              const pInit =
-                patStack.length > 1 ? (patStack[patStack.length - 2]?.inInit ?? inInit) : inInit;
-              top.inInit = pInit;
-              d++;
-              continue;
-            }
-            if (
-              top &&
-              !top.isComputedKey &&
-              dt === "=" &&
-              tokens[d + 1]?.text !== "=" &&
-              tokens[d + 1]?.text !== ">"
-            ) {
-              top.inInit = true;
-              d++;
-              continue;
-            }
-          }
-          const topCur = patStack.length > 0 ? patStack[patStack.length - 1] : undefined;
-          const activeInit = topCur ? topCur.inInit : inInit;
-          const activeComp = topCur ? topCur.isComputedKey : false;
-          if (
-            !activeInit &&
-            !activeComp &&
-            !inAnnot &&
-            tokens[d]?.kind === "id" &&
-            dt === "Object"
-          ) {
-            const topKind = topCur?.kind ?? null;
-            if (!(topKind === "{" && tokens[d + 1]?.text === ":" && tokens[d - 1]?.text !== ":")) {
-              bindsObject = true;
-              break;
-            }
-          }
-          d++;
-        }
-        if (bindsObject) {
-          if (st === "var") {
-            let fnScope: readonly [number, number] | null = null;
-            for (const [bOpen, bClose] of nonArrowFunctionBodySpans) {
-              if (sIdx > bOpen && sIdx < bClose && (fnScope === null || bOpen > fnScope[0])) {
-                fnScope = [bOpen, bClose];
-              }
-            }
-            objectShadowScopes.push(fnScope ?? [0, tokens.length - 1]);
-          } else if (
-            tokens[sIdx - 1]?.text === "(" &&
-            (tokens[sIdx - 2]?.text === "for" ||
-              (tokens[sIdx - 2]?.text === "await" && tokens[sIdx - 3]?.text === "for"))
-          ) {
-            const closeForP = findMatchingIndex(tokens, sIdx - 1, "(", ")");
-            if (closeForP !== -1 && tokens[closeForP + 1]?.text === "{") {
-              const closeForB = findMatchingIndex(tokens, closeForP + 1, "{", "}");
-              objectShadowScopes.push([sIdx - 1, closeForB !== -1 ? closeForB : tokens.length - 1]);
-            } else {
-              objectShadowScopes.push([0, tokens.length - 1]);
-            }
-          } else {
-            const encBlock = blockStack.length > 0 ? (blockStack[blockStack.length - 1] ?? -1) : -1;
-            if (encBlock === -1) {
-              objectShadowScopes.push([0, tokens.length - 1]);
-            } else {
-              const closeEnc = findMatchingIndex(tokens, encBlock, "{", "}");
-              objectShadowScopes.push([encBlock, closeEnc !== -1 ? closeEnc : tokens.length - 1]);
-            }
-          }
-        }
-      }
-    }
-  }
-  const isObjectShadowedAt = (tokIdx: number): boolean =>
-    hasImportBoundObject || objectShadowScopes.some(([s, e]) => tokIdx >= s && tokIdx <= e);
+  const isObjectShadowedAt = buildObjectShadowChecker(
+    tokens,
+    paramSpans,
+    nonArrowFunctionBodySpans,
+    classOrObjBraces,
+    typeIndices,
+  );
   const shadowedBuiltinCache = new Map<string, boolean>();
   const isBuiltinOwnerShadowed = (ownerName: string): boolean => {
     const cached = shadowedBuiltinCache.get(ownerName);
@@ -1660,201 +1219,12 @@ function scanLexedCorrelatedMachines(
     shadowedBuiltinCache.set(ownerName, shadowed);
     return shadowed;
   };
-  const safeErrorConstructorRanges: Array<{
-    readonly openBrace: number;
-    readonly closeBrace: number;
-    readonly className: string | null;
-  }> = [];
-  {
-    interface ParsedClassEntry {
-      readonly className: string | null;
-      readonly superName: string;
-      readonly ctorOpenBrace: number;
-      readonly ctorCloseBrace: number;
-      readonly ctorHasReturn: boolean;
-    }
-    const parsedClasses: ParsedClassEntry[] = [];
-    const reassignedOrNonClassNames = new Set<string>();
-    const classDeclCounts = new Map<string, number>();
-    for (let k = 0; k < tokens.length; k++) {
-      if (typeIndices.has(k)) continue;
-      const kt = tokens[k];
-      if (kt?.kind === "id") {
-        const prevT = tokens[k - 1]?.text;
-        if (
-          prevT !== "." &&
-          prevT !== "?." &&
-          (prevT === "function" ||
-            prevT === "let" ||
-            prevT === "const" ||
-            prevT === "var" ||
-            prevT === "using" ||
-            isAssignmentOrUpdateAfter(tokens, k) ||
-            (prevT === "+" && tokens[k - 2]?.text === "+") ||
-            (prevT === "-" && tokens[k - 2]?.text === "-"))
-        ) {
-          reassignedOrNonClassNames.add(kt.text);
-        }
-      }
-      if (
-        kt?.text === "class" &&
-        tokens[k - 1]?.text !== "." &&
-        tokens[k - 1]?.text !== "?." &&
-        tokens[k + 1]?.text !== ":"
-      ) {
-        let cur = k + 1;
-        let className: string | null = null;
-        if (
-          tokens[cur]?.kind === "id" &&
-          tokens[cur]?.text !== "extends" &&
-          tokens[cur]?.text !== "implements"
-        ) {
-          className = tokens[cur]?.text ?? null;
-          if (className !== null) {
-            classDeclCounts.set(className, (classDeclCounts.get(className) ?? 0) + 1);
-          }
-          cur++;
-        }
-        cur = skipBalancedAngleBrackets(tokens, cur);
-        if (tokens[cur]?.text !== "extends") continue;
-        cur++;
-        const superTok = tokens[cur];
-        if (superTok?.kind !== "id") continue;
-        let bodyScan = skipBalancedAngleBrackets(tokens, cur + 1);
-        if (tokens[bodyScan]?.text === "implements") {
-          bodyScan++;
-          let ad = 0;
-          let pd = 0;
-          let kd = 0;
-          while (bodyScan < tokens.length) {
-            const bt = tokens[bodyScan]?.text ?? "";
-            if (ad === 0 && pd === 0 && kd === 0 && bt === "{") break;
-            if (bt === "<") ad++;
-            else if (bt === ">" && ad > 0) ad--;
-            else if (bt === "(") pd++;
-            else if (bt === ")" && pd > 0) pd--;
-            else if (bt === "[") kd++;
-            else if (bt === "]" && kd > 0) kd--;
-            else if (bt === ";") break;
-            bodyScan++;
-          }
-        } else if (tokens[bodyScan]?.text !== "{") {
-          continue;
-        }
-        if (tokens[bodyScan]?.text !== "{") continue;
-        const openClassBrace = bodyScan;
-        const closeClassBrace = findMatchingIndex(tokens, openClassBrace, "{", "}");
-        if (closeClassBrace === -1) continue;
-
-        let ctorOpenBrace = -1;
-        let ctorCloseBrace = -1;
-        let ctorHasReturn = false;
-        let bd = 0;
-        for (let m = openClassBrace + 1; m < closeClassBrace; m++) {
-          const mt = tokens[m]?.text ?? "";
-          if (mt === "{") {
-            bd++;
-            continue;
-          }
-          if (mt === "}") {
-            if (bd > 0) bd--;
-            continue;
-          }
-          if (
-            bd === 0 &&
-            tokens[m]?.kind === "id" &&
-            mt === "constructor" &&
-            tokens[m + 1]?.text === "("
-          ) {
-            const prevMember = tokens[m - 1]?.text;
-            if (
-              prevMember === "{" ||
-              prevMember === ";" ||
-              prevMember === "}" ||
-              prevMember === "public" ||
-              prevMember === "protected" ||
-              prevMember === "private"
-            ) {
-              const closeCtorP = findMatchingIndex(tokens, m + 1, "(", ")");
-              if (closeCtorP !== -1 && tokens[closeCtorP + 1]?.text === "{") {
-                const closeCtorB = findMatchingIndex(tokens, closeCtorP + 1, "{", "}");
-                if (closeCtorB !== -1) {
-                  ctorOpenBrace = closeCtorP + 1;
-                  ctorCloseBrace = closeCtorB;
-                  for (let r = ctorOpenBrace + 1; r < ctorCloseBrace; r++) {
-                    if (tokens[r]?.text === "return" && !typeIndices.has(r)) {
-                      ctorHasReturn = true;
-                      break;
-                    }
-                  }
-                  break;
-                }
-              }
-            }
-          }
-        }
-        parsedClasses.push({
-          className,
-          superName: superTok.text,
-          ctorOpenBrace,
-          ctorCloseBrace,
-          ctorHasReturn,
-        });
-      }
-    }
-    const verifiedSafeErrorClasses = new Set<string>();
-    for (const base of BUILTIN_ERROR_BASES) {
-      if (!isBuiltinOwnerShadowed(base)) {
-        verifiedSafeErrorClasses.add(base);
-      }
-    }
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const cls of parsedClasses) {
-        if (!verifiedSafeErrorClasses.has(cls.superName)) continue;
-        if (
-          cls.className !== null &&
-          !verifiedSafeErrorClasses.has(cls.className) &&
-          !cls.ctorHasReturn &&
-          (classDeclCounts.get(cls.className) ?? 0) === 1 &&
-          !reassignedOrNonClassNames.has(cls.className)
-        ) {
-          verifiedSafeErrorClasses.add(cls.className);
-          changed = true;
-        }
-      }
-    }
-    for (const cls of parsedClasses) {
-      if (!verifiedSafeErrorClasses.has(cls.superName) || cls.ctorOpenBrace === -1) continue;
-      const safeName =
-        cls.className !== null &&
-        (classDeclCounts.get(cls.className) ?? 0) === 1 &&
-        !reassignedOrNonClassNames.has(cls.className)
-          ? cls.className
-          : null;
-      safeErrorConstructorRanges.push({
-        openBrace: cls.ctorOpenBrace,
-        closeBrace: cls.ctorCloseBrace,
-        className: safeName,
-      });
-    }
-  }
-  const getEnclosingSafeErrorConstructor = (
-    tokIdx: number,
-  ): { readonly ok: boolean; readonly className: string | null } => {
-    for (const ctor of safeErrorConstructorRanges) {
-      if (tokIdx > ctor.openBrace && tokIdx < ctor.closeBrace) {
-        const insideNestedFn = nonArrowFunctionBodySpans.some(
-          ([bOpen, bClose]) => bOpen > ctor.openBrace && tokIdx > bOpen && tokIdx < bClose,
-        );
-        if (!insideNestedFn) {
-          return { ok: true, className: ctor.className };
-        }
-      }
-    }
-    return { ok: false, className: null };
-  };
+  const safeErrorConstructorRanges = collectSafeErrorConstructorRanges(
+    tokens,
+    paramSpans,
+    nonArrowFunctionBodySpans,
+    typeIndices,
+  );
   const projections = parseExportedProjections(tokens, isJsOnlyFile, cjsSingleExports);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
   for (const [, pInfo] of projections) {
@@ -2581,7 +1951,11 @@ function scanLexedCorrelatedMachines(
             nextAfterProto !== "?." &&
             nextAfterProto !== "[") ||
           isEqualityOperatorStartingAt(tokens, i + 1);
-        const enclosingErrCtorForProto = getEnclosingSafeErrorConstructor(i);
+        const enclosingErrCtorForProto = getEnclosingSafeErrorConstructor(
+          safeErrorConstructorRanges,
+          nonArrowFunctionBodySpans,
+          i,
+        );
         const isSafeNewTargetSetProto =
           enclosingErrCtorForProto.ok &&
           !isObjectShadowedAt(dotIdx - 9) &&
@@ -2638,34 +2012,16 @@ function scanLexedCorrelatedMachines(
 
       // `Reflect.ownKeys(...)` / `Object.setPrototypeOf(...)` / `Reflect.setPrototypeOf(...)`
       // (allow standard TypeScript Error subclass boilerplate `Object.setPrototypeOf(this, MyError.prototype)` / `new.target.prototype`)
-      const enclosingErrCtorAtCall =
-        tok.text === "setPrototypeOf" ? getEnclosingSafeErrorConstructor(i) : null;
       const isTsErrorSubclassSetProto =
-        enclosingErrCtorAtCall?.ok === true &&
-        !isObjectShadowedAt(i - 2) &&
         tok.text === "setPrototypeOf" &&
-        tokens[i - 3]?.text !== "." &&
-        tokens[i - 3]?.text !== "?." &&
-        tokens[i - 2]?.text === "Object" &&
-        tokens[i - 1]?.text === "." &&
-        tokens[i + 1]?.text === "(" &&
-        tokens[i + 2]?.text === "this" &&
-        tokens[i + 3]?.text === "," &&
-        ((enclosingErrCtorAtCall.className !== null &&
-          tokens[i + 4]?.kind === "id" &&
-          tokens[i + 4]?.text === enclosingErrCtorAtCall.className &&
-          !GLOBAL_CONTAINER_ROOTS.has(tokens[i + 4]?.text ?? "") &&
-          !BUILTIN_PROTOTYPE_OWNERS.has(tokens[i + 4]?.text ?? "") &&
-          !aliases.globalContainerAliases.has(tokens[i + 4]?.text ?? "") &&
-          tokens[i + 5]?.text === "." &&
-          tokens[i + 6]?.text === "prototype" &&
-          tokens[i + 7]?.text === ")") ||
-          (tokens[i + 4]?.text === "new" &&
-            tokens[i + 5]?.text === "." &&
-            tokens[i + 6]?.text === "target" &&
-            tokens[i + 7]?.text === "." &&
-            tokens[i + 8]?.text === "prototype" &&
-            tokens[i + 9]?.text === ")"));
+        isSafeErrorSubclassSetPrototypeOfCall(
+          tokens,
+          i,
+          safeErrorConstructorRanges,
+          nonArrowFunctionBodySpans,
+          isObjectShadowedAt,
+          aliases.globalContainerAliases,
+        );
       if (
         (tok.text === "ownKeys" || tok.text === "setPrototypeOf") &&
         !isTsErrorSubclassSetProto &&
@@ -2814,7 +2170,7 @@ function scanLexedCorrelatedMachines(
               tokens[mIdx - 1]?.text !== "." &&
               tokens[mIdx - 1]?.text !== "?."
             ) {
-              const bRange = findParamBodyRange(tokens, mIdx);
+              const bRange = findParamBodyRange(tokens, mIdx, typeIndices);
               if (bRange !== null && i >= bRange[0] && i <= bRange[1]) {
                 isBareArrowParamModule = true;
                 break;
@@ -2829,7 +2185,7 @@ function scanLexedCorrelatedMachines(
             const modParamIdx = findDeclaredParamBindingIndex(tokens, openP, closeP, "module");
             if (modParamIdx === -1) return false;
             if (i <= closeP) return i >= modParamIdx;
-            const bRange = findParamBodyRange(tokens, closeP);
+            const bRange = findParamBodyRange(tokens, closeP, typeIndices);
             return bRange !== null && i >= bRange[0] && i <= bRange[1];
           });
         let isBlockBoundVarOrFnModule = false;

@@ -5352,6 +5352,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "postfix-inc-block-arguments",
             `let x = 0;\nfunction f() {}\nx++\n{\n  f()\n  {\n    void arguments;\n  }\n}\nvoid x;\n`,
           ],
+          [
+            "static-constructor-setPrototypeOf",
+            `class Evil extends Error { static constructor() { Object.setPrototypeOf(this, Evil.prototype); } }\nvoid Evil;\n`,
+          ],
+          [
+            "computed-constructor-setPrototypeOf",
+            `class Evil extends Error { ["constructor"]() { Object.setPrototypeOf(this, Evil.prototype); } }\nvoid Evil;\n`,
+          ],
         ] as const) {
           expect(
             scanCorrelatedMachinesInSource("bad.ts", src).offences.length,
@@ -5373,7 +5381,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           ],
           [
             "derived-error-hierarchy-setPrototypeOf",
-            `export class BaseErr extends Error {\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, new.target.prototype);\n  }\n}\nexport class ChildErr extends BaseErr {\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, ChildErr.prototype);\n  }\n}\n`,
+            `export class BaseErr extends Error {\n  name = "BaseErr"\n  constructor(m: string) {\n    super(m)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nexport class ChildErr extends BaseErr {\n  readonly code: string = "E"\n  public constructor(m: string) {\n    super(m)\n    Object.setPrototypeOf(this, ChildErr.prototype)\n  }\n}\n`,
           ],
           [
             "builtin-proto-method-value-refs",
@@ -5388,6 +5396,26 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             scanCorrelatedMachinesInSource("clean.ts", src).offences,
             `expected 0 offences for ${label}`,
           ).toHaveLength(0);
+        }
+
+        // Semicolon-free and co-located Error subclasses in CJS machine directories produce 0 offences
+        for (const [cleanCase, cleanFiles] of Object.entries({
+          "r45-nosemi-separate": {
+            "machine.cjs": `const { defineMachine } = require("brainfsm")\nrequire("./errors.cjs")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "errors.cjs": `class MyError extends Error {\n  name = "MyError"\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nmodule.exports = { MyError }\n`,
+          },
+          "r45-colocated-machine": {
+            "machine.cjs": `const { defineMachine } = require("brainfsm")\nclass BaseError extends Error {\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nclass MyError extends BaseError {\n  name = "MyError"\n  constructor(message, code) {\n    super(message)\n    this.code = code\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nexports.MyError = MyError\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          },
+        })) {
+          const cleanDir = join(multiCycleRoot, cleanCase);
+          mkdirSync(join(cleanDir, "node_modules"), { recursive: true });
+          for (const [f, c] of Object.entries(cleanFiles)) {
+            writeFileSync(join(cleanDir, f), c, "utf8");
+          }
+          symlinkSync(process.cwd(), join(cleanDir, "node_modules", "brainfsm"));
+          const cleanRes = await scanCorrelatedMachines({ rootDir: cleanDir });
+          expect(cleanRes.offences, `expected 0 offences for ${cleanCase}`).toHaveLength(0);
         }
       } finally {
         rmSync(multiCycleRoot, { recursive: true, force: true });
