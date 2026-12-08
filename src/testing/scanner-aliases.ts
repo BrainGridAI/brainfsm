@@ -17,6 +17,8 @@ import {
 import {
   type CodeToken,
   findMatchingIndex,
+  isEqualityOperatorEndingAt,
+  isEqualityOperatorStartingAt,
   skipBalancedAngleBrackets,
   tokenStringValue,
 } from "./scanner-tokens.js";
@@ -186,7 +188,7 @@ export function collectDefineMachineAliases(
       );
       return false;
     }
-    if (isCommonJsRequire ? isJsonModuleSpecifier(spec) : isStaticAssetSpecifier(spec)) {
+    if (isCommonJsRequire ? isJsonModuleSpecifier(spec, true) : isStaticAssetSpecifier(spec)) {
       return false;
     }
     if (isRelativeModuleSpecifier(spec) || isLikelyPathAliasSpecifier(spec)) {
@@ -788,11 +790,32 @@ export function collectDefineMachineAliases(
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i]?.text;
 
-      // 1. `const x = ...` / `const x: T = ...` / `x = ...`
+      // 1. `const x = ...` / `const x: T = ...` / `x = ...` / `x! = ...` / `(x) = ...`
       if (tokens[i]?.kind === "id" && !typeIndices.has(i)) {
         let eqIdx = i + 1;
-        if (tokens[eqIdx]?.text === "?" || tokens[eqIdx]?.text === "!") {
-          if (tokens[eqIdx + 1]?.text === ":") eqIdx++;
+        if (tokens[eqIdx]?.text === "?" && tokens[eqIdx + 1]?.text === ":") {
+          eqIdx++;
+        } else {
+          while (tokens[eqIdx]?.text === "!" && !isEqualityOperatorStartingAt(tokens, eqIdx)) {
+            eqIdx++;
+          }
+        }
+        // Unwrap parenthesized LHS `(x) = ...` or `(x!) = ...`
+        if (tokens[eqIdx]?.text === ")" && tokens[i - 1]?.text === "(") {
+          let openL = i - 1;
+          let closeR = eqIdx;
+          while (
+            tokens[openL]?.text === "(" &&
+            tokens[closeR]?.text === ")" &&
+            findMatchingIndex(tokens, openL, "(", ")") === closeR
+          ) {
+            openL--;
+            closeR++;
+            while (tokens[closeR]?.text === "!" && !isEqualityOperatorStartingAt(tokens, closeR)) {
+              closeR++;
+            }
+          }
+          eqIdx = closeR;
         }
         if (tokens[eqIdx]?.text === ":") {
           eqIdx++;
@@ -800,7 +823,11 @@ export function collectDefineMachineAliases(
             eqIdx++;
           }
         }
-        if (tokens[eqIdx]?.text !== "=" || tokens[eqIdx + 1]?.text === "=") {
+        if (
+          tokens[eqIdx]?.text !== "=" ||
+          tokens[eqIdx + 1]?.text === "=" ||
+          isEqualityOperatorEndingAt(tokens, eqIdx)
+        ) {
           eqIdx = -1;
         }
         if (eqIdx !== -1) {
@@ -1182,8 +1209,7 @@ export function collectDefineMachineAliases(
                   prevG === "*" ||
                   prevG === "/" ||
                   prevG === "%" ||
-                  (prevG === "=" &&
-                    (tokens[gIdx - 2]?.text === "=" || tokens[gIdx - 2]?.text === "!"))
+                  isEqualityOperatorEndingAt(tokens, gIdx - 1)
                 ) {
                   continue;
                 }
@@ -1209,8 +1235,8 @@ export function collectDefineMachineAliases(
                   nextG === "/" ||
                   nextG === "%"
                 ) {
-                  // Note: `g!` non-null assertion has `tokens[gIdx + 2]?.text !== "="`
-                  if (!(nextG === "!" && tokens[gIdx + 2]?.text !== "=")) {
+                  // Note: `g!` non-null assertion is NOT `!=` / `!==`
+                  if (!(nextG === "!" && !isEqualityOperatorStartingAt(tokens, gIdx + 1))) {
                     continue;
                   }
                 }

@@ -232,8 +232,8 @@ export function isForbiddenSourceImportSpecifier(spec: string): boolean {
   );
 }
 
-export function isJsonModuleSpecifier(spec: string): boolean {
-  const clean = stripModuleQueryAndHash(spec);
+export function isJsonModuleSpecifier(spec: string, preserveRawCjsQueryAndHash = false): boolean {
+  const clean = preserveRawCjsQueryAndHash ? spec : stripModuleQueryAndHash(spec);
   return /\.json$/i.test(clean);
 }
 

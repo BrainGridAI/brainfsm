@@ -46,6 +46,32 @@ const EXPRESSION_CONTINUATION_KEYWORDS: ReadonlySet<string> = new Set([
   "extends",
 ]);
 
+export function isEqualityOperatorEndingAt(tokens: readonly CodeToken[], eqIdx: number): boolean {
+  const eqTok = tokens[eqIdx];
+  const prevTok = tokens[eqIdx - 1];
+  if (!eqTok || !prevTok || eqTok.text !== "=") return false;
+  if (prevTok.pos + 1 !== eqTok.pos) return false;
+  if (prevTok.text === "!") return true;
+  if (prevTok.text === "=") {
+    const prev2 = tokens[eqIdx - 2];
+    if (!prev2 || prev2.pos + 1 !== prevTok.pos) return true;
+    return prev2.text === "=" || prev2.text === "!";
+  }
+  return false;
+}
+
+export function isEqualityOperatorStartingAt(
+  tokens: readonly CodeToken[],
+  startIdx: number,
+): boolean {
+  const first = tokens[startIdx];
+  const second = tokens[startIdx + 1];
+  if (!first || !second || second.text !== "=" || first.pos + 1 !== second.pos) {
+    return false;
+  }
+  return first.text === "=" || first.text === "!";
+}
+
 export function isArrowStatementEndToken(tokens: readonly CodeToken[], idx: number): boolean {
   const tok = tokens[idx];
   if (tok === undefined) return true;
@@ -59,7 +85,11 @@ export function isArrowStatementEndToken(tokens: readonly CodeToken[], idx: numb
       if (tok.text === "{" || tok.text === "@" || tok.text === "~") return true;
       if (
         tok.text === "!" &&
-        !(tokens[idx + 1]?.kind === "punc" && tokens[idx + 1]?.text === "=")
+        !(
+          tokens[idx + 1]?.kind === "punc" &&
+          tokens[idx + 1]?.text === "=" &&
+          tokens[idx + 1]?.pos === tok.pos + 1
+        )
       ) {
         return true;
       }

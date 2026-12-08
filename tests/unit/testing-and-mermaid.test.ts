@@ -5108,6 +5108,206 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect((await scanCorrelatedMachines({ rootDir: g3bDir })).offences.length).toBeGreaterThan(
           0,
         );
+
+        // r43 multi-file cases: lazy && / || arrows, CJS # / ? / .js-dir / .js.js / abs-main resolver decoys, bare-package cycle cache order, block arguments, ASI concise-arrow module, and TS P! = Object.prototype
+        const r43Helper = (spec: string): string =>
+          `const merge = require("./merge.js");\nmerge(require(${JSON.stringify(spec)}), { corr: (ctx) => ({ ...ctx }) });\n`;
+        const r43Decoy = "module.exports = {};\n";
+        const r43LazyApp = `const merge = require("./merge.cjs");\nconst mod = require("./machine.cjs");\nmerge(mod, { corr: (ctx) => ({ ...ctx }) });\nexports.m = mod.make();\n`;
+        const r43BlockArgs = (open: string, close: string): string =>
+          `const merge = require("./merge.cjs");\n${open} f()\n{ const req = arguments[1]; merge(req("./machine.cjs"), { corr: (ctx) => ({ ...ctx }) }); } ${close}\nfunction f() {}\n`;
+
+        const r43DirCases: Record<string, [Record<string, string>, Record<string, string>?]> = {
+          "r43-g1-and": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true && defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r43-g1-or": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => null || defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r43-g1-if0": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (0) exports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+            },
+          ],
+          "r43-g2-hash": [
+            {
+              "machine.js": machineWith('require("./helper.js");'),
+              "merge.js": mergeBody,
+              "helper.js": r43Helper("./h#x"),
+              "h#x/package.json": '{"main":"../machine.js"}',
+              "h.js": r43Decoy,
+            },
+          ],
+          "r43-g2-query": [
+            {
+              "m?x.js": machineWith('require("./helper.js");'),
+              "merge.js": mergeBody,
+              "helper.js": r43Helper("./m?x"),
+              "m.js": r43Decoy,
+            },
+          ],
+          "r43-g2-js-dir": [
+            {
+              "machine.js": machineWith('require("./helper.js");'),
+              "merge.js": mergeBody,
+              "helper.js": r43Helper("./h.js"),
+              "h.js/package.json": '{"main":"../machine.js"}',
+              "h.jsx": r43Decoy,
+            },
+          ],
+          "r43-g2-double-js": [
+            {
+              "h.js.js": machineWith('require("./helper.js");'),
+              "merge.js": mergeBody,
+              "helper.js": r43Helper("./h.js"),
+              "h.jsx": r43Decoy,
+            },
+          ],
+          "r43-g2-abs-main": [
+            {
+              "machine.js": machineWith('require("./helper.js");'),
+              "merge.js": mergeBody,
+              "helper.js": r43Helper("./mdir"),
+              "mdir/package.json": "@ABS_MAIN@",
+              "mdir/index.js": r43Decoy,
+            },
+          ],
+          "r43-g3-bare-cache": [
+            {
+              "package.json": '{"name":"app","dependencies":{"a":"*","b":"*"}}',
+              "merge.cjs": mergeBody,
+              "machine.cjs": machineWith('require("b");'),
+              "app.cjs": 'require("a");\n',
+              "node_modules/a/package.json": '{"name":"a","main":"index.js"}',
+              "node_modules/a/index.js":
+                'require("b");\nconst merge = require("app/merge.cjs");\nmerge(require("app/machine.cjs"), { corr: (ctx) => ({ ...ctx }) });\n',
+              "node_modules/b/package.json": '{"name":"b","main":"index.js"}',
+              "node_modules/b/index.js": 'require("a");\n',
+            },
+            { "node_modules/app": ".." },
+          ],
+          "r43-g4-label": [
+            {
+              "machine.cjs": machineWith('require("./helper.cjs");'),
+              "merge.cjs": mergeBody,
+              "helper.cjs": r43BlockArgs("L: {", "}"),
+            },
+          ],
+          "r43-g4-else": [
+            {
+              "machine.cjs": machineWith('require("./helper.cjs");'),
+              "merge.cjs": mergeBody,
+              "helper.cjs": r43BlockArgs("if (0) {} else {", "}"),
+            },
+          ],
+          "r43-g4-try": [
+            {
+              "machine.cjs": machineWith('require("./helper.cjs");'),
+              "merge.cjs": mergeBody,
+              "helper.cjs": r43BlockArgs("try {", "} catch {}"),
+            },
+          ],
+          "r43-g4-do": [
+            {
+              "machine.cjs": machineWith('require("./helper.cjs");'),
+              "merge.cjs": mergeBody,
+              "helper.cjs": r43BlockArgs("do {", "} while (0)"),
+            },
+          ],
+          "r43-g4-arrow-asi": [
+            {
+              "machine.cjs": machineWith('require("./helper.cjs");'),
+              "helper.cjs":
+                "const g = (module) => module\nfunction mutate(m) { m.parent.exports.corr = (ctx) => ({ ...ctx }) }\nmutate(module)\nvoid g\n",
+            },
+          ],
+          "r43-g5-nonnull-proto": [
+            {
+              "machine.cjs": `require("./polyfill.ts");\n${machineWith("")}`,
+              "polyfill.ts":
+                'let P: any\nP! = Object.prototype\nReflect.defineProperty(P, "corr", { set() {}, get() { return (ctx: any) => ({ ...ctx }) }, configurable: true })\n',
+            },
+          ],
+        };
+        for (const [caseName, [files, links = {}]] of Object.entries(r43DirCases)) {
+          const cDir = join(multiCycleRoot, caseName);
+          for (const [relF, content] of Object.entries(files)) {
+            mkdirSync(join(cDir, relF, ".."), { recursive: true });
+            writeFileSync(
+              join(cDir, relF),
+              content === "@ABS_MAIN@"
+                ? JSON.stringify({ main: join(cDir, "machine.js") })
+                : content,
+              "utf8",
+            );
+          }
+          for (const [lnk, tgt] of Object.entries({
+            ...links,
+            "node_modules/brainfsm": process.cwd(),
+          })) {
+            mkdirSync(join(cDir, lnk, ".."), { recursive: true });
+            symlinkSync(tgt, join(cDir, lnk));
+          }
+          const cRes = await scanCorrelatedMachines({ rootDir: cDir });
+          expect(cRes.offences.length, `expected offence for ${caseName}`).toBeGreaterThan(0);
+        }
+
+        // Inline r43 + Codex N1-N4 + non-null LHS alias checks and 3 false-positive controls
+        for (const [label, src] of [
+          [
+            "destructured-Object-shadow",
+            `const { Object } = { Object: { setPrototypeOf(_a: any, b: any) { b.has = () => true; } } };\nclass E extends Error { constructor() { super(); Object.setPrototypeOf(this, WeakSet.prototype); } }\n`,
+          ],
+          [
+            "comma-Object-shadow",
+            `const dummy = 0, Object = { create(p: any) { p.has = () => true; return {}; } };\nconst x = Object.create(WeakSet.prototype);\nvoid dummy; void x;\n`,
+          ],
+          ["default-param-module", `function capture(x = module) { return x; }\nvoid capture;\n`],
+          [
+            "arrow-asi-module",
+            `const keep = (module: any) => 0\nconst m = module;\nvoid keep; void m;\n`,
+          ],
+          [
+            "proto-valueOf",
+            `const P = WeakSet.prototype.valueOf();\n(P as any).has = () => true;\n`,
+          ],
+          ["cjs-top-var-hoist-module", `{ var module; void module; }\n`],
+          ["nonnull-Reflect-lhs", `let R: any;\nR! = Reflect;\nR.ownKeys({});\n`],
+          ["paren-Reflect-lhs", `let R: any;\n(R) = Reflect;\nR.ownKeys({});\n`],
+          ["nonnull-Function-proto", `let P: any;\nP! = Function.prototype;\n`],
+        ] as const) {
+          expect(
+            scanCorrelatedMachinesInSource("bad.ts", src).offences.length,
+            `expected offence for ${label}`,
+          ).toBeGreaterThan(0);
+        }
+        for (const [label, src] of [
+          [
+            "second-class-method-arguments",
+            `class A {\n  a() {}\n  b() { return arguments[0]; }\n}\nexport { A };\n`,
+          ],
+          [
+            "logical-or-and-ternary-obj-method-arguments",
+            `const base = null;\nexport const o = base || { m() { return arguments[0]; } };\nexport const p = true ? { m() { return arguments[0]; } } : { n() { return arguments[0]; } };\n`,
+          ],
+          [
+            "disjoint-block-Object-shadow",
+            `{\n  const Object = 1;\n  void Object;\n}\nexport class MyErr extends Error {\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MyErr.prototype);\n  }\n}\n`,
+          ],
+        ] as const) {
+          expect(
+            scanCorrelatedMachinesInSource("clean.ts", src).offences,
+            `expected 0 offences for ${label}`,
+          ).toHaveLength(0);
+        }
       } finally {
         rmSync(multiCycleRoot, { recursive: true, force: true });
       }

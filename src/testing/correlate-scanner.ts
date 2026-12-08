@@ -6,12 +6,14 @@ import {
 import { type LexResult, lexTypeScriptNonCode } from "./lex.js";
 import { collectDefineMachineAliases } from "./scanner-aliases.js";
 import {
+  collectNonArrowFunctionBodiesAndBraces,
   collectParamListSpans,
   collectSingleAssignedCjsExports,
   findMemberChainStart,
   isAssignmentOrUpdateAfter,
   isProjectionNameShadowed,
   isPureTypeAssertionTail,
+  isUnconditionalTopLevelStatementStart,
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
@@ -34,6 +36,9 @@ import {
   type CodeToken,
   collectTypeTokenIndices,
   findMatchingIndex,
+  isArrowStatementEndToken,
+  isEqualityOperatorEndingAt,
+  isEqualityOperatorStartingAt,
   skipBalancedAngleBrackets,
   tokenizeCleanCode,
   tokenStringValue,
@@ -42,7 +47,6 @@ import {
   type EnclosingSelfPackage,
   loadNearestTsConfigPaths,
   probeAllModuleFileCandidates,
-  probeModuleFileCandidates,
   resolveOwnBrainfsmPackageRoot,
   resolvePathAliasOrSubpathSpecifier,
 } from "./scanner-tsconfig.js";
@@ -119,85 +123,295 @@ function isTopLevelEagerDefineMachineCall(
   // Walk backwards across the callee (`defineMachine`, `ns.defineMachine`, `(0, ns.defineMachine)`)
   const calleeStart = findMemberChainStart(tokens, openParenIdx - 1);
   const cur = calleeStart - 1;
-  while (cur >= 0) {
-    const t = tokens[cur]?.text;
-    if (
-      t === "=>" ||
-      t === "?" ||
-      t === ":" ||
-      t === "&&" ||
-      t === "||" ||
-      t === "??" ||
-      t === "return" ||
-      t === "yield" ||
-      t === "await" ||
-      t === ","
-    ) {
+  if (cur < 0) return true;
+  if (tokens[cur]?.text !== "=") {
+    return isUnconditionalTopLevelStatementStart(tokens, calleeStart);
+  }
+
+  // Walk backwards across one or more plain `=` LHS assignments (`id =`, `exports.m =`, `const m: T =`)
+  let eqIdx = cur;
+  while (eqIdx >= 0 && tokens[eqIdx]?.text === "=") {
+    const beforeEq = tokens[eqIdx - 1]?.text;
+    // Reject `==`, `!=`, `<=`, `>=`, and all compound/logical assignments (`||=`, `&&=`, `??=`, `+=`, etc.)
+    if (beforeEq !== undefined && "=!<>&|?+-*/%^".includes(beforeEq)) {
       return false;
     }
-    if (t === ";") break;
-    if (t === "=") {
-      // Walk back across LHS (`id`, `exports.<id>`, `module.exports.<id>`) and optional `: Type`
-      let lhs = cur - 1;
-      while (lhs >= 0 && tokens[lhs]?.text !== ";" && tokens[lhs]?.text !== "=") {
-        const lt = tokens[lhs]?.text;
-        if (lt === "}") {
-          let bd = 1;
-          lhs--;
-          while (lhs >= 0 && bd > 0) {
-            if (tokens[lhs]?.text === "}") bd++;
-            else if (tokens[lhs]?.text === "{") bd--;
-            lhs--;
-          }
-          break;
-        }
-        if (lt === ")" || lt === "]") break;
+    let lhs = eqIdx - 1;
+    let pd = 0;
+    let bd = 0;
+    let kd = 0;
+    let ad = 0;
+    let stmtStart = -1;
+    while (lhs >= 0) {
+      const lt = tokens[lhs]?.text ?? "";
+      if (lt === ")") pd++;
+      else if (lt === "(") {
+        if (pd === 0) return false;
+        pd--;
+      } else if (lt === "}") bd++;
+      else if (lt === "{") {
+        if (bd === 0) return false;
+        bd--;
+      } else if (lt === "]") kd++;
+      else if (lt === "[") {
+        if (kd === 0) return false;
+        kd--;
+      } else if (lt === ">" && pd === 0 && bd === 0 && kd === 0) {
+        ad++;
+      } else if (lt === "<" && ad > 0) {
+        ad--;
+      } else if (pd === 0 && bd === 0 && kd === 0 && ad === 0) {
         if (
           lt === "=>" ||
           lt === "?" ||
-          lt === "&&" ||
-          lt === "||" ||
-          lt === "??" ||
-          lt === "return"
+          lt === "&" ||
+          lt === "|" ||
+          lt === "^" ||
+          lt === "," ||
+          lt === "return" ||
+          lt === "yield" ||
+          lt === "await"
         ) {
           return false;
         }
-        if (lt === "const" || lt === "let" || lt === "var" || lt === "export") {
-          lhs--;
-          if (tokens[lhs]?.text === "export") lhs--;
-          const beforeDecl = tokens[lhs]?.text;
-          return (
-            beforeDecl !== "=>" &&
-            beforeDecl !== "?" &&
-            beforeDecl !== ":" &&
-            beforeDecl !== "&&" &&
-            beforeDecl !== "||" &&
-            beforeDecl !== "??"
-          );
+        if (lt === "=") {
+          // Chained assignment `exports.a = exports.b = defineMachine(...)`
+          eqIdx = lhs;
+          stmtStart = -2;
+          break;
+        }
+        if (lt === "const" || lt === "let" || lt === "var") {
+          stmtStart = tokens[lhs - 1]?.text === "export" ? lhs - 1 : lhs;
+          break;
         }
         if (
           tokens[lhs]?.kind === "id" &&
           tokens[lhs - 1]?.text !== "." &&
-          tokens[lhs - 1]?.text !== ":"
+          tokens[lhs - 1]?.text !== "?." &&
+          tokens[lhs - 1]?.text !== ":" &&
+          tokens[lhs + 1]?.text !== ":"
         ) {
-          const beforeLhs = tokens[lhs - 1]?.text;
-          return (
-            beforeLhs !== "=>" &&
-            beforeLhs !== "?" &&
-            beforeLhs !== ":" &&
-            beforeLhs !== "&&" &&
-            beforeLhs !== "||" &&
-            beforeLhs !== "??" &&
-            beforeLhs !== "return"
-          );
+          // Check if preceded by `const`/`let`/`var` (`const m: MachineType = ...` continues walking left across `: Type`)
+          stmtStart = lhs;
+          const prevBeforeId = tokens[lhs - 1]?.text;
+          if (prevBeforeId !== "const" && prevBeforeId !== "let" && prevBeforeId !== "var") {
+            break;
+          }
         }
-        lhs--;
       }
-      break;
+      lhs--;
     }
-    break;
+    if (stmtStart === -2) continue;
+    if (stmtStart < 0) return false;
+    return isUnconditionalTopLevelStatementStart(tokens, stmtStart);
   }
-  return true;
+  return false;
+}
+
+function findDeclaredParamBindingIndex(
+  tokens: readonly CodeToken[],
+  openP: number,
+  closeP: number,
+  targetName: string,
+): number {
+  const stack: Array<{ kind: "(" | "{" | "["; inDefault: boolean }> = [];
+  let inDefault = false;
+  let inType = false;
+  let ad = 0;
+  for (let p = openP + 1; p < closeP; p++) {
+    const pt = tokens[p]?.text ?? "";
+    if (pt === "<" && stack.length === 0 && inType) {
+      ad++;
+      continue;
+    }
+    if (pt === ">" && ad > 0) {
+      ad--;
+      continue;
+    }
+    if (pt === "(" || pt === "{" || pt === "[") {
+      const parentDef =
+        stack.length > 0 ? (stack[stack.length - 1]?.inDefault ?? inDefault) : inDefault;
+      stack.push({ kind: pt, inDefault: parentDef });
+      continue;
+    }
+    if (pt === ")" || pt === "}" || pt === "]") {
+      if (stack.length > 0) stack.pop();
+      continue;
+    }
+    if (stack.length === 0 && ad === 0) {
+      if (pt === ",") {
+        inDefault = false;
+        inType = false;
+        continue;
+      }
+      if (pt === ":" && !inDefault) {
+        inType = true;
+        continue;
+      }
+      if (pt === "=" && tokens[p + 1]?.text !== "=" && tokens[p + 1]?.text !== ">") {
+        inDefault = true;
+        inType = false;
+        continue;
+      }
+    } else if (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top && pt === "," && (top.kind === "{" || top.kind === "[")) {
+        const parentDef =
+          stack.length > 1 ? (stack[stack.length - 2]?.inDefault ?? inDefault) : inDefault;
+        top.inDefault = parentDef;
+        continue;
+      }
+      if (top && pt === "=" && tokens[p + 1]?.text !== "=" && tokens[p + 1]?.text !== ">") {
+        top.inDefault = true;
+        continue;
+      }
+    }
+    const activeDefault =
+      stack.length > 0 ? (stack[stack.length - 1]?.inDefault ?? inDefault) : inDefault;
+    if (activeDefault || inType) continue;
+    if (tokens[p]?.kind === "id" && pt === targetName) {
+      const topKind = stack.length > 0 ? (stack[stack.length - 1]?.kind ?? null) : null;
+      // Ignore destructuring property source keys `{ module: m }` (whereas `{ m: module }` and `{ module }` ARE bindings)
+      if (topKind === "{" && tokens[p + 1]?.text === ":" && tokens[p - 1]?.text !== ":") {
+        continue;
+      }
+      return p;
+    }
+  }
+  return -1;
+}
+
+const CONCISE_ARROW_CONTINUATION_PREV = new Set([
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "&",
+  "|",
+  "^",
+  "=",
+  "<",
+  ">",
+  "?",
+  ":",
+  ".",
+  "?.",
+  "=>",
+  "~",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "new",
+  "in",
+  "instanceof",
+  "as",
+  "satisfies",
+]);
+
+function doesTokenForceLineContinuation(tokens: readonly CodeToken[], prevIdx: number): boolean {
+  const prevTok = tokens[prevIdx];
+  if (!prevTok) return false;
+  const pt = prevTok.text;
+  if (pt === "+" || pt === "-") {
+    // Postfix `++` / `--` ends an expression and allows ASI on the next line
+    const prev2Tok = tokens[prevIdx - 1];
+    if (prev2Tok?.text === pt && prev2Tok.pos + 1 === prevTok.pos) {
+      return false;
+    }
+    return true;
+  }
+  if (pt === "!") {
+    // Postfix TS non-null `expr!` ends an expression; unary `!` continues onto next line
+    const before = tokens[prevIdx - 1];
+    if (
+      before &&
+      (before.kind === "id" ||
+        before.kind === "str" ||
+        before.kind === "num" ||
+        before.text === ")" ||
+        before.text === "]" ||
+        before.text === "}")
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return CONCISE_ARROW_CONTINUATION_PREV.has(pt);
+}
+
+function findParamBodyRange(
+  tokens: readonly CodeToken[],
+  closeP: number,
+): readonly [number, number] | null {
+  let bStart = closeP + 1;
+  if (tokens[bStart]?.text === ":") {
+    let ad = 0;
+    let bd = 0;
+    let pd = 0;
+    let kd = 0;
+    bStart++;
+    while (bStart < tokens.length) {
+      const bt = tokens[bStart]?.text ?? "";
+      if (ad === 0 && bd === 0 && pd === 0 && kd === 0) {
+        if (bt === "=>") break;
+        if (bt === "{") {
+          const prevRet = tokens[bStart - 1]?.text ?? "";
+          if (bStart > closeP + 2 && prevRet !== ":" && prevRet !== "|" && prevRet !== "&") {
+            break;
+          }
+        }
+        if (bt === ";") return null;
+      }
+      if (bt === "<") ad++;
+      else if (bt === ">" && ad > 0) ad--;
+      else if (bt === "{") bd++;
+      else if (bt === "}" && bd > 0) bd--;
+      else if (bt === "(") pd++;
+      else if (bt === ")" && pd > 0) pd--;
+      else if (bt === "[") kd++;
+      else if (bt === "]" && kd > 0) kd--;
+      bStart++;
+    }
+  }
+  if (tokens[bStart]?.text === "=>") bStart++;
+  if (tokens[bStart]?.text === "{") {
+    const bEnd = findMatchingIndex(tokens, bStart, "{", "}");
+    return bEnd !== -1 ? [bStart, bEnd] : null;
+  }
+  let pd = 0;
+  let bd = 0;
+  let kd = 0;
+  let bEnd = bStart;
+  while (bEnd < tokens.length) {
+    const bt = tokens[bEnd]?.text;
+    if (bEnd > bStart && pd === 0 && bd === 0 && kd === 0) {
+      if (bt === "," || bt === ";") break;
+      if (
+        isArrowStatementEndToken(tokens, bEnd) &&
+        !doesTokenForceLineContinuation(tokens, bEnd - 1)
+      ) {
+        break;
+      }
+    }
+    if (bt === "(") pd++;
+    else if (bt === ")") {
+      if (pd === 0) break;
+      pd--;
+    } else if (bt === "{") bd++;
+    else if (bt === "}") {
+      if (bd === 0) break;
+      bd--;
+    } else if (bt === "[") kd++;
+    else if (bt === "]") {
+      if (kd === 0) break;
+      kd--;
+    }
+    bEnd++;
+  }
+  return [bStart, bEnd - 1];
 }
 
 function inspectConfigObjectTokens(
@@ -1152,144 +1366,209 @@ function scanLexedCorrelatedMachines(
       ? new Map<string, number>()
       : collectSingleAssignedCjsExports(tokens, file, skipLexicalSelfRequire)
     : undefined;
-  const hasLocallyRedeclaredObject = tokens.some(
-    (t, idx) =>
-      t.kind === "id" &&
-      t.text === "Object" &&
-      !typeIndices.has(idx) &&
-      (tokens[idx - 1]?.text === "const" ||
-        tokens[idx - 1]?.text === "let" ||
-        tokens[idx - 1]?.text === "var" ||
-        tokens[idx - 1]?.text === "function" ||
-        tokens[idx - 1]?.text === "class" ||
-        paramSpans.some(([o, c]) => idx > o && idx < c)),
-  );
   // Precompute `[openBrace, closeBrace]` spans of non-arrow `function`, method, accessor, and constructor bodies
-  // (where ECMAScript binds a fresh `arguments` object rather than inheriting CJS module `arguments`).
-  const nonArrowFunctionBodySpans: Array<readonly [number, number]> = [];
+  // (where ECMAScript binds a fresh `arguments` object rather than inheriting CJS module `arguments`),
+  // plus `class` / object-literal braces and lexical/hoisted scopes that bind a local `Object` identifier.
+  const { bodySpans: nonArrowFunctionBodySpans, classOrObjBraces } =
+    collectNonArrowFunctionBodiesAndBraces(tokens, lexed.code, isJsOnlyFile);
+  const isInsideNonArrowFunctionBody = (tokIdx: number): boolean =>
+    nonArrowFunctionBodySpans.some(([bOpen, bClose]) => tokIdx > bOpen && tokIdx < bClose);
+
+  const objectShadowScopes: Array<readonly [number, number]> = [];
+  let hasImportBoundObject = false;
   {
-    const nonMethodPrefixKw = new Set([
-      "if",
-      "for",
-      "while",
-      "switch",
-      "catch",
-      "with",
-      "return",
-      "throw",
-      "case",
-      "typeof",
-      "void",
-      "delete",
-      "await",
-      "yield",
-      "new",
-    ]);
     for (const [openP, closeP] of paramSpans) {
-      let afterP = closeP + 1;
-      if (tokens[afterP]?.text === ":") {
-        let td = 0;
-        afterP++;
-        while (afterP < tokens.length) {
-          const tt = tokens[afterP]?.text;
-          if (tt === "(" || tt === "[" || tt === "<") td++;
-          else if (tt === ")" || tt === "]" || tt === ">") {
-            if (td > 0) td--;
-          } else if (tt === "{" && td === 0) break;
-          else if ((tt === "=>" || tt === ";") && td === 0) break;
-          afterP++;
-        }
+      if (findDeclaredParamBindingIndex(tokens, openP, closeP, "Object") !== -1) {
+        const bRange = findParamBodyRange(tokens, closeP);
+        objectShadowScopes.push([openP, bRange ? bRange[1] : closeP]);
       }
-      if (tokens[afterP]?.text !== "{") continue;
-      const closeBody = findMatchingIndex(tokens, afterP, "{", "}");
-      if (closeBody === -1) continue;
-      let head = openP - 1;
-      if (tokens[head]?.text === ">") {
-        let ad = 1;
-        head--;
-        while (head >= 0 && ad > 0) {
-          if (tokens[head]?.text === ">") ad++;
-          else if (tokens[head]?.text === "<") ad--;
-          head--;
-        }
+    }
+    const blockStack: number[] = [];
+    for (let sIdx = 0; sIdx < tokens.length; sIdx++) {
+      const st = tokens[sIdx]?.text ?? "";
+      if (st === "{" && !classOrObjBraces.has(sIdx) && !typeIndices.has(sIdx)) {
+        blockStack.push(sIdx);
+        continue;
       }
-      const headTok = tokens[head];
-      if (!headTok || nonMethodPrefixKw.has(headTok.text)) continue;
-      const isExplicitFunction =
-        headTok.text === "function" ||
-        (headTok.text === "*" && tokens[head - 1]?.text === "function") ||
-        (headTok.kind === "id" &&
-          (tokens[head - 1]?.text === "function" ||
-            (tokens[head - 1]?.text === "*" && tokens[head - 2]?.text === "function")));
-      let isClassOrObjectMethod = false;
-      if (!isExplicitFunction) {
-        let mIdx = head;
-        if (headTok.text === "]") {
-          let kd = 1;
-          mIdx--;
-          while (mIdx >= 0 && kd > 0) {
-            if (tokens[mIdx]?.text === "]") kd++;
-            else if (tokens[mIdx]?.text === "[") kd--;
-            mIdx--;
-          }
-        } else if (headTok.kind === "id" || headTok.kind === "str" || headTok.kind === "num") {
-          mIdx--;
-          if (tokens[mIdx]?.text === "#") mIdx--;
+      if (st === "}" && blockStack.length > 0) {
+        const topBrace = blockStack[blockStack.length - 1];
+        if (topBrace !== undefined && findMatchingIndex(tokens, topBrace, "{", "}") === sIdx) {
+          blockStack.pop();
         }
-        const methodMods = new Set([
-          "*",
-          "async",
-          "get",
-          "set",
-          "static",
-          "public",
-          "private",
-          "protected",
-          "override",
-          "readonly",
-        ]);
-        while (mIdx >= 0 && methodMods.has(tokens[mIdx]?.text ?? "")) {
-          mIdx--;
-        }
-        const boundary = tokens[mIdx]?.text;
-        if (boundary === "{" || boundary === "," || boundary === ";" || boundary === "}") {
-          // Verify enclosing `{` is a `class` body or object literal (not a standalone statement block `{ call()\n{ ... } }`)
-          let bd = boundary === "{" ? 0 : 1;
-          let encBrace = boundary === "{" ? mIdx : mIdx - 1;
-          while (encBrace >= 0 && bd > 0) {
-            if (tokens[encBrace]?.text === "}") bd++;
-            else if (tokens[encBrace]?.text === "{") {
-              bd--;
-              if (bd === 0) break;
-            }
-            encBrace--;
+        continue;
+      }
+      if (typeIndices.has(sIdx)) continue;
+      if (
+        st === "import" &&
+        tokens[sIdx - 1]?.text !== "." &&
+        tokens[sIdx - 1]?.text !== "?." &&
+        tokens[sIdx + 1]?.text !== "(" &&
+        tokens[sIdx + 1]?.text !== "."
+      ) {
+        if (tokens[sIdx + 1]?.text === "type" && tokens[sIdx + 2]?.text !== "from") continue;
+        let k = sIdx + 1;
+        while (k < tokens.length && tokens[k]?.kind !== "str" && tokens[k]?.text !== ";") {
+          if (
+            tokens[k]?.kind === "id" &&
+            tokens[k]?.text === "Object" &&
+            !typeIndices.has(k) &&
+            !(tokens[k + 1]?.text === "as" && tokens[k + 2]?.kind === "id")
+          ) {
+            hasImportBoundObject = true;
+            break;
           }
-          if (encBrace >= 0 && tokens[encBrace]?.text === "{") {
-            const beforeEnc = tokens[encBrace - 1]?.text;
-            const isObjOrClassBrace =
-              beforeEnc === "=" ||
-              beforeEnc === "(" ||
-              beforeEnc === "," ||
-              beforeEnc === ":" ||
-              beforeEnc === "[" ||
-              beforeEnc === "return" ||
-              beforeEnc === "=>" ||
-              beforeEnc === "default" ||
-              tokens[encBrace - 1]?.kind === "id" ||
-              beforeEnc === ">";
-            if (isObjOrClassBrace) {
-              isClassOrObjectMethod = true;
+          k++;
+        }
+        continue;
+      }
+      if (
+        (st === "function" || st === "class") &&
+        tokens[sIdx - 1]?.text !== "." &&
+        tokens[sIdx - 1]?.text !== "?."
+      ) {
+        let nameIdx = sIdx + 1;
+        if (st === "function" && tokens[nameIdx]?.text === "*") nameIdx++;
+        if (tokens[nameIdx]?.kind === "id" && tokens[nameIdx]?.text === "Object") {
+          const encBlock = blockStack.length > 0 ? (blockStack[blockStack.length - 1] ?? -1) : -1;
+          if (encBlock === -1) {
+            objectShadowScopes.push([0, tokens.length - 1]);
+          } else {
+            const closeEnc = findMatchingIndex(tokens, encBlock, "{", "}");
+            objectShadowScopes.push([encBlock, closeEnc !== -1 ? closeEnc : tokens.length - 1]);
+          }
+        }
+        continue;
+      }
+      if (
+        (st === "const" || st === "let" || st === "var") &&
+        tokens[sIdx - 1]?.text !== "." &&
+        tokens[sIdx - 1]?.text !== "?." &&
+        tokens[sIdx - 1]?.text !== "as"
+      ) {
+        // Scan declarators (supporting multi-declarators `const a = 0, Object = ...` and destructuring `const { Object } = ...`)
+        const patStack: Array<{ kind: "(" | "{" | "["; inInit: boolean }> = [];
+        let inInit = false;
+        let inAnnot = false;
+        let ad = 0;
+        let bindsObject = false;
+        let d = sIdx + 1;
+        while (d < tokens.length) {
+          const dt = tokens[d]?.text ?? "";
+          if (patStack.length === 0 && ad === 0) {
+            if (dt === ";") break;
+            if (dt === "in" || dt === "of") break;
+            if (
+              d > sIdx + 1 &&
+              isArrowStatementEndToken(tokens, d) &&
+              !doesTokenForceLineContinuation(tokens, d - 1)
+            ) {
+              break;
             }
           }
+          if (dt === "<" && patStack.length === 0 && inAnnot) {
+            ad++;
+            d++;
+            continue;
+          }
+          if (dt === ">" && ad > 0) {
+            ad--;
+            d++;
+            continue;
+          }
+          if (dt === "(" || dt === "{" || dt === "[") {
+            const pInit =
+              patStack.length > 0 ? (patStack[patStack.length - 1]?.inInit ?? inInit) : inInit;
+            patStack.push({ kind: dt, inInit: pInit });
+            d++;
+            continue;
+          }
+          if (dt === ")" || dt === "}" || dt === "]") {
+            if (patStack.length === 0) break;
+            patStack.pop();
+            d++;
+            continue;
+          }
+          if (patStack.length === 0 && ad === 0) {
+            if (dt === ",") {
+              inInit = false;
+              inAnnot = false;
+              d++;
+              continue;
+            }
+            if (dt === ":" && !inInit) {
+              inAnnot = true;
+              d++;
+              continue;
+            }
+            if (dt === "=" && tokens[d + 1]?.text !== "=" && tokens[d + 1]?.text !== ">") {
+              inInit = true;
+              inAnnot = false;
+              d++;
+              continue;
+            }
+          } else if (patStack.length > 0) {
+            const top = patStack[patStack.length - 1];
+            if (top && dt === "," && (top.kind === "{" || top.kind === "[")) {
+              const pInit =
+                patStack.length > 1 ? (patStack[patStack.length - 2]?.inInit ?? inInit) : inInit;
+              top.inInit = pInit;
+              d++;
+              continue;
+            }
+            if (top && dt === "=" && tokens[d + 1]?.text !== "=" && tokens[d + 1]?.text !== ">") {
+              top.inInit = true;
+              d++;
+              continue;
+            }
+          }
+          const activeInit =
+            patStack.length > 0 ? (patStack[patStack.length - 1]?.inInit ?? inInit) : inInit;
+          if (!activeInit && !inAnnot && tokens[d]?.kind === "id" && dt === "Object") {
+            const topKind =
+              patStack.length > 0 ? (patStack[patStack.length - 1]?.kind ?? null) : null;
+            if (!(topKind === "{" && tokens[d + 1]?.text === ":" && tokens[d - 1]?.text !== ":")) {
+              bindsObject = true;
+              break;
+            }
+          }
+          d++;
         }
-      }
-      if (isExplicitFunction || isClassOrObjectMethod) {
-        nonArrowFunctionBodySpans.push([afterP, closeBody]);
+        if (bindsObject) {
+          if (st === "var") {
+            let fnScope: readonly [number, number] | null = null;
+            for (const [bOpen, bClose] of nonArrowFunctionBodySpans) {
+              if (sIdx > bOpen && sIdx < bClose && (fnScope === null || bOpen > fnScope[0])) {
+                fnScope = [bOpen, bClose];
+              }
+            }
+            objectShadowScopes.push(fnScope ?? [0, tokens.length - 1]);
+          } else if (
+            tokens[sIdx - 1]?.text === "(" &&
+            (tokens[sIdx - 2]?.text === "for" ||
+              (tokens[sIdx - 2]?.text === "await" && tokens[sIdx - 3]?.text === "for"))
+          ) {
+            const closeForP = findMatchingIndex(tokens, sIdx - 1, "(", ")");
+            if (closeForP !== -1 && tokens[closeForP + 1]?.text === "{") {
+              const closeForB = findMatchingIndex(tokens, closeForP + 1, "{", "}");
+              objectShadowScopes.push([sIdx - 1, closeForB !== -1 ? closeForB : tokens.length - 1]);
+            } else {
+              objectShadowScopes.push([0, tokens.length - 1]);
+            }
+          } else {
+            const encBlock = blockStack.length > 0 ? (blockStack[blockStack.length - 1] ?? -1) : -1;
+            if (encBlock === -1) {
+              objectShadowScopes.push([0, tokens.length - 1]);
+            } else {
+              const closeEnc = findMatchingIndex(tokens, encBlock, "{", "}");
+              objectShadowScopes.push([encBlock, closeEnc !== -1 ? closeEnc : tokens.length - 1]);
+            }
+          }
+        }
       }
     }
   }
-  const isInsideNonArrowFunctionBody = (tokIdx: number): boolean =>
-    nonArrowFunctionBodySpans.some(([bOpen, bClose]) => tokIdx > bOpen && tokIdx < bClose);
+  const isObjectShadowedAt = (tokIdx: number): boolean =>
+    hasImportBoundObject || objectShadowScopes.some(([s, e]) => tokIdx >= s && tokIdx <= e);
   const projections = parseExportedProjections(tokens, isJsOnlyFile, cjsSingleExports);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
   for (const [, pInfo] of projections) {
@@ -1510,8 +1789,7 @@ function scanLexedCorrelatedMachines(
           nextAfterFn !== "?." &&
           nextAfterFn !== "[";
         const isPrototypeEqCheck =
-          prev === "=" &&
-          (tokens[i - 2]?.text === "=" || tokens[i - 2]?.text === "!") &&
+          isEqualityOperatorEndingAt(tokens, i - 1) &&
           nextAfterFn === "." &&
           tokens[i + 2]?.text === "prototype" &&
           tokens[i + 3]?.text !== "." &&
@@ -1974,24 +2252,62 @@ function scanLexedCorrelatedMachines(
         const recvTok = tokens[recvStart];
         const nextAfterProto = tokens[i + 1]?.text;
         const memberAfterProto = tokens[i + 2];
+        const afterMemberOp = tokens[i + 3]?.text;
+        const callHelperAfterMember = tokens[i + 4]?.text;
+        const isSafeProtoCallHelper =
+          (afterMemberOp === "." || afterMemberOp === "?.") &&
+          (callHelperAfterMember === "call" ||
+            callHelperAfterMember === "apply" ||
+            callHelperAfterMember === "bind") &&
+          tokens[i + 5]?.text === "(";
+        const isSafeTypeofProtoProp =
+          tokens[recvStart - 1]?.text === "typeof" &&
+          afterMemberOp !== "(" &&
+          afterMemberOp !== "?." &&
+          afterMemberOp !== "[" &&
+          !tokens[i + 3]?.isTemplate;
+        const isSafeBuiltinMethodValueRef =
+          recvStart === dotIdx - 1 &&
+          recvTok?.kind === "id" &&
+          ((recvTok.text === "Object" &&
+            !isObjectShadowedAt(recvStart) &&
+            (memberAfterProto?.text === "hasOwnProperty" ||
+              memberAfterProto?.text === "propertyIsEnumerable" ||
+              memberAfterProto?.text === "isPrototypeOf" ||
+              memberAfterProto?.text === "toString" ||
+              memberAfterProto?.text === "toLocaleString")) ||
+            (!aliases.globalContainerAliases.has(recvTok.text) &&
+              ((recvTok.text === "Array" &&
+                (memberAfterProto?.text === "slice" || memberAfterProto?.text === "concat")) ||
+                (recvTok.text === "Function" &&
+                  (memberAfterProto?.text === "toString" ||
+                    memberAfterProto?.text === "call" ||
+                    memberAfterProto?.text === "apply" ||
+                    memberAfterProto?.text === "bind"))))) &&
+          afterMemberOp !== "(" &&
+          !(afterMemberOp === "?." && tokens[i + 4]?.text === "(") &&
+          !tokens[i + 3]?.isTemplate;
         const isSafeProtoMemberRead =
           (nextAfterProto === "." || nextAfterProto === "?.") &&
           memberAfterProto?.kind === "id" &&
           memberAfterProto.text !== "__proto__" &&
           memberAfterProto.text !== "__defineGetter__" &&
           memberAfterProto.text !== "__defineSetter__" &&
+          memberAfterProto.text !== "__lookupGetter__" &&
+          memberAfterProto.text !== "__lookupSetter__" &&
+          memberAfterProto.text !== "valueOf" &&
+          memberAfterProto.text !== "constructor" &&
+          (isSafeProtoCallHelper || isSafeTypeofProtoProp || isSafeBuiltinMethodValueRef) &&
           !isAssignmentOrUpdateAfter(tokens, i + 2) &&
           tokens[recvStart - 1]?.text !== "delete";
         const isSafeProtoEquality =
-          (tokens[recvStart - 1]?.text === "=" &&
-            (tokens[recvStart - 2]?.text === "=" || tokens[recvStart - 2]?.text === "!") &&
+          (isEqualityOperatorEndingAt(tokens, recvStart - 1) &&
             nextAfterProto !== "." &&
             nextAfterProto !== "?." &&
             nextAfterProto !== "[") ||
-          (nextAfterProto === "=" && tokens[i + 2]?.text === "=") ||
-          (nextAfterProto === "!" && tokens[i + 2]?.text === "=");
+          isEqualityOperatorStartingAt(tokens, i + 1);
         const isSafeNewTargetSetProto =
-          !hasLocallyRedeclaredObject &&
+          !isObjectShadowedAt(dotIdx - 9) &&
           nextAfterProto === ")" &&
           tokens[dotIdx - 1]?.text === "target" &&
           tokens[dotIdx - 2]?.text === "." &&
@@ -2006,13 +2322,14 @@ function scanLexedCorrelatedMachines(
           tokens[dotIdx - 10]?.text !== "?.";
         const isSafeSubclassProtoArg =
           isSafeNewTargetSetProto ||
-          (!hasLocallyRedeclaredObject &&
-            recvStart === dotIdx - 1 &&
+          (recvStart === dotIdx - 1 &&
             recvTok?.kind === "id" &&
             !GLOBAL_CONTAINER_ROOTS.has(recvTok.text) &&
+            !BUILTIN_PROTOTYPE_OWNERS.has(recvTok.text) &&
             !aliases.globalContainerAliases.has(recvTok.text) &&
             nextAfterProto === ")" &&
-            ((tokens[recvStart - 1]?.text === "," &&
+            ((!isObjectShadowedAt(recvStart - 6) &&
+              tokens[recvStart - 1]?.text === "," &&
               tokens[recvStart - 2]?.text === "this" &&
               tokens[recvStart - 3]?.text === "(" &&
               tokens[recvStart - 4]?.text === "setPrototypeOf" &&
@@ -2020,7 +2337,8 @@ function scanLexedCorrelatedMachines(
               tokens[recvStart - 6]?.text === "Object" &&
               tokens[recvStart - 7]?.text !== "." &&
               tokens[recvStart - 7]?.text !== "?.") ||
-              (tokens[recvStart - 1]?.text === "(" &&
+              (!isObjectShadowedAt(recvStart - 4) &&
+                tokens[recvStart - 1]?.text === "(" &&
                 tokens[recvStart - 2]?.text === "create" &&
                 tokens[recvStart - 3]?.text === "." &&
                 tokens[recvStart - 4]?.text === "Object" &&
@@ -2041,7 +2359,7 @@ function scanLexedCorrelatedMachines(
       // `Reflect.ownKeys(...)` / `Object.setPrototypeOf(...)` / `Reflect.setPrototypeOf(...)`
       // (allow standard TypeScript Error subclass boilerplate `Object.setPrototypeOf(this, MyError.prototype)` / `new.target.prototype`)
       const isTsErrorSubclassSetProto =
-        !hasLocallyRedeclaredObject &&
+        !isObjectShadowedAt(i - 2) &&
         tok.text === "setPrototypeOf" &&
         tokens[i - 3]?.text !== "." &&
         tokens[i - 3]?.text !== "?." &&
@@ -2052,6 +2370,7 @@ function scanLexedCorrelatedMachines(
         tokens[i + 3]?.text === "," &&
         ((tokens[i + 4]?.kind === "id" &&
           !GLOBAL_CONTAINER_ROOTS.has(tokens[i + 4]?.text ?? "") &&
+          !BUILTIN_PROTOTYPE_OWNERS.has(tokens[i + 4]?.text ?? "") &&
           !aliases.globalContainerAliases.has(tokens[i + 4]?.text ?? "") &&
           tokens[i + 5]?.text === "." &&
           tokens[i + 6]?.text === "prototype" &&
@@ -2204,58 +2523,11 @@ function scanLexedCorrelatedMachines(
       ) {
         const isParamBoundModule = paramSpans.some(([openP, closeP]) => {
           if (i < openP) return false;
-          let hasModParam = false;
-          for (let p = openP + 1; p < closeP; p++) {
-            if (
-              tokens[p]?.kind === "id" &&
-              tokens[p]?.text === "module" &&
-              tokens[p - 1]?.text !== ":"
-            ) {
-              hasModParam = true;
-              break;
-            }
-          }
-          if (!hasModParam) return false;
-          if (i <= closeP) return true;
-          let bStart = closeP + 1;
-          if (tokens[bStart]?.text === ":") {
-            while (
-              bStart < tokens.length &&
-              tokens[bStart]?.text !== "{" &&
-              tokens[bStart]?.text !== "=>"
-            ) {
-              bStart++;
-            }
-          }
-          if (tokens[bStart]?.text === "=>") bStart++;
-          if (tokens[bStart]?.text === "{") {
-            const bEnd = findMatchingIndex(tokens, bStart, "{", "}");
-            return bEnd !== -1 && i <= bEnd;
-          }
-          let pd = 0;
-          let bd = 0;
-          let kd = 0;
-          let bEnd = bStart;
-          while (bEnd < tokens.length) {
-            const bt = tokens[bEnd]?.text;
-            if (bt === "(") pd++;
-            else if (bt === ")") {
-              if (pd === 0) break;
-              pd--;
-            } else if (bt === "{") bd++;
-            else if (bt === "}") {
-              if (bd === 0) break;
-              bd--;
-            } else if (bt === "[") kd++;
-            else if (bt === "]") {
-              if (kd === 0) break;
-              kd--;
-            } else if ((bt === "," || bt === ";") && pd === 0 && bd === 0 && kd === 0) {
-              break;
-            }
-            bEnd++;
-          }
-          return i >= bStart && i < bEnd;
+          const modParamIdx = findDeclaredParamBindingIndex(tokens, openP, closeP, "module");
+          if (modParamIdx === -1) return false;
+          if (i <= closeP) return i >= modParamIdx;
+          const bRange = findParamBodyRange(tokens, closeP);
+          return bRange !== null && i >= bRange[0] && i <= bRange[1];
         });
         let isBlockBoundVarOrFnModule = false;
         if (!isParamBoundModule) {
@@ -2265,6 +2537,9 @@ function scanLexedCorrelatedMachines(
             else if (tokens[back]?.text === "{") {
               if (bd > 0) {
                 bd--;
+                continue;
+              }
+              if (classOrObjBraces.has(back) || typeIndices.has(back)) {
                 continue;
               }
               const closeBlock = findMatchingIndex(tokens, back, "{", "}");
@@ -2278,9 +2553,9 @@ function scanLexedCorrelatedMachines(
                     tokens[s]?.kind === "id" &&
                     tokens[s]?.text === "module" &&
                     (tokens[s - 1]?.text === "function" ||
-                      ((tokens[s - 1]?.text === "var" ||
-                        tokens[s - 1]?.text === "const" ||
-                        tokens[s - 1]?.text === "let") &&
+                      ((tokens[s - 1]?.text === "const" ||
+                        tokens[s - 1]?.text === "let" ||
+                        (tokens[s - 1]?.text === "var" && isInsideNonArrowFunctionBody(s))) &&
                         s < i &&
                         !(tokens[s + 1]?.text === "=" && tokens[s + 2]?.text === "module")))
                   ) {
@@ -2821,14 +3096,16 @@ function extractModuleSpecifiersFast(sourceText: string): {
   const bareSpecs = new Set<string>();
   for (const m of sourceText.matchAll(FAST_SPECIFIER_RE)) {
     const raw = m[1] ?? m[2] ?? "";
-    const spec = stripModuleQueryAndHash(raw);
-    if (spec.length === 0 || spec.length > 256) continue;
-    if (isRelativeModuleSpecifier(spec)) {
-      relativeSpecs.add(spec);
-    } else if (spec.startsWith("#")) {
-      subpathSpecs.add(spec);
-    } else if (!spec.startsWith("node:") && !/\s/.test(spec)) {
-      bareSpecs.add(spec);
+    const stripped = stripModuleQueryAndHash(raw);
+    for (const spec of stripped !== raw ? [raw, stripped] : [stripped]) {
+      if (spec.length === 0 || spec.length > 256) continue;
+      if (isRelativeModuleSpecifier(spec)) {
+        relativeSpecs.add(spec);
+      } else if (spec.startsWith("#")) {
+        subpathSpecs.add(spec);
+      } else if (!spec.startsWith("node:") && !/\s/.test(spec)) {
+        bareSpecs.add(spec);
+      }
     }
   }
   return {
@@ -3047,15 +3324,22 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
         (FORBIDDEN_MODULE_PROPS.has(tk.text) && (prevText === "." || prevText === "?.")) ||
         (tk.text === "prototype" &&
           (prevText === "." || prevText === "?.") &&
-          nextText !== "." &&
-          nextText !== "?." &&
-          nextText !== "=" &&
-          nextText !== "!" &&
           !(
-            modTokens[findMemberChainStart(modTokens, i - 2) - 1]?.text === "=" &&
-            (modTokens[findMemberChainStart(modTokens, i - 2) - 2]?.text === "=" ||
-              modTokens[findMemberChainStart(modTokens, i - 2) - 2]?.text === "!")
-          )))
+            (nextText === "." || nextText === "?.") &&
+            modTokens[i + 2]?.kind === "id" &&
+            modTokens[i + 2]?.text !== "valueOf" &&
+            modTokens[i + 2]?.text !== "constructor" &&
+            !isAssignmentOrUpdateAfter(modTokens, i + 2) &&
+            (((modTokens[i + 3]?.text === "." || modTokens[i + 3]?.text === "?.") &&
+              (modTokens[i + 4]?.text === "call" ||
+                modTokens[i + 4]?.text === "apply" ||
+                modTokens[i + 4]?.text === "bind")) ||
+              (modTokens[i - 2]?.text === "Object" &&
+                modTokens[i + 2]?.text === "hasOwnProperty" &&
+                modTokens[i + 3]?.text !== "("))
+          ) &&
+          !isEqualityOperatorStartingAt(modTokens, i + 1) &&
+          !isEqualityOperatorEndingAt(modTokens, findMemberChainStart(modTokens, i - 2) - 1)))
     ) {
       return true;
     }
@@ -3068,6 +3352,13 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
         nextText === "." &&
         modTokens[i + 2]?.text === "prototype" &&
         (modTokens[i + 3]?.text === "." || modTokens[i + 3]?.text === "?.") &&
+        modTokens[i + 4]?.kind === "id" &&
+        modTokens[i + 4]?.text !== "valueOf" &&
+        modTokens[i + 4]?.text !== "constructor" &&
+        (modTokens[i + 5]?.text === "." || modTokens[i + 5]?.text === "?.") &&
+        (modTokens[i + 6]?.text === "call" ||
+          modTokens[i + 6]?.text === "apply" ||
+          modTokens[i + 6]?.text === "bind") &&
         !isAssignmentOrUpdateAfter(modTokens, i + 4)
       ) {
         continue;
@@ -3221,16 +3512,19 @@ function extractModuleSpecifiersLexed(sourceText: string): {
   const bareSpecs = new Set<string>();
   let hasBrainfsmStringLiteral = false;
   const recordCandidate = (rawSpec: string): void => {
-    const spec = stripModuleQueryAndHash(decodeCodePointEscapes(rawSpec));
-    if (spec.length === 0 || spec.length > 256 || spec.includes("\n") || spec.includes("\r")) {
-      return;
-    }
-    if (isRelativeModuleSpecifier(spec)) {
-      relativeSpecs.add(spec);
-    } else if (spec.startsWith("#")) {
-      subpathSpecs.add(spec);
-    } else if (!spec.startsWith("node:") && !/\s/.test(spec)) {
-      bareSpecs.add(spec);
+    const decoded = decodeCodePointEscapes(rawSpec);
+    const stripped = stripModuleQueryAndHash(decoded);
+    for (const spec of stripped !== decoded ? [decoded, stripped] : [stripped]) {
+      if (spec.length === 0 || spec.length > 256 || spec.includes("\n") || spec.includes("\r")) {
+        continue;
+      }
+      if (isRelativeModuleSpecifier(spec)) {
+        relativeSpecs.add(spec);
+      } else if (spec.startsWith("#")) {
+        subpathSpecs.add(spec);
+      } else if (!spec.startsWith("node:") && !/\s/.test(spec)) {
+        bareSpecs.add(spec);
+      }
     }
   };
 
@@ -3969,6 +4263,7 @@ export async function scanCorrelatedMachines(
     readonly isDirectBrainfsmAlias?: boolean | undefined;
     readonly foundInNodeModules: boolean;
     readonly resolvedEntryReals?: ReadonlySet<string> | undefined;
+    readonly hitInProgress?: boolean | undefined;
   }
 
   const MAX_BARE_PACKAGE_DEPTH = 32;
@@ -4140,9 +4435,11 @@ export async function scanCorrelatedMachines(
           canExportWrapper: false,
           foundInNodeModules: true,
           resolvedEntryReals: inProgEntries,
+          hitInProgress: true,
         };
       }
       const activePkgReachableReals = new Set<string>();
+      let hitInProgressCycle = false;
       inProgressBareSpecs.set(cacheKey, activePkgReachableReals);
 
       try {
@@ -4315,13 +4612,14 @@ export async function scanCorrelatedMachines(
         );
         if (declaresBrainfsmDep && subpath === "") {
           for (const fallbackBase of ["./src/index", "./index"]) {
-            const probedFallback = await probeModuleFileCandidates(
+            const probedFallbacks = await probeAllModuleFileCandidates(
               resolve(candidatePkgDir, fallbackBase),
               stat,
               realpath,
+              readFile,
             );
-            if (probedFallback !== null) {
-              pkgProbeQueue.push(probedFallback);
+            for (const pf of probedFallbacks) {
+              pkgProbeQueue.push(pf);
             }
           }
         }
@@ -4359,16 +4657,36 @@ export async function scanCorrelatedMachines(
           try {
             const stEntry = await stat(nextEntry);
             if (!stEntry.isFile()) {
-              const probed = await probeModuleFileCandidates(nextEntry, stat, realpath, readFile);
-              if (probed === null) continue;
-              entryReal = probed;
+              const probedList = await probeAllModuleFileCandidates(
+                nextEntry,
+                stat,
+                realpath,
+                readFile,
+              );
+              const firstProbed = probedList[0];
+              if (firstProbed === undefined) continue;
+              for (let pi = 1; pi < probedList.length; pi++) {
+                const extraProbed = probedList[pi];
+                if (extraProbed !== undefined) pkgProbeQueue.push(extraProbed);
+              }
+              entryReal = firstProbed;
             } else {
               entryReal = await realpath(nextEntry);
             }
           } catch {
-            const probed = await probeModuleFileCandidates(nextEntry, stat, realpath, readFile);
-            if (probed === null) continue;
-            entryReal = probed;
+            const probedList = await probeAllModuleFileCandidates(
+              nextEntry,
+              stat,
+              realpath,
+              readFile,
+            );
+            const firstProbed = probedList[0];
+            if (firstProbed === undefined) continue;
+            for (let pi = 1; pi < probedList.length; pi++) {
+              const extraProbed = probedList[pi];
+              if (extraProbed !== undefined) pkgProbeQueue.push(extraProbed);
+            }
+            entryReal = firstProbed;
           }
           if (visitedNmFiles.has(entryReal)) continue;
           visitedNmFiles.add(entryReal);
@@ -4489,6 +4807,9 @@ export async function scanCorrelatedMachines(
                 nestedBare,
                 depth + 1,
               );
+              if (nestedTouches.hitInProgress) {
+                hitInProgressCycle = true;
+              }
               if (nestedTouches.resolvedEntryReals) {
                 for (const ner of nestedTouches.resolvedEntryReals) {
                   nestedEntryReals.add(ner);
@@ -4507,14 +4828,21 @@ export async function scanCorrelatedMachines(
 
             for (const relSpec of extractedSpecs.relative) {
               const cleanRel = stripModuleQueryAndHash(relSpec);
-              const isDirOnly = cleanRel === "." || cleanRel === ".." || cleanRel.endsWith("/");
-              const resolvedRelList = await probeAllModuleFileCandidates(
-                resolve(dirname(entryReal), cleanRel),
-                stat,
-                realpath,
-                readFile,
-                isDirOnly,
-              );
+              const relVariants = cleanRel !== relSpec ? [relSpec, cleanRel] : [cleanRel];
+              const resolvedRelList: string[] = [];
+              for (const relVar of relVariants) {
+                const isDirOnly = relVar === "." || relVar === ".." || relVar.endsWith("/");
+                const foundVar = await probeAllModuleFileCandidates(
+                  resolve(dirname(entryReal), relVar),
+                  stat,
+                  realpath,
+                  readFile,
+                  isDirOnly,
+                );
+                for (const f of foundVar) {
+                  if (!resolvedRelList.includes(f)) resolvedRelList.push(f);
+                }
+              }
               for (const resolvedRel of resolvedRelList) {
                 if (
                   resolvedRel !== candidatePkgReal &&
@@ -4577,6 +4905,9 @@ export async function scanCorrelatedMachines(
                 }
                 for (const bt of subRes.bareTargets ?? []) {
                   const nestedSub = await inspectBarePackage(dirname(entryReal), bt, depth + 1);
+                  if (nestedSub.hitInProgress) {
+                    hitInProgressCycle = true;
+                  }
                   if (nestedSub.resolvedEntryReals) {
                     for (const ner of nestedSub.resolvedEntryReals) {
                       nestedEntryReals.add(ner);
@@ -4726,15 +5057,18 @@ export async function scanCorrelatedMachines(
         }
 
         const frozenEntries = new Set(activePkgReachableReals);
-        bareSpecResultCache.set(cacheKey, {
-          canExportWrapper,
-          isDirectBrainfsmAlias: false,
-          resolvedEntryReals: frozenEntries,
-        });
+        if (!hitInProgressCycle) {
+          bareSpecResultCache.set(cacheKey, {
+            canExportWrapper,
+            isDirectBrainfsmAlias: false,
+            resolvedEntryReals: frozenEntries,
+          });
+        }
         return {
           canExportWrapper,
           foundInNodeModules: true,
           resolvedEntryReals: frozenEntries,
+          ...(hitInProgressCycle ? { hitInProgress: true } : {}),
         };
       } finally {
         inProgressBareSpecs.delete(cacheKey);
@@ -4823,27 +5157,30 @@ export async function scanCorrelatedMachines(
     for (const spec of prelim.localModuleSpecifiers ?? []) {
       const cleanSpec = stripModuleQueryAndHash(spec);
       if (isRelativeModuleSpecifier(cleanSpec)) {
-        const isDirOnly = cleanSpec === "." || cleanSpec === ".." || cleanSpec.endsWith("/");
-        const fromCandidates = await probeAllModuleFileCandidates(
-          resolve(fromDir, cleanSpec),
-          stat,
-          realpath,
-          readFile,
-          isDirOnly,
-        );
-        const realFromCandidates =
-          realFromDir !== fromDir
-            ? await probeAllModuleFileCandidates(
-                resolve(realFromDir, cleanSpec),
-                stat,
-                realpath,
-                readFile,
-                isDirOnly,
-              )
-            : [];
+        const specVariants = cleanSpec !== spec ? [spec, cleanSpec] : [cleanSpec];
         const allFound: string[] = [];
-        for (const f of [...fromCandidates, ...realFromCandidates]) {
-          if (!allFound.includes(f)) allFound.push(f);
+        for (const specVar of specVariants) {
+          const isDirOnly = specVar === "." || specVar === ".." || specVar.endsWith("/");
+          const fromCandidates = await probeAllModuleFileCandidates(
+            resolve(fromDir, specVar),
+            stat,
+            realpath,
+            readFile,
+            isDirOnly,
+          );
+          const realFromCandidates =
+            realFromDir !== fromDir
+              ? await probeAllModuleFileCandidates(
+                  resolve(realFromDir, specVar),
+                  stat,
+                  realpath,
+                  readFile,
+                  isDirOnly,
+                )
+              : [];
+          for (const f of [...fromCandidates, ...realFromCandidates]) {
+            if (!allFound.includes(f)) allFound.push(f);
+          }
         }
         if (allFound.length === 0) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
@@ -4856,37 +5193,50 @@ export async function scanCorrelatedMachines(
           enqueueCandidateReal(candReal);
         }
       } else {
-        const aliasRes = await resolvePathAliasOrSubpathSpecifier(
-          cleanSpec,
-          realFromDir,
-          rootReal,
-          fileTsPaths,
-          filePkgScope.subpathImports,
-          stat,
-          realpath,
-          resolve,
-          filePkgScope.selfPackages,
-          readFile,
-        );
-        if (aliasRes.bareTargets && aliasRes.bareTargets.length > 0) {
-          for (const bt of aliasRes.bareTargets) {
+        const aliasVariants = cleanSpec !== spec ? [spec, cleanSpec] : [cleanSpec];
+        let matchedAnyAliasRule = false;
+        const allAliasFound: string[] = [];
+        const allAliasBare: string[] = [];
+        for (const aliasVar of aliasVariants) {
+          const aliasRes = await resolvePathAliasOrSubpathSpecifier(
+            aliasVar,
+            realFromDir,
+            rootReal,
+            fileTsPaths,
+            filePkgScope.subpathImports,
+            stat,
+            realpath,
+            resolve,
+            filePkgScope.selfPackages,
+            readFile,
+          );
+          if (aliasRes.matchedRule) matchedAnyAliasRule = true;
+          for (const bt of aliasRes.bareTargets ?? []) {
+            if (!allAliasBare.includes(bt)) allAliasBare.push(bt);
+          }
+          if (aliasRes.realPath !== null) {
+            for (const f of [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])]) {
+              if (!allAliasFound.includes(f)) allAliasFound.push(f);
+            }
+          }
+        }
+        if (allAliasBare.length > 0) {
+          for (const bt of allAliasBare) {
             bareSpecs.push(bt);
             addSubpathBareOrigin(bt, spec);
           }
         }
-        if (aliasRes.realPath !== null) {
-          const nonOwnFound = [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])].filter(
-            (f) => !isOwnBrainfsmLibraryFile(f),
-          );
+        if (allAliasFound.length > 0) {
+          const nonOwnFound = allAliasFound.filter((f) => !isOwnBrainfsmLibraryFile(f));
           if (nonOwnFound.length > 0) {
             resolvedSpecToTargets.set(spec, nonOwnFound);
             for (const candReal of nonOwnFound) {
               enqueueCandidateReal(candReal);
             }
           }
-        } else if (aliasRes.bareTargets && aliasRes.bareTargets.length > 0) {
+        } else if (allAliasBare.length > 0) {
           // Evaluated via `remainingBareSpecs` / `inspectBarePackage` below
-        } else if (aliasRes.matchedRule || isLikelyPathAliasSpecifier(cleanSpec)) {
+        } else if (matchedAnyAliasRule || isLikelyPathAliasSpecifier(cleanSpec)) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
         } else {
           bareSpecs.push(spec);

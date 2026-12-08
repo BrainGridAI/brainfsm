@@ -930,6 +930,96 @@ function isVoidZeroPreambleRhs(tokens: readonly CodeToken[], startIdx: number): 
   return tokens[cur]?.text === "void" && tokens[cur + 1]?.text === "0";
 }
 
+export function isUnconditionalTopLevelStatementStart(
+  tokens: readonly CodeToken[],
+  stmtStartIdx: number,
+): boolean {
+  if (stmtStartIdx <= 0) return true;
+  const prevIdx = stmtStartIdx - 1;
+  const prev = tokens[prevIdx]?.text;
+  if (prev === ";" || prev === "}") return true;
+  if (!tokens[stmtStartIdx]?.lineBreakBefore) return false;
+  if (prev === ")") {
+    let pd = 1;
+    let openP = prevIdx - 1;
+    while (openP >= 0 && pd > 0) {
+      if (tokens[openP]?.text === ")") pd++;
+      else if (tokens[openP]?.text === "(") {
+        pd--;
+        if (pd === 0) break;
+      }
+      openP--;
+    }
+    const kwBeforeParen = tokens[openP - 1]?.text;
+    const kwBeforeAwait = kwBeforeParen === "await" ? tokens[openP - 2]?.text : undefined;
+    if (
+      kwBeforeParen === "if" ||
+      kwBeforeParen === "while" ||
+      kwBeforeParen === "for" ||
+      kwBeforeParen === "with" ||
+      kwBeforeParen === "switch" ||
+      kwBeforeAwait === "for"
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (
+    prev === "=>" ||
+    prev === "?" ||
+    prev === ":" ||
+    prev === "&" ||
+    prev === "|" ||
+    prev === "^" ||
+    prev === "=" ||
+    prev === "," ||
+    prev === "." ||
+    prev === "?." ||
+    prev === "+" ||
+    prev === "-" ||
+    prev === "*" ||
+    prev === "/" ||
+    prev === "%" ||
+    prev === "~" ||
+    prev === "else" ||
+    prev === "do" ||
+    prev === "return" ||
+    prev === "throw" ||
+    prev === "yield" ||
+    prev === "await" ||
+    prev === "typeof" ||
+    prev === "void" ||
+    prev === "delete" ||
+    prev === "new" ||
+    prev === "in" ||
+    prev === "instanceof" ||
+    prev === "as" ||
+    prev === "satisfies"
+  ) {
+    if (prev === "+" || prev === "-") {
+      const prev1Tok = tokens[prevIdx];
+      const prev2Tok = tokens[prevIdx - 1];
+      if (prev1Tok && prev2Tok?.text === prev && prev2Tok.pos + 1 === prev1Tok.pos) {
+        return true;
+      }
+      return false;
+    }
+  }
+  if (prev === "!") {
+    const beforeBang = tokens[prevIdx - 1];
+    return Boolean(
+      beforeBang &&
+        (beforeBang.kind === "id" ||
+          beforeBang.kind === "str" ||
+          beforeBang.kind === "num" ||
+          beforeBang.text === ")" ||
+          beforeBang.text === "]" ||
+          beforeBang.text === "}"),
+    );
+  }
+  return true;
+}
+
 export function collectSingleAssignedCjsExports(
   tokens: readonly CodeToken[],
   filePath = "",
@@ -1416,15 +1506,7 @@ export function collectSingleAssignedCjsExports(
       ) {
         const chainStart =
           tokens[i - 3]?.text === "." && tokens[i - 4]?.text === "module" ? i - 4 : i - 2;
-        const beforeChain = tokens[chainStart - 1]?.text;
-        if (
-          beforeChain !== "=>" &&
-          beforeChain !== "?" &&
-          beforeChain !== ":" &&
-          beforeChain !== "&&" &&
-          beforeChain !== "||" &&
-          beforeChain !== "??"
-        ) {
+        if (isUnconditionalTopLevelStatementStart(tokens, chainStart)) {
           validCjsAssignIdx.set(propName, i);
         }
       }
@@ -2221,6 +2303,10 @@ const OBJECT_LITERAL_PRECEDING_TOKENS = new Set([
   "throw",
   "yield",
   "await",
+  "&",
+  "|",
+  "^",
+  "*",
   "&&",
   "||",
   "??",
@@ -2235,13 +2321,42 @@ const OBJECT_LITERAL_PRECEDING_TOKENS = new Set([
   "of",
 ]);
 
+function isTernaryColonBeforeBrace(tokens: readonly CodeToken[], braceIdx: number): boolean {
+  if (tokens[braceIdx - 1]?.text !== ":") return false;
+  let pd = 0;
+  let bd = 0;
+  let kd = 0;
+  for (let k = braceIdx - 2; k >= 0; k--) {
+    const kt = tokens[k]?.text ?? "";
+    if (kt === ")") pd++;
+    else if (kt === "(") {
+      if (pd === 0) return false;
+      pd--;
+    } else if (kt === "}") bd++;
+    else if (kt === "{") {
+      if (bd === 0) return false;
+      bd--;
+    } else if (kt === "]") kd++;
+    else if (kt === "[") {
+      if (kd === 0) return false;
+      kd--;
+    } else if (pd === 0 && bd === 0 && kd === 0) {
+      if (kt === "?") return true;
+      if (kt === ";" || kt === "case" || kt === "default" || kt === "function" || kt === "=>") {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 function isClassOrObjectMethodHeader(
   tokens: readonly CodeToken[],
   code: string,
   openParenIdx: number,
   enclosingBraceKind: "classOrObj" | "block" | undefined,
 ): boolean {
-  if (enclosingBraceKind === undefined) return false;
+  if (enclosingBraceKind !== "classOrObj") return false;
   let k = openParenIdx - 1;
   // Optional method marker `build?(...)` or `build?<T>(...)`
   if (tokens[k]?.text === "?") k--;
@@ -2306,6 +2421,7 @@ function isClassOrObjectMethodHeader(
 
   const memberStartTok = tokens[memberStartIdx];
   if (prevTok && memberStartTok && !NON_ASI_FIELD_END_TOKENS.has(prev)) {
+    if (memberStartTok.lineBreakBefore) return true;
     const between = code.slice(prevTok.pos, memberStartTok.pos);
     if (between.includes("\n") || between.includes("\r")) {
       return true;
@@ -2370,7 +2486,7 @@ export function collectParamListSpans(
         const enclosing = braceStack[braceStack.length - 1];
         const isObjLiteral =
           OBJECT_LITERAL_PRECEDING_TOKENS.has(prev) ||
-          (prev === ":" && enclosing === "classOrObj") ||
+          (prev === ":" && (enclosing === "classOrObj" || isTernaryColonBeforeBrace(tokens, i))) ||
           (prev === "default" && tokens[i - 2]?.text === "export");
         braceStack.push(isObjLiteral ? "classOrObj" : "block");
       }
@@ -2500,6 +2616,174 @@ export function collectParamListSpans(
     }
   }
   return spans;
+}
+
+function findNonArrowBodyBraceAfterCloseParen(
+  tokens: readonly CodeToken[],
+  closeParen: number,
+  isJsOnlyFile: boolean,
+): number {
+  const afterClose = tokens[closeParen + 1]?.text ?? "";
+  if (afterClose === "{") return closeParen + 1;
+  if (isJsOnlyFile || afterClose !== ":") return -1;
+  let scan = closeParen + 2;
+  let ad = 0;
+  let bd = 0;
+  let pd = 0;
+  let kd = 0;
+  let seenExtends = false;
+  while (scan < tokens.length) {
+    const st = tokens[scan]?.text ?? "";
+    if (ad === 0 && bd === 0 && pd === 0 && kd === 0) {
+      if (st === "=>") return -1;
+      if (st === "{") {
+        const prevRet = tokens[scan - 1]?.text ?? "";
+        if (scan > closeParen + 2 && prevRet !== ":" && prevRet !== "|" && prevRet !== "&") {
+          return scan;
+        }
+      }
+      if (st === "extends") {
+        seenExtends = true;
+      } else if (
+        st === ";" ||
+        st === "," ||
+        st === "=" ||
+        st === "+" ||
+        st === "*" ||
+        st === "/" ||
+        st === "%" ||
+        st === "!" ||
+        (st === "|" && tokens[scan + 1]?.text === "|") ||
+        (st === "&" && tokens[scan + 1]?.text === "&") ||
+        ((st === "?" || st === ":") && !seenExtends)
+      ) {
+        return -1;
+      }
+    }
+    if (st === "<") ad++;
+    else if (st === ">" && ad > 0) ad--;
+    else if (st === "{") bd++;
+    else if (st === "}") {
+      if (bd === 0) return -1;
+      bd--;
+    } else if (st === "(") pd++;
+    else if (st === ")") {
+      if (pd === 0) return -1;
+      pd--;
+    } else if (st === "[") kd++;
+    else if (st === "]") {
+      if (kd === 0) return -1;
+      kd--;
+    }
+    scan++;
+  }
+  return -1;
+}
+
+export function collectNonArrowFunctionBodiesAndBraces(
+  tokens: readonly CodeToken[],
+  code: string,
+  isJsOnlyFile = false,
+): {
+  readonly bodySpans: ReadonlyArray<readonly [number, number]>;
+  readonly classOrObjBraces: ReadonlySet<number>;
+} {
+  const bodySpans: Array<readonly [number, number]> = [];
+  const classOrObjBraces = new Set<number>();
+  const braceStack: Array<"classOrObj" | "block"> = [];
+  let pendingClassHeader = false;
+  let classHdrParenDepth = 0;
+  let classHdrBracketDepth = 0;
+  let classHdrAngleDepth = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]?.text ?? "";
+    if (
+      t === "class" &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?." &&
+      tokens[i + 1]?.text !== ":"
+    ) {
+      pendingClassHeader = true;
+      classHdrParenDepth = 0;
+      classHdrBracketDepth = 0;
+      classHdrAngleDepth = 0;
+      continue;
+    }
+    if (pendingClassHeader) {
+      if (t === "(") classHdrParenDepth++;
+      else if (t === ")" && classHdrParenDepth > 0) classHdrParenDepth--;
+      else if (t === "[") classHdrBracketDepth++;
+      else if (t === "]" && classHdrBracketDepth > 0) classHdrBracketDepth--;
+      else if (t === "<") classHdrAngleDepth++;
+      else if (t === ">" && classHdrAngleDepth > 0) classHdrAngleDepth--;
+      else if (
+        t === ";" &&
+        classHdrParenDepth === 0 &&
+        classHdrBracketDepth === 0 &&
+        classHdrAngleDepth === 0
+      ) {
+        pendingClassHeader = false;
+      }
+    }
+    if (t === "{") {
+      if (
+        pendingClassHeader &&
+        classHdrParenDepth === 0 &&
+        classHdrBracketDepth === 0 &&
+        classHdrAngleDepth === 0
+      ) {
+        braceStack.push("classOrObj");
+        classOrObjBraces.add(i);
+        pendingClassHeader = false;
+      } else {
+        const prev = tokens[i - 1]?.text ?? "";
+        const enclosing = braceStack[braceStack.length - 1];
+        const isObjLiteral =
+          OBJECT_LITERAL_PRECEDING_TOKENS.has(prev) ||
+          (prev === ":" && (enclosing === "classOrObj" || isTernaryColonBeforeBrace(tokens, i))) ||
+          (prev === "default" && tokens[i - 2]?.text === "export");
+        braceStack.push(isObjLiteral ? "classOrObj" : "block");
+        if (isObjLiteral) classOrObjBraces.add(i);
+      }
+      continue;
+    }
+    if (t === "}") {
+      if (braceStack.length > 0) braceStack.pop();
+      continue;
+    }
+    if (t === "function") {
+      let cursor = i + 1;
+      if (tokens[cursor]?.text === "*") cursor++;
+      if (tokens[cursor]?.kind === "id") cursor++;
+      cursor = skipBalancedAngleBrackets(tokens, cursor);
+      if (tokens[cursor]?.text === "(") {
+        const closeParen = findMatchingIndex(tokens, cursor, "(", ")");
+        if (closeParen !== -1) {
+          const openBody = findNonArrowBodyBraceAfterCloseParen(tokens, closeParen, isJsOnlyFile);
+          if (openBody !== -1) {
+            const closeBody = findMatchingIndex(tokens, openBody, "{", "}");
+            if (closeBody !== -1) bodySpans.push([openBody, closeBody]);
+          }
+        }
+      }
+      continue;
+    }
+    if (t === "(") {
+      const closeParen = findMatchingIndex(tokens, i, "(", ")");
+      if (
+        closeParen !== -1 &&
+        isClassOrObjectMethodHeader(tokens, code, i, braceStack[braceStack.length - 1])
+      ) {
+        const openBody = findNonArrowBodyBraceAfterCloseParen(tokens, closeParen, isJsOnlyFile);
+        if (openBody !== -1) {
+          const closeBody = findMatchingIndex(tokens, openBody, "{", "}");
+          if (closeBody !== -1) bodySpans.push([openBody, closeBody]);
+        }
+      }
+    }
+  }
+  return { bodySpans, classOrObjBraces };
 }
 
 function isDirectAssignmentOrUpdateAt(tokens: readonly CodeToken[], opIdx: number): boolean {
