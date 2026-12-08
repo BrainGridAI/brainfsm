@@ -5137,6 +5137,46 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
               "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (0) exports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
             },
           ],
+          "r44-g1-arrow-newline": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () =>\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r44-g1-and-newline": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true &&\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r44-g1-or-newline": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => null ||\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r44-g1-ternary-newline": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true ?\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) : null;\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r44-g1-arrow-chain-assign": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () =>\n  exports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "merge.cjs": mergeBody,
+              "app.cjs": r43LazyApp,
+            },
+          ],
+          "r44-g1-else-newline-export": [
+            {
+              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (1) {} else\n  exports.corr = corr;\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+            },
+          ],
           "r43-g2-hash": [
             {
               "machine.js": machineWith('require("./helper.js");'),
@@ -5283,6 +5323,35 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           ["nonnull-Reflect-lhs", `let R: any;\nR! = Reflect;\nR.ownKeys({});\n`],
           ["paren-Reflect-lhs", `let R: any;\n(R) = Reflect;\nR.ownKeys({});\n`],
           ["nonnull-Function-proto", `let P: any;\nP! = Function.prototype;\n`],
+          [
+            "computed-destruct-param-module",
+            `function f({ [String(module)]: x }: any) { return x; }\nvoid f;\n`,
+          ],
+          [
+            "computed-destruct-Object-shadow",
+            `class Sub {}\nconst { [String(Object)]: _x } = {} as any;\nObject.setPrototypeOf({}, Sub.prototype);\n`,
+          ],
+          [
+            "bare-arrow-Object-shadow",
+            `class Sub {}\nconst f = (Object: any) => Object.create(Sub.prototype);\nconst g = Object => Object.create(Sub.prototype);\nvoid f; void g;\n`,
+          ],
+          [
+            "top-level-setPrototypeOf-this",
+            `class Fake { get corr() { return (ctx: any) => ({ ...ctx }); } }\nObject.setPrototypeOf(this, Fake.prototype);\n`,
+          ],
+          [
+            "non-error-base-setPrototypeOf-this",
+            `class Base { constructor() { return {} as any; } }\nclass Sub extends Base { constructor() { super(); Object.setPrototypeOf(this, Sub.prototype); } }\nvoid Sub;\n`,
+          ],
+          ["switch-case-comma-arguments", `switch (1) { case 0, arguments as any: break; }\n`],
+          [
+            "switch-case-ternary-block-arguments",
+            `function f() {}\nswitch (1) { case true ? 1 : 2: {\n  f()\n  {\n    void arguments;\n  }\n} }\n`,
+          ],
+          [
+            "postfix-inc-block-arguments",
+            `let x = 0;\nfunction f() {}\nx++\n{\n  f()\n  {\n    void arguments;\n  }\n}\nvoid x;\n`,
+          ],
         ] as const) {
           expect(
             scanCorrelatedMachinesInSource("bad.ts", src).offences.length,
@@ -5301,6 +5370,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           [
             "disjoint-block-Object-shadow",
             `{\n  const Object = 1;\n  void Object;\n}\nexport class MyErr extends Error {\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MyErr.prototype);\n  }\n}\n`,
+          ],
+          [
+            "derived-error-hierarchy-setPrototypeOf",
+            `export class BaseErr extends Error {\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, new.target.prototype);\n  }\n}\nexport class ChildErr extends BaseErr {\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, ChildErr.prototype);\n  }\n}\n`,
+          ],
+          [
+            "builtin-proto-method-value-refs",
+            `export const wsHas = WeakSet.prototype.has;\nexport const mapGet = Map.prototype.get;\nexport const setHas = Set.prototype.has;\n`,
+          ],
+          [
+            "bare-arrow-param-module-and-nested-destruct",
+            `export const getModId = (m: any) => m;\nconst readName = module => module.id;\nfunction pick({ a: [module] }: any) { return module; }\nexport const objWithTernary = { a: true ? 1 : 2, arguments: 3 };\nvoid readName; void pick;\n`,
           ],
         ] as const) {
           expect(
