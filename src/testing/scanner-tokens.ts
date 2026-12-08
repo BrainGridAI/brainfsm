@@ -667,10 +667,147 @@ function findDecoratorAtSignEndingAt(tokens: readonly CodeToken[], idx: number):
   return -1;
 }
 
+function findUnmatchedTernaryQuestionBeforeColon(
+  tokens: readonly CodeToken[],
+  colonIdx: number,
+): number {
+  const brackets = getBracketLookupTable(tokens);
+  let colonDebt = 0;
+  for (let j = colonIdx - 1; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === ";" || jt === "{" || jt === "(" || jt === "[") return -1;
+    if (jt === ":") {
+      colonDebt++;
+      continue;
+    }
+    if (
+      jt === "?" &&
+      tokens[j + 1]?.text !== "?" &&
+      !(tokens[j - 1]?.text === "?" && (tokens[j - 1]?.pos ?? -2) + 1 === tokens[j]?.pos)
+    ) {
+      if (colonDebt === 0) return j < colonIdx - 1 ? j : -1;
+      colonDebt--;
+    }
+  }
+  return -1;
+}
+
 function hasUnmatchedTernaryQuestionBeforeColon(
   tokens: readonly CodeToken[],
   colonIdx: number,
 ): boolean {
+  return findUnmatchedTernaryQuestionBeforeColon(tokens, colonIdx) >= 0;
+}
+
+const STMT_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "throw",
+  "const",
+  "let",
+  "var",
+  "if",
+  "for",
+  "while",
+  "do",
+  "switch",
+  "try",
+  "catch",
+  "finally",
+  "break",
+  "continue",
+  "debugger",
+]);
+
+function isConditionalTypeQuestionAt(tokens: readonly CodeToken[], qIdx: number): boolean {
+  const brackets = getBracketLookupTable(tokens);
+  for (let j = qIdx - 1; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) return false;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) return false;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) return false;
+      j = o;
+      continue;
+    }
+    if (jt === ">") {
+      const oa = stepBackPastAngleBrackets(tokens, j);
+      if (oa > 0) {
+        j = oa;
+        continue;
+      }
+    }
+    if (
+      jt === ";" ||
+      jt === "," ||
+      jt === "{" ||
+      jt === "(" ||
+      jt === "[" ||
+      jt === "=" ||
+      jt === "=>" ||
+      jt === "?" ||
+      jt === ":"
+    ) {
+      return false;
+    }
+    const prevTxt = tokens[j - 1]?.text;
+    const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+    if (
+      isUnprefixed &&
+      (STMT_BOUNDARY_KEYWORDS.has(jt ?? "") || jt === "case" || jt === "default")
+    ) {
+      return false;
+    }
+    if (isUnprefixed && jt === "extends") {
+      let cIdx = j - 1;
+      if (tokens[cIdx]?.text === ">") {
+        const oa = stepBackPastAngleBrackets(tokens, cIdx);
+        if (oa > 0) cIdx = oa - 1;
+      }
+      if (tokens[cIdx]?.kind === "id" && tokens[cIdx]?.text !== "class") cIdx--;
+      if (
+        tokens[cIdx]?.text === "class" &&
+        tokens[cIdx - 1]?.text !== "." &&
+        tokens[cIdx - 1]?.text !== "?." &&
+        tokens[cIdx - 1]?.text !== "#"
+      ) {
+        return false;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function isCaseClauseColonAt(tokens: readonly CodeToken[], colonIdx: number): boolean {
   const brackets = getBracketLookupTable(tokens);
   let colonDebt = 0;
   for (let j = colonIdx - 1; j >= 0; j--) {
@@ -703,8 +840,17 @@ function hasUnmatchedTernaryQuestionBeforeColon(
       tokens[j + 1]?.text !== "?" &&
       !(tokens[j - 1]?.text === "?" && (tokens[j - 1]?.pos ?? -2) + 1 === tokens[j]?.pos)
     ) {
-      if (colonDebt === 0) return j < colonIdx - 1;
+      if (colonDebt === 0) return false;
       colonDebt--;
+      continue;
+    }
+    const prevTxt = tokens[j - 1]?.text;
+    const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+    if (isUnprefixed && (STMT_BOUNDARY_KEYWORDS.has(jt ?? "") || jt === "default")) {
+      return false;
+    }
+    if (isUnprefixed && jt === "case" && colonDebt === 0) {
+      return true;
     }
   }
   return false;
@@ -784,6 +930,38 @@ function findBalancedOpenAngle(tokens: readonly CodeToken[], closeIdx: number): 
   return -1;
 }
 
+function canPrecedeTypeGroupInReturnType(
+  tokens: readonly CodeToken[],
+  groupOpenIdx: number,
+  endIdx: number,
+  isParenGroup: boolean,
+): boolean {
+  const b = tokens[groupOpenIdx - 1]?.text;
+  if (b === ":" || b === "|" || b === "&" || b === "?" || b === "!") return true;
+  if (b === "=>") return isParenGroup ? tokens[endIdx + 1]?.text !== "=>" : true;
+  const prev2 = tokens[groupOpenIdx - 2]?.text;
+  const isUnprefixed = prev2 !== "." && prev2 !== "?." && prev2 !== "#";
+  if (!isUnprefixed) return false;
+  if (
+    b === "extends" ||
+    b === "is" ||
+    b === "keyof" ||
+    b === "readonly" ||
+    b === "unique" ||
+    b === "infer" ||
+    b === "typeof"
+  ) {
+    return true;
+  }
+  return (
+    b === "import" &&
+    prev2 === "typeof" &&
+    tokens[groupOpenIdx - 3]?.text !== "." &&
+    tokens[groupOpenIdx - 3]?.text !== "?." &&
+    tokens[groupOpenIdx - 3]?.text !== "#"
+  );
+}
+
 function findOpenParenAndColonBeforeBodyOrArrow(
   tokens: readonly CodeToken[],
   endIdx: number,
@@ -793,16 +971,7 @@ function findOpenParenAndColonBeforeBodyOrArrow(
   if (tokens[endIdx]?.text === ")") {
     directOpen = brackets.closeParen[endIdx] ?? -1;
     if (directOpen < 0) return { openParen: -1, colonAfterParen: -1 };
-    const b = tokens[directOpen - 1]?.text;
-    if (
-      b !== ":" &&
-      b !== "|" &&
-      b !== "&" &&
-      b !== "?" &&
-      b !== "extends" &&
-      b !== "=>" &&
-      b !== "is"
-    ) {
+    if (!canPrecedeTypeGroupInReturnType(tokens, directOpen, endIdx, true)) {
       return { openParen: directOpen, colonAfterParen: -1 };
     }
   }
@@ -812,19 +981,8 @@ function findOpenParenAndColonBeforeBodyOrArrow(
     if (jt === "}") {
       const o = brackets.closeBrace[j] ?? -1;
       if (o === -1) break;
-      if (retAd === 0) {
-        const b = tokens[o - 1]?.text;
-        if (
-          b !== ":" &&
-          b !== "|" &&
-          b !== "&" &&
-          b !== "?" &&
-          b !== "extends" &&
-          b !== "=>" &&
-          b !== "is"
-        ) {
-          break;
-        }
+      if (retAd === 0 && !canPrecedeTypeGroupInReturnType(tokens, o, endIdx, false)) {
+        break;
       }
       j = o;
       continue;
@@ -834,7 +992,8 @@ function findOpenParenAndColonBeforeBodyOrArrow(
         retAd === 0 &&
         tokens[j + 1]?.text === ":" &&
         j + 1 <= endIdx &&
-        !hasUnmatchedTernaryQuestionBeforeColon(tokens, j + 1)
+        !hasUnmatchedTernaryQuestionBeforeColon(tokens, j + 1) &&
+        !isCaseClauseColonAt(tokens, j + 1)
       ) {
         return { openParen: brackets.closeParen[j] ?? -1, colonAfterParen: j + 1 };
       }
@@ -851,19 +1010,31 @@ function findOpenParenAndColonBeforeBodyOrArrow(
     }
     if (jt === ">") retAd++;
     else if (jt === "<" && retAd > 0) retAd--;
-    else if (
-      retAd === 0 &&
-      (jt === ";" ||
+    else if (retAd === 0) {
+      if (
+        jt === ";" ||
+        jt === "," ||
         jt === "{" ||
         jt === "(" ||
         jt === "=" ||
-        jt === "return" ||
-        jt === "throw" ||
-        jt === "await" ||
-        jt === "yield" ||
-        (jt === "=>" && tokens[j - 1]?.text !== ")"))
-    ) {
-      break;
+        (jt === "=>" && tokens[j - 1]?.text !== ")")
+      ) {
+        break;
+      }
+      const prevTxt = tokens[j - 1]?.text;
+      const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+      if (
+        isUnprefixed &&
+        (STMT_BOUNDARY_KEYWORDS.has(jt ?? "") ||
+          jt === "await" ||
+          jt === "yield" ||
+          jt === "function" ||
+          jt === "class" ||
+          jt === "case" ||
+          jt === "default")
+      ) {
+        break;
+      }
     }
   }
   return { openParen: directOpen, colonAfterParen: -1 };
@@ -900,25 +1071,6 @@ function isArrowAsyncBeforeFatArrow(tokens: readonly CodeToken[], arrowIdx: numb
     tokens[arrowIdx - 3]?.text !== "#"
   );
 }
-
-const STMT_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
-  "return",
-  "throw",
-  "const",
-  "let",
-  "var",
-  "if",
-  "for",
-  "while",
-  "do",
-  "switch",
-  "try",
-  "catch",
-  "finally",
-  "break",
-  "continue",
-  "debugger",
-]);
 
 function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
   const brackets = getBracketLookupTable(tokens);
@@ -964,8 +1116,259 @@ function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
   return false;
 }
 
-function isRuntimeArrowAtFatArrow(tokens: readonly CodeToken[], arrowIdx: number): boolean {
-  if (arrowIdx <= 0) return false;
+function isTypeAliasEqualsAt(tokens: readonly CodeToken[], eqIdx: number): boolean {
+  if (tokens[eqIdx]?.text !== "=") return false;
+  let p = eqIdx - 1;
+  if (tokens[p]?.text === ">") {
+    const oa = stepBackPastAngleBrackets(tokens, p);
+    if (oa > 0) p = oa - 1;
+  }
+  const idTok = tokens[p];
+  if (idTok?.kind !== "id" || idTok.lineBreakBefore) return false;
+  return (
+    tokens[p - 1]?.text === "type" &&
+    tokens[p - 2]?.text !== "." &&
+    tokens[p - 2]?.text !== "?." &&
+    tokens[p - 2]?.text !== "#"
+  );
+}
+
+function isTypeOrInterfaceBraceAt(
+  tokens: readonly CodeToken[],
+  openBraceIdx: number,
+  depth = 0,
+): boolean {
+  if (openBraceIdx <= 0 || depth > 16) return false;
+  const brackets = getBracketLookupTable(tokens);
+  let ad = 0;
+  for (let j = openBraceIdx - 1; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ">") {
+      ad++;
+      continue;
+    }
+    if (jt === "<" && ad > 0) {
+      ad--;
+      continue;
+    }
+    if (ad === 0) {
+      if (
+        jt === ";" ||
+        jt === "{" ||
+        jt === "(" ||
+        jt === "[" ||
+        jt === "=" ||
+        jt === "=>" ||
+        jt === "?" ||
+        jt === ":" ||
+        jt === "|" ||
+        jt === "&"
+      ) {
+        break;
+      }
+      const prevHdr = tokens[j - 1]?.text;
+      const isUnprefixed = prevHdr !== "." && prevHdr !== "?." && prevHdr !== "#";
+      if (isUnprefixed && CLASS_HEADER_STOP_KEYWORDS.has(jt ?? "")) break;
+      if (isUnprefixed && jt === "interface") return true;
+      if (
+        isUnprefixed &&
+        (jt === "class" || jt === "enum" || jt === "namespace" || jt === "module")
+      ) {
+        return false;
+      }
+    }
+  }
+  for (let p = openBraceIdx - 1; p >= 0; p--) {
+    const pt = tokens[p]?.text;
+    if (pt === "}") {
+      const o = brackets.closeBrace[p] ?? -1;
+      if (o === -1) return false;
+      p = o;
+      continue;
+    }
+    if (pt === ")") {
+      const o = brackets.closeParen[p] ?? -1;
+      if (o === -1) return false;
+      p = o;
+      continue;
+    }
+    if (pt === "]") {
+      const o = brackets.closeBracket[p] ?? -1;
+      if (o === -1) return false;
+      p = o;
+      continue;
+    }
+    if (pt === ">") {
+      const oa = stepBackPastAngleBrackets(tokens, p);
+      if (oa > 0) {
+        p = oa;
+        continue;
+      }
+      return false;
+    }
+    if (pt === "<") {
+      return skipBalancedAngleBrackets(tokens, p) > openBraceIdx;
+    }
+    if (pt === "(" || pt === "[") {
+      continue;
+    }
+    if (pt === ":") return !isRuntimeColonBeforeArrow(tokens, p, depth + 1);
+    if (pt === "=") return isTypeAliasEqualsAt(tokens, p);
+    if (pt === "=>") return !isRuntimeArrowAtFatArrow(tokens, p, depth + 1);
+    const prevTxt = tokens[p - 1]?.text;
+    const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+    if (isUnprefixed && (pt === "as" || pt === "satisfies") && canOpenTypeAssertionAt(tokens, p)) {
+      return true;
+    }
+    const prevAdj =
+      tokens[p - 1]?.kind === "punc" && (tokens[p - 1]?.pos ?? -2) + 1 === tokens[p]?.pos
+        ? tokens[p - 1]?.text
+        : undefined;
+    const nextAdj =
+      tokens[p + 1]?.kind === "punc" && tokens[p + 1]?.pos === (tokens[p]?.pos ?? -2) + 1
+        ? tokens[p + 1]?.text
+        : undefined;
+    if (
+      (pt === "|" && (prevAdj === "|" || nextAdj === "|")) ||
+      (pt === "&" && (prevAdj === "&" || nextAdj === "&")) ||
+      (pt === "?" && (prevAdj === "?" || nextAdj === "?"))
+    ) {
+      return false;
+    }
+    if (
+      pt === ";" ||
+      pt === "{" ||
+      (isUnprefixed && (STMT_BOUNDARY_KEYWORDS.has(pt ?? "") || pt === "case" || pt === "default"))
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isRuntimeColonBeforeArrow(
+  tokens: readonly CodeToken[],
+  colonIdx: number,
+  depth = 0,
+): boolean {
+  if (colonIdx <= 0 || depth > 16) return false;
+  const qIdx = findUnmatchedTernaryQuestionBeforeColon(tokens, colonIdx);
+  if (qIdx >= 0) return !isConditionalTypeQuestionAt(tokens, qIdx);
+  if (isCaseClauseColonAt(tokens, colonIdx)) return true;
+
+  const beforeColon = tokens[colonIdx - 1]?.text;
+  if (beforeColon === ")" || beforeColon === "}" || beforeColon === "?" || beforeColon === "!") {
+    return false;
+  }
+
+  const brackets = getBracketLookupTable(tokens);
+  let enclosingBrace = -1;
+  for (let m = colonIdx - 1; m >= 0; m--) {
+    const mt = tokens[m]?.text;
+    if (mt === "}") {
+      const o = brackets.closeBrace[m] ?? -1;
+      if (o === -1) break;
+      m = o;
+      continue;
+    }
+    if (mt === ")") {
+      const o = brackets.closeParen[m] ?? -1;
+      if (o === -1) break;
+      m = o;
+      continue;
+    }
+    if (mt === "]") {
+      const o = brackets.closeBracket[m] ?? -1;
+      if (o === -1) break;
+      m = o;
+      continue;
+    }
+    if (mt === "(" || mt === "[") return false;
+    if (mt === "{") {
+      enclosingBrace = m;
+      break;
+    }
+  }
+
+  if (enclosingBrace >= 0) {
+    if (isClassBodyBraceAt(tokens, enclosingBrace)) return false;
+    if (isTypeOrInterfaceBraceAt(tokens, enclosingBrace, depth + 1)) return false;
+    if (isBraceExprPrefixAt(tokens, enclosingBrace - 1, true, false)) return true;
+  }
+
+  let scanStart = colonIdx - 1;
+  if (beforeColon === "]") {
+    const ob = brackets.closeBracket[colonIdx - 1] ?? -1;
+    if (ob < 0) return false;
+    scanStart = ob - 1;
+  } else {
+    scanStart = colonIdx - 2;
+  }
+  for (let p = scanStart; p >= 0; p--) {
+    const pt = tokens[p]?.text;
+    if (pt === "}") {
+      const o = brackets.closeBrace[p] ?? -1;
+      if (o === -1) break;
+      p = o;
+      continue;
+    }
+    if (pt === ")") {
+      if (p === scanStart) return true;
+      const o = brackets.closeParen[p] ?? -1;
+      if (o === -1) break;
+      p = o;
+      continue;
+    }
+    if (pt === "]") {
+      const o = brackets.closeBracket[p] ?? -1;
+      if (o === -1) break;
+      p = o;
+      continue;
+    }
+    if (pt === ">") {
+      const oa = stepBackPastAngleBrackets(tokens, p);
+      if (oa > 0) {
+        p = oa;
+        continue;
+      }
+    }
+    if (pt === ";" || pt === "{" || pt === ":") return true;
+    const prevTxt = tokens[p - 1]?.text;
+    const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+    if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var" || pt === "using")) {
+      return false;
+    }
+    if (isUnprefixed && STMT_BOUNDARY_KEYWORDS.has(pt ?? "")) {
+      return true;
+    }
+  }
+  return true;
+}
+
+function isRuntimeArrowAtFatArrow(
+  tokens: readonly CodeToken[],
+  arrowIdx: number,
+  depth = 0,
+): boolean {
+  if (arrowIdx <= 0 || depth > 16) return false;
   const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
   if (openParen >= 0) {
     let cur = openParen - 1;
@@ -974,18 +1377,25 @@ function isRuntimeArrowAtFatArrow(tokens: readonly CodeToken[], arrowIdx: number
       if (oa >= 0) cur = oa - 1;
     }
     const prev = tokens[cur]?.text;
-    if (prev === ":") return hasUnmatchedTernaryQuestionBeforeColon(tokens, cur);
-    return (
-      prev !== "|" &&
-      prev !== "&" &&
-      prev !== "=>" &&
-      prev !== "type" &&
-      !(prev === "=" && tokens[cur - 2]?.text === "type")
-    );
+    if (prev === ":") return isRuntimeColonBeforeArrow(tokens, cur, depth + 1);
+    if (prev === "=>") return isRuntimeArrowAtFatArrow(tokens, cur, depth + 1);
+    if (prev === "=") return !isTypeAliasEqualsAt(tokens, cur);
+    const prev2 = tokens[cur - 1]?.text;
+    const isUnprefixed = prev2 !== "." && prev2 !== "?." && prev2 !== "#";
+    if (
+      isUnprefixed &&
+      (prev === "as" || prev === "satisfies") &&
+      canOpenTypeAssertionAt(tokens, cur)
+    ) {
+      return false;
+    }
+    return prev !== "|" && prev !== "&" && !(isUnprefixed && prev === "type");
   }
   if (tokens[arrowIdx - 1]?.kind === "id") {
     const prev = tokens[arrowIdx - 2]?.text;
-    if (prev === ":") return hasUnmatchedTernaryQuestionBeforeColon(tokens, arrowIdx - 2);
+    if (prev === ":") return isRuntimeColonBeforeArrow(tokens, arrowIdx - 2, depth + 1);
+    if (prev === "=>") return isRuntimeArrowAtFatArrow(tokens, arrowIdx - 2, depth + 1);
+    if (prev === "=") return !isTypeAliasEqualsAt(tokens, arrowIdx - 2);
     return (
       prev !== "|" &&
       prev !== "&" &&
@@ -1270,12 +1680,161 @@ function conciseArrowReachesIndex(
       if (c >= targetIdx) return true;
       if (c > k) k = c;
     } else if (kt === "<") {
-      const skipped = skipBalancedAngleBrackets(tokens, k);
+      const skipped = isExpressionAngleBracketSpan(tokens, k);
       if (skipped > targetIdx) return true;
       if (skipped > k) k = skipped - 1;
     }
   }
   return true;
+}
+
+const TYPE_ARG_INTERIOR_MODIFIERS: ReadonlySet<string> = new Set([
+  "typeof",
+  "keyof",
+  "readonly",
+  "unique",
+  "infer",
+  "extends",
+  "is",
+  "asserts",
+  "in",
+  "out",
+  "new",
+  "abstract",
+]);
+
+function isExpressionAngleBracketSpan(tokens: readonly CodeToken[], openAngleIdx: number): number {
+  const skipped = skipBalancedAngleBrackets(tokens, openAngleIdx);
+  if (skipped <= openAngleIdx + 1) return -1;
+  const brackets = getBracketLookupTable(tokens);
+
+  const beforeAngle = tokens[openAngleIdx - 1];
+  const beforeWasProp =
+    beforeAngle?.kind === "id" &&
+    (tokens[openAngleIdx - 2]?.text === "." ||
+      tokens[openAngleIdx - 2]?.text === "?." ||
+      tokens[openAngleIdx - 2]?.text === "#");
+  const isPrefixAngle =
+    beforeAngle === undefined ||
+    (beforeAngle.kind === "punc"
+      ? (beforeAngle.text !== ")" &&
+          beforeAngle.text !== "]" &&
+          beforeAngle.text !== "}" &&
+          beforeAngle.text !== "!" &&
+          beforeAngle.text !== "?" &&
+          !isPostfixIncDecAt(tokens, openAngleIdx - 1)) ||
+        (beforeAngle.text === "}" && !canEndBraceExprBeforeTypeAssertion(tokens, openAngleIdx - 1))
+      : beforeAngle.kind === "id" &&
+        !beforeWasProp &&
+        REAL_EXPR_PREFIX_KEYWORDS.has(beforeAngle.text) &&
+        !(
+          (beforeAngle.text === "await" || beforeAngle.text === "yield") &&
+          tokens[openAngleIdx]?.lineBreakBefore &&
+          !isContextualAwaitOrYieldKeywordAt(tokens, openAngleIdx - 1)
+        ));
+
+  let isGenericArrowTypeParams = false;
+  if (isPrefixAngle && tokens[skipped]?.text === "(") {
+    const closeP = brackets.paren[skipped] ?? -1;
+    const afterP = closeP >= 0 ? tokens[closeP + 1]?.text : undefined;
+    isGenericArrowTypeParams = afterP === "=>" || afterP === ":";
+  }
+
+  for (let m = openAngleIdx + 1; m < skipped - 1; m++) {
+    const mt = tokens[m];
+    if (!mt) return -1;
+    if (mt.text === "{") {
+      const c = brackets.brace[m] ?? -1;
+      if (c === -1) return -1;
+      m = c;
+      continue;
+    }
+    if (mt.text === "(") {
+      const c = brackets.paren[m] ?? -1;
+      if (c === -1) return -1;
+      m = c;
+      continue;
+    }
+    if (mt.text === "[") {
+      const c = brackets.bracket[m] ?? -1;
+      if (c === -1) return -1;
+      m = c;
+      continue;
+    }
+    if (mt.kind === "punc" && mt.text === "=" && !isGenericArrowTypeParams) {
+      return -1;
+    }
+    const prevTok = tokens[m - 1];
+    const isUnprefixedId =
+      mt.kind === "id" && prevTok?.text !== "." && prevTok?.text !== "?." && prevTok?.text !== "#";
+    if (isUnprefixedId) {
+      const allowConstTypeParam =
+        mt.text === "const" &&
+        isGenericArrowTypeParams &&
+        (prevTok?.text === "<" || prevTok?.text === ",");
+      if (
+        !allowConstTypeParam &&
+        (STMT_BOUNDARY_KEYWORDS.has(mt.text) ||
+          mt.text === "case" ||
+          mt.text === "default" ||
+          mt.text === "await" ||
+          mt.text === "yield" ||
+          mt.text === "else")
+      ) {
+        return -1;
+      }
+    }
+    if (
+      m > openAngleIdx + 1 &&
+      mt.kind !== "punc" &&
+      prevTok !== undefined &&
+      prevTok.kind !== "punc"
+    ) {
+      const prevIsConstParamMod =
+        prevTok.text === "const" &&
+        isGenericArrowTypeParams &&
+        (tokens[m - 2]?.text === "<" || tokens[m - 2]?.text === ",");
+      const validModifierPair =
+        !mt.lineBreakBefore &&
+        (prevIsConstParamMod ||
+          TYPE_ARG_INTERIOR_MODIFIERS.has(prevTok.text) ||
+          mt.text === "extends" ||
+          mt.text === "is");
+      if (!validModifierPair) return -1;
+    }
+  }
+
+  const next = tokens[skipped];
+  if (isPrefixAngle) return next !== undefined ? skipped : -1;
+  if (!next) return -1;
+  const nt = next.text;
+  const nextAdj =
+    tokens[skipped + 1]?.kind === "punc" && tokens[skipped + 1]?.pos === next.pos + 1
+      ? tokens[skipped + 1]?.text
+      : undefined;
+  const canFollowTypeArgs =
+    nt === "(" ||
+    next.isTemplate === true ||
+    nt === ";" ||
+    nt === ")" ||
+    nt === "]" ||
+    nt === "}" ||
+    nt === ":" ||
+    ((nt === "=" || nt === "!") && nextAdj === "=") ||
+    (nt === "&" && nextAdj === "&") ||
+    (nt === "|" && nextAdj === "|") ||
+    (nt === "?" && nextAdj === "?") ||
+    (nt === "?" && nextAdj !== ".") ||
+    (!next.lineBreakBefore && (nt === "as" || nt === "satisfies")) ||
+    nt === "*" ||
+    nt === "/" ||
+    nt === "%" ||
+    nt === "|" ||
+    nt === "&" ||
+    nt === "^" ||
+    nt === "in" ||
+    nt === "instanceof";
+  return canFollowTypeArgs ? skipped : -1;
 }
 
 function enclosingCallableFlags(
@@ -2768,7 +3327,12 @@ export function collectTypeTokenIndices(
               prevInType === "extends" ||
               prevInType === "=>" ||
               isPrevTypePredicateIs(k - 1) ||
-              (!prevInTypeWasProp && (prevInType === "import" || prevInType === "new")) ||
+              (!prevInTypeWasProp &&
+                (prevInType === "import" ||
+                  prevInType === "new" ||
+                  prevInType === "keyof" ||
+                  prevInType === "readonly" ||
+                  prevInType === "unique")) ||
               (prevInType === ">" && closesGenericTypeParameters(tokens, k - 1));
             const canOpenBraceInType =
               k === i + 1 ||
@@ -2778,6 +3342,8 @@ export function collectTypeTokenIndices(
               prevInType === ":" ||
               prevInType === "extends" ||
               prevInType === "=>" ||
+              (!prevInTypeWasProp &&
+                (prevInType === "keyof" || prevInType === "readonly" || prevInType === "unique")) ||
               isPrevTypePredicateIs(k - 1);
             if (
               kt === "," ||
