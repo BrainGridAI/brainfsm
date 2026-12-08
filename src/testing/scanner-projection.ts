@@ -930,7 +930,95 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
   const validCjsAssigned = new Set<string>();
   let hasDynamicExportsWrite = false;
 
-  const destructuringLhsSpans: Array<[number, number]> = [];
+  const destructTargetTokens = new Set<number>();
+  const destructKeyTokens = new Set<number>();
+  const forInOfTargetTokens = new Set<number>();
+
+  const walkPattern = (openIdx: number, closeIdx: number): void => {
+    const isObj = tokens[openIdx]?.text === "{";
+    let k = openIdx + 1;
+    while (k < closeIdx) {
+      const tk = tokens[k]?.text;
+      if (!tk || tk === ",") {
+        k++;
+        continue;
+      }
+      if (tk === "...") {
+        k++;
+      }
+      if (isObj) {
+        if (tk === "[") {
+          const cb = findMatchingIndex(tokens, k, "[", "]");
+          if (cb === -1 || cb > closeIdx) break;
+          k = cb + 1;
+          if (tokens[k]?.text === ":") k++;
+        } else if (
+          (tokens[k]?.kind === "id" || tokens[k]?.kind === "str" || tokens[k]?.kind === "num") &&
+          tokens[k + 1]?.text === ":"
+        ) {
+          destructKeyTokens.add(k);
+          k += 2;
+        } else if (tokens[k]?.kind === "id") {
+          destructKeyTokens.add(k);
+          destructTargetTokens.add(k);
+          k++;
+          if (tokens[k]?.text === "=" && tokens[k + 1]?.text !== "=") {
+            let d = 0;
+            k++;
+            while (k < closeIdx) {
+              const dt = tokens[k]?.text;
+              if (dt === "(" || dt === "[" || dt === "{") d++;
+              else if (dt === ")" || dt === "]" || dt === "}") {
+                if (d === 0) break;
+                d--;
+              } else if (dt === "," && d === 0) break;
+              k++;
+            }
+          }
+          continue;
+        }
+      }
+      while (k < closeIdx && tokens[k]?.text === "(") k++;
+      if (tokens[k]?.text === "{" || tokens[k]?.text === "[") {
+        const subOpen = tokens[k]?.text ?? "{";
+        const subClose = findMatchingIndex(tokens, k, subOpen, subOpen === "{" ? "}" : "]");
+        if (subClose === -1 || subClose > closeIdx) break;
+        walkPattern(k, subClose);
+        k = subClose + 1;
+        while (k < closeIdx && tokens[k]?.text === ")") k++;
+      } else {
+        let d = 0;
+        while (k < closeIdx) {
+          const dt = tokens[k]?.text;
+          if (dt === "(" || dt === "[" || dt === "{") d++;
+          else if (dt === ")" || dt === "]" || dt === "}") {
+            if (d === 0) break;
+            d--;
+          } else if ((dt === "," || (dt === "=" && tokens[k + 1]?.text !== "=")) && d === 0) {
+            break;
+          }
+          destructTargetTokens.add(k);
+          k++;
+        }
+      }
+      if (tokens[k]?.text === "=" && tokens[k + 1]?.text !== "=") {
+        let d = 0;
+        k++;
+        while (k < closeIdx) {
+          const dt = tokens[k]?.text;
+          if (dt === "(" || dt === "[" || dt === "{") d++;
+          else if (dt === ")" || dt === "]" || dt === "}") {
+            if (d === 0) break;
+            d--;
+          } else if (dt === "," && d === 0) break;
+          k++;
+        }
+      } else if (tokens[k]?.text !== ",") {
+        k++;
+      }
+    }
+  };
+
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i]?.text;
     if (tk === "{" || tk === "[") {
@@ -938,37 +1026,168 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
       if (closeIdx !== -1) {
         let afterClose = closeIdx + 1;
         while (tokens[afterClose]?.text === ")") afterClose++;
-        const followText = tokens[afterClose]?.text;
-        if (
-          (followText === "=" && tokens[afterClose + 1]?.text !== "=") ||
-          followText === "in" ||
-          followText === "of"
-        ) {
-          destructuringLhsSpans.push([i, closeIdx]);
+        if (tokens[afterClose]?.text === "=" && tokens[afterClose + 1]?.text !== "=") {
+          walkPattern(i, closeIdx);
+        }
+      }
+    }
+    if (tk === "for" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
+      let openP = i + 1;
+      if (tokens[openP]?.text === "await") openP++;
+      if (tokens[openP]?.text === "(") {
+        const closeP = findMatchingIndex(tokens, openP, "(", ")");
+        if (closeP !== -1) {
+          let d = 0;
+          let kwIdx = -1;
+          for (let k = openP + 1; k < closeP; k++) {
+            const kt = tokens[k]?.text;
+            if (kt === ";" && d === 0) break;
+            if (kt === "(" || kt === "[" || kt === "{") d++;
+            else if (kt === ")" || kt === "]" || kt === "}") d = Math.max(0, d - 1);
+            else if (d === 0 && (kt === "in" || kt === "of")) {
+              kwIdx = k;
+              break;
+            }
+          }
+          if (kwIdx !== -1) {
+            let lhsStart = openP + 1;
+            if (
+              tokens[lhsStart]?.text === "const" ||
+              tokens[lhsStart]?.text === "let" ||
+              tokens[lhsStart]?.text === "var"
+            ) {
+              lhsStart++;
+            }
+            while (lhsStart < kwIdx && tokens[lhsStart]?.text === "(") lhsStart++;
+            let lhsEnd = kwIdx - 1;
+            while (lhsEnd > lhsStart && tokens[lhsEnd]?.text === ")") lhsEnd--;
+            const lhsOpen = tokens[lhsStart]?.text;
+            if (
+              (lhsOpen === "{" || lhsOpen === "[") &&
+              findMatchingIndex(tokens, lhsStart, lhsOpen, lhsOpen === "{" ? "}" : "]") === lhsEnd
+            ) {
+              walkPattern(lhsStart, lhsEnd);
+            } else {
+              for (let tIdx = lhsStart; tIdx <= lhsEnd; tIdx++) {
+                forInOfTargetTokens.add(tIdx);
+              }
+            }
+          }
         }
       }
     }
   }
 
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i]?.text;
-    const sv = tokenStringValue(tokens[i]);
-    // Refuse trusting `exports.<id>` if `arguments`, `caller`, `Reflect`, `with`, or `require.cache` appears
+  for (const [openP, closeP] of collectParamListSpans(tokens, "", true)) {
+    for (let k = openP + 1; k < closeP; k++) {
+      const tk = tokens[k]?.text;
+      if ((tk === "{" || tk === "[") && tokens[k - 1]?.text !== ":") {
+        const subClose = findMatchingIndex(tokens, k, tk, tk === "{" ? "}" : "]");
+        if (subClose !== -1 && subClose < closeP) {
+          walkPattern(k, subClose);
+          k = subClose;
+        }
+      }
+    }
+  }
+
+  const isStrPropertyOrDestructKey = (idx: number): boolean =>
+    tokens[idx]?.kind === "str" &&
+    ((tokens[idx - 1]?.text === "[" && tokens[idx + 1]?.text === "]") ||
+      destructKeyTokens.has(idx));
+
+  const isPlainObjPropKey = (idx: number): boolean =>
+    (tokens[idx - 1]?.text === "{" || tokens[idx - 1]?.text === ",") &&
+    tokens[idx + 1]?.text === ":" &&
+    !destructKeyTokens.has(idx);
+
+  const isMethodShorthand = (idx: number): boolean => {
+    if (tokens[idx + 1]?.text !== "(") return false;
+    const prev = tokens[idx - 1]?.text;
     if (
-      sv === "arguments" ||
-      sv === "caller" ||
-      sv === "__defineGetter__" ||
-      sv === "__defineSetter__" ||
-      t === "Reflect" ||
-      (t === "with" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") ||
-      (t === "delete" &&
+      prev !== "{" &&
+      prev !== "," &&
+      prev !== "}" &&
+      prev !== ";" &&
+      prev !== "async" &&
+      prev !== "*" &&
+      prev !== "get" &&
+      prev !== "set" &&
+      prev !== "static"
+    ) {
+      return false;
+    }
+    const closeParen = findMatchingIndex(tokens, idx + 1, "(", ")");
+    if (closeParen === -1 || tokens[closeParen + 1]?.text !== "{") return false;
+    for (let p = idx + 2; p < closeParen; p++) {
+      if (tokens[p]?.text === "." || tokens[p]?.text === "?.") return false;
+    }
+    return true;
+  };
+
+  const isMemberWriteTarget = (propIdx: number): boolean => {
+    if (
+      isAssignmentOrUpdateAfter(tokens, propIdx) ||
+      destructTargetTokens.has(propIdx) ||
+      forInOfTargetTokens.has(propIdx)
+    ) {
+      return true;
+    }
+    let chainStart = propIdx - 1;
+    while (
+      chainStart >= 1 &&
+      (tokens[chainStart]?.text === "." || tokens[chainStart]?.text === "?.") &&
+      (tokens[chainStart - 1]?.kind === "id" || tokens[chainStart - 1]?.text === "this")
+    ) {
+      chainStart -= 2;
+    }
+    return isPrefixUpdateBefore(tokens, chainStart + 1);
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const t = tok?.text;
+    const sv = tokenStringValue(tok);
+    const isId = tok?.kind === "id";
+    const isStrKey = isStrPropertyOrDestructKey(i);
+
+    // Refuse trusting `exports.<id>` if `arguments`, `caller`, `Reflect`, `with`, unary `delete`, or `require.cache` appears
+    if (
+      ((isId && !isPlainObjPropKey(i) && !isMethodShorthand(i)) || isStrKey) &&
+      (sv === "arguments" || sv === "__defineGetter__" || sv === "__defineSetter__")
+    ) {
+      hasDynamicExportsWrite = true;
+    }
+    if (
+      sv === "caller" &&
+      (isStrKey ||
+        (isId &&
+          (tokens[i - 1]?.text === "." ||
+            tokens[i - 1]?.text === "?." ||
+            destructKeyTokens.has(i))))
+    ) {
+      hasDynamicExportsWrite = true;
+    }
+    if (
+      (isId && !isPlainObjPropKey(i) && !isMethodShorthand(i) && t === "Reflect") ||
+      (isId &&
+        t === "with" &&
         tokens[i - 1]?.text !== "." &&
         tokens[i - 1]?.text !== "?." &&
-        tokens[i + 1]?.text !== ":") ||
-      (t === "require" &&
+        !isPlainObjPropKey(i) &&
+        !isMethodShorthand(i)) ||
+      (isId &&
+        t === "delete" &&
         tokens[i - 1]?.text !== "." &&
         tokens[i - 1]?.text !== "?." &&
-        tokens[i + 1]?.text !== ":" &&
+        !isPlainObjPropKey(i) &&
+        !isMethodShorthand(i)) ||
+      (isId &&
+        t === "require" &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        !isPlainObjPropKey(i) &&
+        !isMethodShorthand(i) &&
         tokens[i + 1]?.text !== "(")
     ) {
       hasDynamicExportsWrite = true;
@@ -981,38 +1200,46 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
       sv === "setPrototypeOf"
     ) {
       if (
-        tokens[i]?.kind === "str" ||
-        tokens[i - 1]?.text === "." ||
-        tokens[i - 1]?.text === "?." ||
-        tokens[i + 1]?.text === "("
+        isStrKey ||
+        (isId &&
+          !isPlainObjPropKey(i) &&
+          !isMethodShorthand(i) &&
+          (tokens[i - 1]?.text === "." ||
+            tokens[i - 1]?.text === "?." ||
+            tokens[i + 1]?.text === "(" ||
+            destructKeyTokens.has(i)))
       ) {
         hasDynamicExportsWrite = true;
       }
     }
     // Refuse trusting `exports.<id>` if `module` is aliased or accessed outside `module.exports.<id>` / `module.require(...)`
-    if (sv === "module" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
-      const isModuleExportsDotId =
-        tokens[i]?.kind === "id" &&
-        tokens[i + 1]?.text === "." &&
-        tokens[i + 2]?.kind === "id" &&
-        tokens[i + 2]?.text === "exports" &&
-        tokens[i + 3]?.text === "." &&
-        tokens[i + 4]?.kind === "id";
-      const isModuleRequireCall =
-        tokens[i]?.kind === "id" &&
-        tokens[i + 1]?.text === "." &&
-        tokens[i + 2]?.kind === "id" &&
-        tokens[i + 2]?.text === "require" &&
-        tokens[i + 3]?.text === "(";
-      const isPlainPropKey =
-        (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",") &&
-        tokens[i + 1]?.text === ":" &&
-        !destructuringLhsSpans.some(([s, e]) => i > s && i < e);
-      if (!isModuleExportsDotId && !isModuleRequireCall && !isPlainPropKey) {
+    if (sv === "module") {
+      if (isStrKey) {
         hasDynamicExportsWrite = true;
+      } else if (
+        isId &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        !isPlainObjPropKey(i) &&
+        !isMethodShorthand(i)
+      ) {
+        const isModuleExportsDotId =
+          tokens[i + 1]?.text === "." &&
+          tokens[i + 2]?.kind === "id" &&
+          tokens[i + 2]?.text === "exports" &&
+          tokens[i + 3]?.text === "." &&
+          tokens[i + 4]?.kind === "id";
+        const isModuleRequireCall =
+          tokens[i + 1]?.text === "." &&
+          tokens[i + 2]?.kind === "id" &&
+          tokens[i + 2]?.text === "require" &&
+          tokens[i + 3]?.text === "(";
+        if (!isModuleExportsDotId && !isModuleRequireCall) {
+          hasDynamicExportsWrite = true;
+        }
       }
     }
-    // Refuse trusting `exports.<id>` if any computed bracket property write (`obj[k] = ...` or `delete obj[k]`) appears
+    // Refuse trusting `exports.<id>` if any computed bracket property write (`obj[k] = ...`, `[obj[k]] = ...`, `for (obj[k] of ...)`) appears
     if (t === "[") {
       const prevTok = tokens[i - 1];
       const isMemberBracket =
@@ -1031,58 +1258,66 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
           prevTok.text === "!");
       if (isMemberBracket) {
         const closeB = findMatchingIndex(tokens, i, "[", "]");
-        if (closeB !== -1 && isAssignmentOrUpdateAfter(tokens, closeB)) {
+        if (
+          closeB !== -1 &&
+          (isAssignmentOrUpdateAfter(tokens, closeB) ||
+            destructTargetTokens.has(closeB) ||
+            forInOfTargetTokens.has(closeB))
+        ) {
           hasDynamicExportsWrite = true;
         }
       }
     }
-    // Refuse trusting `exports.<id>` if `this` is aliased, passed, or mutated (`const ex = this`, `this.<id> = ...`, `this[...] = ...`)
-    if (t === "this" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
+    // Refuse trusting `exports.<id>` if `this` is aliased, passed, or mutated (`const ex = this`, `this.<id> = ...`, `for (this.<id> of ...)`, `({ a: this.<id> } = ...)`)
+    if (
+      isId &&
+      t === "this" &&
+      tokens[i - 1]?.text !== "." &&
+      tokens[i - 1]?.text !== "?." &&
+      !isPlainObjPropKey(i)
+    ) {
       const isPlainMethodOrPropRead =
-        tokens[i + 1]?.text === "." &&
-        tokens[i + 2]?.kind === "id" &&
-        !isAssignmentOrUpdateAfter(tokens, i + 2) &&
-        !isPrefixUpdateBefore(tokens, i);
+        tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id" && !isMemberWriteTarget(i + 2);
       if (!isPlainMethodOrPropRead) {
         hasDynamicExportsWrite = true;
       }
     }
-    // Inspect every occurrence of `exports` (identifier or string literal key, not preceded by non-`module` `.`)
-    // so aliasing (`const ex = module.exports`, `const { "exports": ex } = module`) or bulk mutation invalidates single-assignment trust
+    // Inspect every occurrence of `exports` (identifier or destructured/bracket string key, not preceded by non-`module` `.`)
     if (
       sv === "exports" &&
-      tokens[i - 1]?.text !== "?." &&
-      (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module")
+      (isStrKey ||
+        (isId &&
+          !isPlainObjPropKey(i) &&
+          !isMethodShorthand(i) &&
+          tokens[i - 1]?.text !== "?." &&
+          (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module")))
     ) {
-      const isDotIdAccess =
-        tokens[i]?.kind === "id" && tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id";
+      const isDotIdAccess = isId && tokens[i + 1]?.text === "." && tokens[i + 2]?.kind === "id";
       const isEsModuleDefineProp =
-        tokens[i]?.kind === "id" &&
+        isId &&
         tokens[i - 1]?.text === "(" &&
         tokens[i - 2]?.text === "defineProperty" &&
         tokens[i - 3]?.text === "." &&
         tokens[i - 4]?.text === "Object" &&
         tokens[i + 1]?.text === "," &&
         tokens[i + 2]?.kind === "str";
-      const inDestructLhs = destructuringLhsSpans.some(([s, e]) => i > s && i < e);
       let afterDotId = i + 3;
       while (tokens[afterDotId]?.text === ")") afterDotId++;
-      const inForInOfOrParenWrite =
-        isDotIdAccess &&
-        (tokens[afterDotId]?.text === "in" ||
-          tokens[afterDotId]?.text === "of" ||
-          (afterDotId > i + 3 && isDirectAssignmentOrUpdateAt(tokens, afterDotId)) ||
-          isPrefixUpdateBefore(tokens, tokens[i - 1]?.text === "." ? i - 2 : i));
+      const hasParenWrite =
+        isDotIdAccess && afterDotId > i + 3 && isDirectAssignmentOrUpdateAt(tokens, afterDotId);
       if (!isDotIdAccess && !isEsModuleDefineProp) {
         hasDynamicExportsWrite = true;
-      } else if (inDestructLhs || inForInOfOrParenWrite) {
+      } else if (
+        isDotIdAccess &&
+        (destructTargetTokens.has(i + 2) || forInOfTargetTokens.has(i + 2) || hasParenWrite)
+      ) {
         hasDynamicExportsWrite = true;
       }
     }
     // `Object.defineProperty(target, "<id>", ...)` (except `Object.defineProperty(exports, "__esModule", ...)`) counts as a dynamic/getter definition
     if (sv === "defineProperty") {
       if (
-        tokens[i]?.kind === "id" &&
+        isId &&
         tokens[i - 1]?.text === "." &&
         tokens[i - 2]?.text === "Object" &&
         tokens[i + 1]?.text === "("
@@ -1104,19 +1339,23 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
           hasDynamicExportsWrite = true;
         }
       } else if (
-        tokens[i]?.kind === "str" ||
-        tokens[i - 1]?.text === "." ||
-        tokens[i - 1]?.text === "?." ||
-        tokens[i + 1]?.text === "("
+        isStrKey ||
+        (isId &&
+          !isPlainObjPropKey(i) &&
+          !isMethodShorthand(i) &&
+          (tokens[i - 1]?.text === "." ||
+            tokens[i - 1]?.text === "?." ||
+            tokens[i + 1]?.text === "(" ||
+            destructKeyTokens.has(i)))
       ) {
         hasDynamicExportsWrite = true;
       }
     }
-    // Count EVERY `.<id> = ...` / `?.<id> = ...` assignment across all receivers (so `require("./self.cjs").correlateRun = ...` increments count > 1)
+    // Count EVERY `.<id>` / `?.<id>` write target (assignment, update, destructuring target, or for-in/of target) across all receivers
     if (
-      tokens[i]?.kind === "id" &&
+      isId &&
       (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
-      isAssignmentOrUpdateAfter(tokens, i)
+      isMemberWriteTarget(i)
     ) {
       const propName = t ?? "";
       const isExportsReceiver =

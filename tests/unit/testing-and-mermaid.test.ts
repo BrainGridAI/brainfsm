@@ -4758,6 +4758,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id }) as\n  Record<string, string>\nvoid 0\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `import { context, defineMachine } from "brainfsm"\nlet seq = 0\nconst openBraceStr = "{"\nconst is = (v: number) => v + openBraceStr.length\nexport const corr = (ctx: { id: string }) => ({ "run.id": ctx.id })\n42\n";"\n"{"\n!seq\n++seq\n--seq\nis(seq)\nexport const m = defineMachine({ "name": "m", context: context<{ id: string }>(), "correlate": corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `import { context, defineMachine } from "brainfsm"\nexport const corr = function (ctx: { id: string }): { runId: string } { return { runId: ctx.id } }\n"{"\n"["\n"*"\nexport const m = defineMachine({ "name": "m", context: context<{ id: string }>(), "correlate": corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `const { defineMachine } = require("brainfsm")\nconst label = "caller"\nconst kind = "module"\nconst store = { delete() { return label + kind } }\nconst corr = (ctx) => ({ caller: ctx.id, arguments: ctx.id })\nvoid store\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nvoid 0\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
       ]) {
         const file = validSource.startsWith("const { defineMachine }") ? "valid.cjs" : "valid.ts";
@@ -4864,6 +4865,34 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "bad-cjs-13.cjs",
           `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\ndelete exports.corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-14.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor (this.corr of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-15.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: this.corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-16.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;[this.corr] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-17.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor (require("./bad-cjs-17.cjs").corr of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-18.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: require("./bad-cjs-18.cjs").corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-19.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst self = require("./bad-cjs-19.cjs"); [self.corr] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-20.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;[exports["corr"]] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
       ] as const) {
         const rep = scanCorrelatedMachinesInSource(badFile, badSrc);
