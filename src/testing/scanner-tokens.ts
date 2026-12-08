@@ -1712,7 +1712,32 @@ function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx
   if (pt === ":") return !isCaseClauseColonAt(tokens, prevIdx);
   const pre = tokens[prevIdx - 1]?.text;
   const isUnprefixed = pre !== "." && pre !== "?." && pre !== "#";
+  const isTypePrefixBeforeOp =
+    pre === ":" ||
+    pre === "|" ||
+    pre === "&" ||
+    pre === "?" ||
+    pre === "<" ||
+    pre === "(" ||
+    pre === "[" ||
+    pre === "," ||
+    pre === "=>" ||
+    pre === "extends" ||
+    pre === "keyof" ||
+    pre === "readonly" ||
+    pre === "as" ||
+    pre === "satisfies";
+  const prePre = tokens[prevIdx - 2]?.text;
   return (
+    ((pt === "as" || pt === "satisfies") &&
+      isUnprefixed &&
+      canOpenTypeAssertionAt(tokens, prevIdx)) ||
+    (isTypePrefixBeforeOp &&
+      (pt === "keyof" || pt === "readonly" || pt === "unique" || pt === "infer")) ||
+    (isUnprefixed && pt === "extends") ||
+    (pt === "is" &&
+      tokens[prevIdx - 1]?.kind === "id" &&
+      (prePre === ":" || prePre === "asserts")) ||
     pt === "=" ||
     pt === "," ||
     pt === "?" ||
@@ -1740,9 +1765,7 @@ function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx
         pt === "new" ||
         pt === "await" ||
         pt === "in" ||
-        pt === "instanceof" ||
-        pt === "as" ||
-        pt === "satisfies")) ||
+        pt === "instanceof")) ||
     (pt === "!" && isUnaryBangRunAt(tokens, prevIdx)) ||
     ((pt === "+" || pt === "-") && !isPostfixIncDecAt(tokens, prevIdx)) ||
     (pt === ">" && !isClosingNonCastGenericAnglesAt(tokens, prevIdx))
