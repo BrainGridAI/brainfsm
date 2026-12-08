@@ -254,3 +254,55 @@ export function isLikelyPathAliasSpecifier(spec: string): boolean {
     spec.startsWith("src/")
   );
 }
+
+const KNOWN_MODULE_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
+
+export function isSelfModuleSpecifier(rawSpec: string, filePath: string): boolean {
+  const cleanSpec = stripModuleQueryAndHash(rawSpec).split("\\").join("/").replace(/\/+$/, "");
+  if (cleanSpec.length === 0) return false;
+  if (!cleanSpec.startsWith(".")) return false;
+
+  const normFile = filePath.split("\\").join("/").replace(/^\.\//, "").replace(/^\/+/, "");
+  if (normFile.length === 0) return true;
+
+  const fileSegs = normFile.split("/").filter(Boolean);
+  const fileBase = fileSegs[fileSegs.length - 1] ?? "";
+  const fileBaseNoExt = fileBase.replace(KNOWN_MODULE_EXT_RE, "");
+
+  if (cleanSpec === "." || cleanSpec === "..") {
+    if (cleanSpec === ".") return fileBaseNoExt === "index";
+    const parentName = fileSegs.length >= 2 ? (fileSegs[fileSegs.length - 2] ?? "") : "";
+    return fileBaseNoExt === "index" && (parentName.length === 0 || fileSegs.length < 2);
+  }
+
+  const dirSegs = fileSegs.slice(0, -1);
+  let climbedAboveKnownPrefix = false;
+  const resolvedSegs = [...dirSegs];
+  for (const part of cleanSpec.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (resolvedSegs.length === 0) {
+        climbedAboveKnownPrefix = true;
+      } else {
+        resolvedSegs.pop();
+      }
+    } else {
+      resolvedSegs.push(part);
+    }
+  }
+
+  if (climbedAboveKnownPrefix) {
+    const specBase = resolvedSegs[resolvedSegs.length - 1] ?? "";
+    const specBaseNoExt = specBase.replace(KNOWN_MODULE_EXT_RE, "");
+    return specBaseNoExt === fileBaseNoExt || (fileBaseNoExt === "index" && specBase.length > 0);
+  }
+
+  const resolvedPath = resolvedSegs.join("/");
+  const resolvedNoExt = resolvedPath.replace(KNOWN_MODULE_EXT_RE, "");
+  const normFileNoExt = normFile.replace(KNOWN_MODULE_EXT_RE, "");
+  return (
+    resolvedPath === normFile ||
+    resolvedNoExt === normFileNoExt ||
+    `${resolvedPath}/index` === normFileNoExt
+  );
+}

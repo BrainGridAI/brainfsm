@@ -64,6 +64,7 @@ export interface CorrelatedMachinesScanReport {
 
 interface InternalCorrelatedMachinesScanReport extends CorrelatedMachinesScanReport {
   readonly localModuleSpecifiers?: readonly string[] | undefined;
+  readonly escapedLocalModuleSpecifiers?: readonly string[] | undefined;
   readonly bareModuleSpecifiers?: readonly string[] | undefined;
 }
 
@@ -199,6 +200,17 @@ function inspectConfigObjectTokens(
           cjsSingleExports.has(valTokens[2].text)
         ) {
           correlateRef = valTokens[2].text;
+        } else if (
+          cjsSingleExports !== undefined &&
+          valTokens.length === 5 &&
+          valTokens[0]?.text === "module" &&
+          valTokens[1]?.text === "." &&
+          valTokens[2]?.text === "exports" &&
+          valTokens[3]?.text === "." &&
+          valTokens[4]?.kind === "id" &&
+          cjsSingleExports.has(valTokens[4].text)
+        ) {
+          correlateRef = valTokens[4].text;
         } else {
           errorReason =
             "inline or non-identifier correlate expression refused; reference an in-file exported projection";
@@ -522,6 +534,12 @@ function mergeDualScanReports(
   const mergedLocal = Array.from(
     new Set([...(resA.localModuleSpecifiers ?? []), ...(resB.localModuleSpecifiers ?? [])]),
   );
+  const mergedEscapedLocal = Array.from(
+    new Set([
+      ...(resA.escapedLocalModuleSpecifiers ?? []),
+      ...(resB.escapedLocalModuleSpecifiers ?? []),
+    ]),
+  );
   const mergedBare = Array.from(
     new Set([...(resA.bareModuleSpecifiers ?? []), ...(resB.bareModuleSpecifiers ?? [])]),
   );
@@ -536,6 +554,7 @@ function mergeDualScanReports(
     checkedMachines: Math.max(resA.checkedMachines, resB.checkedMachines),
     offences: mergedOffences,
     localModuleSpecifiers: mergedLocal,
+    escapedLocalModuleSpecifiers: mergedEscapedLocal,
     bareModuleSpecifiers: mergedBare,
   };
 }
@@ -546,6 +565,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
   cjs: boolean,
   knownMachineSpecifiers?: ReadonlySet<string>,
   directBrainfsmSpecifiers?: ReadonlySet<string>,
+  disableCjsExportsTrust = false,
 ): InternalCorrelatedMachinesScanReport {
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
@@ -573,6 +593,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         knownMachineSpecifiers,
         false,
         directBrainfsmSpecifiers,
+        disableCjsExportsTrust,
       );
     }
     if (!lexNoJsx.ok && lexWithJsx.ok) {
@@ -583,6 +604,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         knownMachineSpecifiers,
         false,
         directBrainfsmSpecifiers,
+        disableCjsExportsTrust,
       );
     }
     if (lexNoJsx.ok && !lexWithJsx.ok) {
@@ -595,6 +617,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
           knownMachineSpecifiers,
           false,
           directBrainfsmSpecifiers,
+          disableCjsExportsTrust,
         );
       }
       return scanLexedCorrelatedMachines(
@@ -604,6 +627,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         knownMachineSpecifiers,
         true,
         directBrainfsmSpecifiers,
+        disableCjsExportsTrust,
       );
     }
     if (lexNoJsx.code === lexWithJsx.code) {
@@ -614,6 +638,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         knownMachineSpecifiers,
         false,
         directBrainfsmSpecifiers,
+        disableCjsExportsTrust,
       );
     }
     const resNoJsx = scanLexedCorrelatedMachines(
@@ -623,6 +648,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
       knownMachineSpecifiers,
       false,
       directBrainfsmSpecifiers,
+      disableCjsExportsTrust,
     );
     const resWithJsx = scanLexedCorrelatedMachines(
       file,
@@ -631,6 +657,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
       knownMachineSpecifiers,
       false,
       directBrainfsmSpecifiers,
+      disableCjsExportsTrust,
     );
     return mergeDualScanReports(
       file,
@@ -653,6 +680,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
     knownMachineSpecifiers,
     false,
     directBrainfsmSpecifiers,
+    disableCjsExportsTrust,
   );
 }
 
@@ -661,6 +689,7 @@ function scanCorrelatedMachinesInSourceInternal(
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
   directBrainfsmSpecifiers?: ReadonlySet<string>,
+  disableCjsExportsTrust = false,
 ): InternalCorrelatedMachinesScanReport {
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
   const cjs = /\.(?:cjs|cts)$/i.test(file) || isNonStandardExt;
@@ -670,6 +699,7 @@ function scanCorrelatedMachinesInSourceInternal(
     cjs,
     knownMachineSpecifiers,
     directBrainfsmSpecifiers,
+    disableCjsExportsTrust,
   );
 
   // `.ts`, `.tsx`, `.js`, and `.jsx` files without explicit `.mjs`/`.mts` extension can execute under
@@ -698,6 +728,7 @@ function scanCorrelatedMachinesInSourceInternal(
         true,
         knownMachineSpecifiers,
         directBrainfsmSpecifiers,
+        disableCjsExportsTrust,
       );
       return mergeDualScanReports(
         file,
@@ -776,6 +807,7 @@ function scanLexedCorrelatedMachines(
   knownMachineSpecifiers?: ReadonlySet<string>,
   checkCommentsForHiddenMachine = false,
   directBrainfsmSpecifiers?: ReadonlySet<string>,
+  disableCjsExportsTrust = false,
 ): InternalCorrelatedMachinesScanReport {
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
@@ -800,6 +832,7 @@ function scanLexedCorrelatedMachines(
     ? new Set<number>()
     : collectTypeTokenIndices(tokens, lexed.code, paramSpans);
   const aliases = collectDefineMachineAliases(tokens, typeIndices, {
+    filePath: file,
     knownMachineSpecifiers,
     directBrainfsmSpecifiers,
   });
@@ -992,8 +1025,12 @@ function scanLexedCorrelatedMachines(
     }
   }
 
-  const cjsSingleExports = isJsOnlyFile ? collectSingleAssignedCjsExports(tokens) : undefined;
-  const projections = parseExportedProjections(tokens, isJsOnlyFile);
+  const cjsSingleExports = isJsOnlyFile
+    ? disableCjsExportsTrust
+      ? new Set<string>()
+      : collectSingleAssignedCjsExports(tokens, file)
+    : undefined;
+  const projections = parseExportedProjections(tokens, isJsOnlyFile, cjsSingleExports);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
   for (const [, pInfo] of projections) {
     if (pInfo.valid && pInfo.bodySpan !== null) {
@@ -2242,6 +2279,7 @@ function scanLexedCorrelatedMachines(
     checkedMachines,
     offences,
     localModuleSpecifiers: Array.from(aliases.localModuleSpecifiers),
+    escapedLocalModuleSpecifiers: Array.from(aliases.escapedLocalModuleSpecifiers),
     bareModuleSpecifiers: Array.from(aliases.bareModuleSpecifiers),
   };
 }
@@ -4026,6 +4064,7 @@ export async function scanCorrelatedMachines(
     readonly excludedByRule: boolean;
     readonly discoveredInRoot: boolean;
     readonly resolvedSpecToReal: Map<string, string>;
+    readonly escapedLocalSpecs: readonly string[];
     readonly unresolvedSpecs: string[];
     readonly bareSpecs: string[];
     readonly machineBareSpecs: ReadonlySet<string>;
@@ -4241,6 +4280,7 @@ export async function scanCorrelatedMachines(
       excludedByRule: item.excludedByRule,
       discoveredInRoot: item.discoveredInRoot,
       resolvedSpecToReal,
+      escapedLocalSpecs: prelim.escapedLocalModuleSpecifiers ?? [],
       unresolvedSpecs,
       bareSpecs: remainingBareSpecs,
       machineBareSpecs: modMachineBareSpecs,
@@ -4381,6 +4421,16 @@ export async function scanCorrelatedMachines(
     return specs;
   };
 
+  const escapedCjsModuleReals = new Set<string>();
+  for (const [, mod] of loadedModules) {
+    for (const spec of mod.escapedLocalSpecs) {
+      const targetReal = mod.resolvedSpecToReal.get(spec);
+      if (targetReal !== undefined) {
+        escapedCjsModuleReals.add(targetReal);
+      }
+    }
+  }
+
   let wrapperChanged = true;
   while (wrapperChanged) {
     wrapperChanged = false;
@@ -4394,6 +4444,7 @@ export async function scanCorrelatedMachines(
         mod.source,
         buildKnownSpecsForModule(mod),
         mod.directBrainfsmSpecs,
+        escapedCjsModuleReals.has(realP),
       );
       const canExportDefineMachineAlias =
         mod.unresolvedSpecs.length > 0 ||
@@ -4451,6 +4502,7 @@ export async function scanCorrelatedMachines(
       mod.source,
       knownMachineSpecs,
       mod.directBrainfsmSpecs,
+      escapedCjsModuleReals.has(realP),
     );
     checkedMachines += report.checkedMachines;
     for (const off of report.offences) {

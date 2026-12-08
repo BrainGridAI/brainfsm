@@ -1,3 +1,4 @@
+import { isAssignmentOrUpdateAfter } from "./scanner-projection.js";
 import {
   FORBIDDEN_LOADER_MODULES,
   FORBIDDEN_REFLECTION_STRINGS,
@@ -7,6 +8,7 @@ import {
   isForbiddenUrlModuleSpecifier,
   isJsonModuleSpecifier,
   isLikelyPathAliasSpecifier,
+  isSelfModuleSpecifier,
   isStaticAssetSpecifier,
   stripModuleQueryAndHash,
 } from "./scanner-rules.js";
@@ -18,6 +20,7 @@ import {
 } from "./scanner-tokens.js";
 
 export interface AliasScanOptions {
+  readonly filePath?: string | undefined;
   readonly knownMachineSpecifiers?: ReadonlySet<string> | undefined;
   readonly directBrainfsmSpecifiers?: ReadonlySet<string> | undefined;
 }
@@ -35,6 +38,7 @@ export interface AliasCollection {
   readonly localFunctionNames: ReadonlySet<string>;
   readonly declarationTokenIndices: ReadonlySet<number>;
   readonly localModuleSpecifiers: ReadonlySet<string>;
+  readonly escapedLocalModuleSpecifiers: ReadonlySet<string>;
   readonly bareModuleSpecifiers: ReadonlySet<string>;
   readonly evasionReasons: readonly string[];
 }
@@ -143,6 +147,8 @@ export function collectDefineMachineAliases(
   const localFunctionNames = new Set<string>();
   const declarationIndices = new Set<number>();
   const localModuleSpecifiers = new Set<string>();
+  const escapedLocalModuleSpecifiers = new Set<string>();
+  const localRequiredBindingToSpec = new Map<string, string>();
   const bareModuleSpecifiers = new Set<string>();
   const evasionReasons: string[] = [];
   const knownMachineSpecs = options?.knownMachineSpecifiers;
@@ -636,7 +642,70 @@ export function collectDefineMachineAliases(
           evasionReasons.push("dynamic or concatenated require(...) specifier refused");
         } else {
           const spec = tokenStringValue(tokens[i + 2]);
+          if (
+            options?.filePath !== undefined &&
+            options.filePath.length > 0 &&
+            isSelfModuleSpecifier(spec, options.filePath)
+          ) {
+            pushEvasion(`self-require "${spec}" of current module refused`);
+          }
           recordSpecifier(spec, "require(...)", true);
+          if (spec.startsWith("./") || spec.startsWith("../") || isLikelyPathAliasSpecifier(spec)) {
+            const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
+            const isAssignedBinding = isLocalBindingBeforeEq(eqLookupIdx);
+            const isDestructuredObj =
+              tokens[eqLookupIdx]?.text === "=" &&
+              tokens[eqLookupIdx - 1]?.text === "}" &&
+              (() => {
+                for (let b = eqLookupIdx - 2; b >= 0; b--) {
+                  if (tokens[b]?.text === "}") break;
+                  if (tokens[b]?.text === "...") return false;
+                  if (tokens[b]?.text === "{") {
+                    const kw = tokens[b - 1]?.text;
+                    return kw === "const" || kw === "let" || kw === "var";
+                  }
+                }
+                return false;
+              })();
+            let afterReqCall = closeP + 1;
+            let beforeReqStart = isModuleDotRequire ? i - 3 : i - 1;
+            while (tokens[beforeReqStart]?.text === "(" && tokens[afterReqCall]?.text === ")") {
+              beforeReqStart--;
+              afterReqCall++;
+            }
+            const isPlainDotRead =
+              tokens[afterReqCall]?.text === "." &&
+              tokens[afterReqCall + 1]?.kind === "id" &&
+              !isAssignmentOrUpdateAfter(tokens, afterReqCall + 1) &&
+              tokens[beforeReqStart]?.text !== "delete";
+            const prevStmtTok = tokens[beforeReqStart]?.text;
+            const nextStmtTok = tokens[afterReqCall]?.text;
+            const isStandaloneSideEffectRequire =
+              (prevStmtTok === undefined ||
+                prevStmtTok === ";" ||
+                prevStmtTok === "{" ||
+                prevStmtTok === "}") &&
+              (nextStmtTok === undefined ||
+                nextStmtTok === ";" ||
+                nextStmtTok === "}" ||
+                nextStmtTok === "const" ||
+                nextStmtTok === "let" ||
+                nextStmtTok === "var" ||
+                nextStmtTok === "function" ||
+                nextStmtTok === "class" ||
+                nextStmtTok === "export" ||
+                nextStmtTok === "import" ||
+                nextStmtTok === "exports" ||
+                nextStmtTok === "module");
+            if (
+              !isAssignedBinding &&
+              !isDestructuredObj &&
+              !isPlainDotRead &&
+              !isStandaloneSideEffectRequire
+            ) {
+              escapedLocalModuleSpecifiers.add(spec);
+            }
+          }
           if (isKnownMachineSpecifier(spec)) {
             const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
             const assignedToVar = isLocalBindingBeforeEq(eqLookupIdx);
@@ -814,6 +883,13 @@ export function collectDefineMachineAliases(
             tokens[rhs + 3]?.text === ")"
           ) {
             const reqSpec = tokenStringValue(tokens[rhs + 2]);
+            if (
+              reqSpec.startsWith("./") ||
+              reqSpec.startsWith("../") ||
+              isLikelyPathAliasSpecifier(reqSpec)
+            ) {
+              localRequiredBindingToSpec.set(lhs, reqSpec);
+            }
             if (isKnownMachineSpecifier(reqSpec)) {
               if (!namespaceNames.has(lhs)) {
                 namespaceNames.add(lhs);
@@ -1660,8 +1736,7 @@ export function collectDefineMachineAliases(
     }
   }
 
-  // Refuse mutating properties on `require("...")` calls or imported/required local or machine module bindings
-  // (e.g. `require("./self.cjs").correlateRun = ...` or `const a = require("./a.cjs"); a.correlateRun = ...`)
+  // Refuse mutating or deleting properties on `require("...")` / `module.require("...")` calls or imported/required module bindings
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (!tok || typeIndices.has(i)) continue;
@@ -1672,35 +1747,85 @@ export function collectDefineMachineAliases(
       tokens[i + 3]?.text === ")"
     ) {
       let afterCall = i + 4;
-      if (tokens[i - 1]?.text === "(" && tokens[afterCall]?.text === ")") afterCall++;
+      const isModReq =
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
+        tokens[i - 2]?.kind === "id";
+      let beforeStart = isModReq ? i - 3 : i - 1;
+      while (tokens[beforeStart]?.text === "(" && tokens[afterCall]?.text === ")") {
+        beforeStart--;
+        afterCall++;
+      }
       if (
         (tokens[afterCall]?.text === "." || tokens[afterCall]?.text === "?.") &&
         tokens[afterCall + 1]?.kind === "id" &&
-        tokens[afterCall + 2]?.text === "=" &&
-        tokens[afterCall + 3]?.text !== "="
+        (isAssignmentOrUpdateAfter(tokens, afterCall + 1) || tokens[beforeStart]?.text === "delete")
       ) {
         pushEvasion("mutating property on require(...) module object refused");
       } else if (tokens[afterCall]?.text === "[") {
         const closeB = findMatchingIndex(tokens, afterCall, "[", "]");
-        if (closeB !== -1 && tokens[closeB + 1]?.text === "=" && tokens[closeB + 2]?.text !== "=") {
+        if (
+          closeB !== -1 &&
+          (isAssignmentOrUpdateAfter(tokens, closeB) || tokens[beforeStart]?.text === "delete")
+        ) {
           pushEvasion("mutating computed property on require(...) module object refused");
         }
       }
     } else if (
       tok.kind === "id" &&
+      !declarationIndices.has(i) &&
       tokens[i - 1]?.text !== "." &&
       tokens[i - 1]?.text !== "?." &&
       (namespaceNames.has(tok.text) ||
         starNamespaceNames.has(tok.text) ||
-        defaultImportNames.has(tok.text)) &&
-      (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
-      tokens[i + 2]?.kind === "id" &&
-      tokens[i + 3]?.text === "=" &&
-      tokens[i + 4]?.text !== "="
+        defaultImportNames.has(tok.text))
     ) {
-      pushEvasion(
-        `mutating property "${tokens[i + 2]?.text}" on imported module binding "${tok.text}" refused`,
-      );
+      let afterId = i + 1;
+      let beforeId = i - 1;
+      while (tokens[beforeId]?.text === "(" && tokens[afterId]?.text === ")") {
+        beforeId--;
+        afterId++;
+      }
+      if (
+        (tokens[afterId]?.text === "." || tokens[afterId]?.text === "?.") &&
+        tokens[afterId + 1]?.kind === "id" &&
+        (isAssignmentOrUpdateAfter(tokens, afterId + 1) || tokens[beforeId]?.text === "delete")
+      ) {
+        pushEvasion(
+          `mutating property "${tokens[afterId + 1]?.text}" on imported module binding "${tok.text}" refused`,
+        );
+      } else if (tokens[afterId]?.text === "[") {
+        const closeB = findMatchingIndex(tokens, afterId, "[", "]");
+        if (
+          closeB !== -1 &&
+          (isAssignmentOrUpdateAfter(tokens, closeB) || tokens[beforeId]?.text === "delete")
+        ) {
+          pushEvasion(
+            `mutating computed property on imported module binding "${tok.text}" refused`,
+          );
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok?.kind !== "id" || typeIndices.has(i) || declarationIndices.has(i)) continue;
+    const boundLocalSpec = localRequiredBindingToSpec.get(tok.text);
+    if (boundLocalSpec === undefined) continue;
+    if (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") continue;
+    if (
+      (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",") &&
+      tokens[i + 1]?.text === ":"
+    ) {
+      continue;
+    }
+    const isPlainPropRead =
+      tokens[i + 1]?.text === "." &&
+      tokens[i + 2]?.kind === "id" &&
+      !isAssignmentOrUpdateAfter(tokens, i + 2) &&
+      tokens[i - 1]?.text !== "delete";
+    if (!isPlainPropRead) {
+      escapedLocalModuleSpecifiers.add(boundLocalSpec);
     }
   }
 
@@ -1717,6 +1842,7 @@ export function collectDefineMachineAliases(
     localFunctionNames,
     declarationTokenIndices: declarationIndices,
     localModuleSpecifiers,
+    escapedLocalModuleSpecifiers,
     bareModuleSpecifiers,
     evasionReasons,
   };

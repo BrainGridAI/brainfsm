@@ -1,4 +1,9 @@
-import { MAX_CORRELATION_KEYS, PROTECTED_SET, RUNNER_RESERVED_KEY_SET } from "./scanner-rules.js";
+import {
+  isSelfModuleSpecifier,
+  MAX_CORRELATION_KEYS,
+  PROTECTED_SET,
+  RUNNER_RESERVED_KEY_SET,
+} from "./scanner-rules.js";
 import {
   type CodeToken,
   findMatchingIndex,
@@ -925,7 +930,10 @@ function isVoidZeroPreambleRhs(tokens: readonly CodeToken[], startIdx: number): 
   return tokens[cur]?.text === "void" && tokens[cur + 1]?.text === "0";
 }
 
-export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): ReadonlySet<string> {
+export function collectSingleAssignedCjsExports(
+  tokens: readonly CodeToken[],
+  filePath = "",
+): ReadonlySet<string> {
   const counts = new Map<string, number>();
   const validCjsAssigned = new Set<string>();
   let hasDynamicExportsWrite = false;
@@ -1102,6 +1110,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
     !destructKeyTokens.has(idx);
 
   const isMethodShorthand = (idx: number): boolean => {
+    if (tokens[idx]?.text === "with") return false;
     if (tokens[idx + 1]?.text !== "(") return false;
     const prev = tokens[idx - 1]?.text;
     if (
@@ -1133,15 +1142,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
     ) {
       return true;
     }
-    let chainStart = propIdx - 1;
-    while (
-      chainStart >= 1 &&
-      (tokens[chainStart]?.text === "." || tokens[chainStart]?.text === "?.") &&
-      (tokens[chainStart - 1]?.kind === "id" || tokens[chainStart - 1]?.text === "this")
-    ) {
-      chainStart -= 2;
-    }
-    return isPrefixUpdateBefore(tokens, chainStart + 1);
+    return isPrefixUpdateBefore(tokens, findMemberChainStart(tokens, propIdx));
   };
 
   for (let i = 0; i < tokens.length; i++) {
@@ -1192,9 +1193,25 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
     ) {
       hasDynamicExportsWrite = true;
     }
-    // Refuse trusting `exports.<id>` if `assign`, `defineProperties`, `deleteProperty`, or `setPrototypeOf` can mutate exports dynamically
+    // Refuse trusting `exports.<id>` on self-`require` or non-literal `require(...)` / `module.require(...)`
+    if (
+      isId &&
+      t === "require" &&
+      tokens[i + 1]?.text === "(" &&
+      (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module") &&
+      tokens[i - 1]?.text !== "?."
+    ) {
+      const closeReq = findMatchingIndex(tokens, i + 1, "(", ")");
+      if (closeReq !== i + 3 || tokens[i + 2]?.kind !== "str") {
+        hasDynamicExportsWrite = true;
+      } else if (isSelfModuleSpecifier(tokenStringValue(tokens[i + 2]), filePath)) {
+        hasDynamicExportsWrite = true;
+      }
+    }
+    // Refuse trusting `exports.<id>` if `assign`, `_extend`, `defineProperties`, `deleteProperty`, or `setPrototypeOf` can mutate exports dynamically
     if (
       sv === "assign" ||
+      sv === "_extend" ||
       sv === "defineProperties" ||
       sv === "deleteProperty" ||
       sv === "setPrototypeOf"
@@ -1261,6 +1278,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
         if (
           closeB !== -1 &&
           (isAssignmentOrUpdateAfter(tokens, closeB) ||
+            isPrefixUpdateBefore(tokens, findMemberChainStart(tokens, closeB)) ||
             destructTargetTokens.has(closeB) ||
             forInOfTargetTokens.has(closeB))
         ) {
@@ -1728,12 +1746,13 @@ function parseArrowProjectionFromRhs(
 export function parseExportedProjections(
   tokens: readonly CodeToken[],
   allowCompiledModuleExports = false,
+  precomputedCjsSingleExports?: ReadonlySet<string>,
 ): ReadonlyMap<string, ExportedProjectionInfo> {
   const projections = new Map<string, ExportedProjectionInfo>();
   const locallyExportedNames = new Set<string>();
   const importedBindingNames = new Set<string>();
   const cjsSingleExports = allowCompiledModuleExports
-    ? collectSingleAssignedCjsExports(tokens)
+    ? (precomputedCjsSingleExports ?? collectSingleAssignedCjsExports(tokens))
     : new Set<string>();
 
   let moduleExportsWriteCount = 0;
@@ -2546,7 +2565,80 @@ function unwrapAssignmentTargetLeft(tokens: readonly CodeToken[], idx: number): 
   return p;
 }
 
+const LHS_NON_CALL_PREFIX_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "throw",
+  "yield",
+  "await",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "in",
+  "of",
+  "case",
+  "if",
+  "while",
+  "for",
+  "switch",
+  "catch",
+  "with",
+]);
+
+function findMatchingOpenBracketBefore(tokens: readonly CodeToken[], closeIdx: number): number {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    const t = tokens[i]?.text;
+    if (t === "]") depth++;
+    else if (t === "[") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findMemberChainStart(tokens: readonly CodeToken[], endIdx: number): number {
+  let cur = endIdx;
+  while (cur >= 0) {
+    while (cur >= 0 && tokens[cur]?.text === "!") cur--;
+    if (tokens[cur]?.text === "]") {
+      const openB = findMatchingOpenBracketBefore(tokens, cur);
+      if (openB <= 0) break;
+      cur = openB - 1;
+      if (tokens[cur]?.text === "?.") cur--;
+      continue;
+    }
+    if (tokens[cur]?.text === ")") {
+      const openP = findMatchingOpenParenBefore(tokens, cur);
+      if (openP === -1) break;
+      const prev = tokens[openP - 1];
+      if (
+        prev !== undefined &&
+        ((prev.kind === "id" && !LHS_NON_CALL_PREFIX_KEYWORDS.has(prev.text)) ||
+          prev.text === ")" ||
+          prev.text === "]" ||
+          prev.text === "!" ||
+          prev.text === "?.")
+      ) {
+        cur = openP - 1;
+        if (tokens[cur]?.text === "?.") cur--;
+        continue;
+      }
+      cur = openP;
+      continue;
+    }
+    if (cur >= 2 && (tokens[cur - 1]?.text === "." || tokens[cur - 1]?.text === "?.")) {
+      cur -= 2;
+      continue;
+    }
+    break;
+  }
+  return Math.max(0, cur);
+}
+
 function unwrapAssignmentTargetRight(tokens: readonly CodeToken[], idx: number): number {
+  const chainStart = findMemberChainStart(tokens, idx);
   let k = idx + 1;
   while (k < tokens.length) {
     const t = tokens[k]?.text ?? "";
@@ -2594,7 +2686,7 @@ function unwrapAssignmentTargetRight(tokens: readonly CodeToken[], idx: number):
     }
     if (t === ")") {
       const openP = findMatchingOpenParenBefore(tokens, k);
-      if (openP !== -1 && openP < idx && isPureLhsWrapperPrefix(tokens, openP, idx)) {
+      if (openP !== -1 && openP < chainStart && isPureLhsWrapperPrefix(tokens, openP, chainStart)) {
         k++;
         continue;
       }
