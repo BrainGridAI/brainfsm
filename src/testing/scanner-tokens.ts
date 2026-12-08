@@ -718,12 +718,52 @@ const CLASS_HEADER_STOP_KEYWORDS: ReadonlySet<string> = new Set([
   "export",
 ]);
 
+function findBalancedOpenAngle(tokens: readonly CodeToken[], closeIdx: number): number {
+  if (tokens[closeIdx]?.kind !== "punc" || tokens[closeIdx]?.text !== ">") return -1;
+  const brackets = getBracketLookupTable(tokens);
+  let ad = 0;
+  for (let j = closeIdx; j >= 0; j--) {
+    if (tokens[j]?.kind !== "punc") continue;
+    const t = tokens[j]?.text;
+    if (t === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (t === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (t === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (t === ";" || t === "{" || t === "(" || t === "[") return -1;
+    if (t === ">") ad++;
+    else if (t === "<") {
+      ad--;
+      if (ad === 0) return skipBalancedAngleBrackets(tokens, j) === closeIdx + 1 ? j : -1;
+    }
+  }
+  return -1;
+}
+
 function isClosingNonCastGenericAnglesAt(tokens: readonly CodeToken[], closeIdx: number): boolean {
-  if (!closesBalancedAngleBrackets(tokens, closeIdx)) return false;
-  const openAngle = stepBackPastAngleBrackets(tokens, closeIdx);
+  const openAngle = findBalancedOpenAngle(tokens, closeIdx);
   if (openAngle <= 0) return false;
   const beforeAngle = tokens[openAngle - 1];
   if (!beforeAngle) return false;
+  const angleAtLineEnd = Boolean(tokens[closeIdx + 1]?.lineBreakBefore);
+  if (beforeAngle.kind === "str" || beforeAngle.kind === "num") return angleAtLineEnd;
+  if (beforeAngle.text === "}" && !angleAtLineEnd) return false;
+  if (beforeAngle.kind === "id" && (beforeAngle.text === "yield" || beforeAngle.text === "await")) {
+    return true;
+  }
   const beforeAngleWasProp =
     beforeAngle.kind === "id" &&
     (tokens[openAngle - 2]?.text === "." ||
@@ -796,7 +836,11 @@ function isBraceExprPrefixAt(
               !(beforeBang.text === ">" && isClosingNonCastGenericAnglesAt(tokens, bangStart - 1))
             : beforeBang.kind === "id" &&
               !beforeBangWasProp &&
-              REAL_EXPR_PREFIX_KEYWORDS.has(beforeBang.text)));
+              REAL_EXPR_PREFIX_KEYWORDS.has(beforeBang.text) &&
+              !(
+                (beforeBang.text === "yield" || beforeBang.text === "await") &&
+                tokens[prefixIdx + 1]?.lineBreakBefore
+              )));
       if (!isPrefixBeforeBang) return false;
     }
   }
@@ -871,7 +915,22 @@ function canEndBraceExprBeforeTypeAssertion(
       const o = brackets.closeBrace[j] ?? -1;
       if (o === -1) break;
       if (ad === 0) {
-        if (j !== openBrace - 1 && tokens[j + 1]?.text !== "implements") break;
+        let afterHeritage = j + 1;
+        while (afterHeritage < openBrace) {
+          if (tokens[afterHeritage]?.text === "<") {
+            const skipped = skipBalancedAngleBrackets(tokens, afterHeritage);
+            if (skipped > afterHeritage) {
+              afterHeritage = skipped;
+              continue;
+            }
+          }
+          if (tokens[afterHeritage]?.text === "!") {
+            afterHeritage++;
+            continue;
+          }
+          break;
+        }
+        if (afterHeritage !== openBrace && tokens[afterHeritage]?.text !== "implements") break;
         let inner = o - 1;
         if (tokens[inner]?.text === ">") {
           const oa = stepBackPastAngleBrackets(tokens, inner);
@@ -927,7 +986,6 @@ function canEndBraceExprBeforeTypeAssertion(
         jt === "*" ||
         jt === "/" ||
         jt === "%" ||
-        jt === "!" ||
         jt === "~" ||
         jt === "|" ||
         jt === "&" ||
@@ -1090,6 +1148,7 @@ function canEndExprBeforeTypeAssertionAt(
     return closesBalancedAngleBrackets(tokens, idx);
   }
   if (tok.text === "!" && idx > 0) {
+    if (tok.lineBreakBefore) return false;
     return canEndExprBeforeTypeAssertionAt(tokens, idx - 1, nextAfterOpTok);
   }
   if (tok.kind === "id") {

@@ -5674,6 +5674,13 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "type-bang.cts": `const as = (v: unknown) => v\nlet type: number | undefined = 0\ntype!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
             "cls-ext-cls.cts": `const as = (v: unknown) => v\nclass A extends class {} {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
           },
+          "r61-brace-or-literal-instantiation-and-heritage-type-args-before-as": {
+            "machine.cjs": `require("./fn-inst.cts")\nrequire("./cls-inst.cts")\nrequire("./her-targs.cts")\nrequire("./sloppy-yield.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "fn-inst.cts": `const as = (v: unknown) => v\nconst F = function <T>(v?: T) { return v }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid F\n`,
+            "cls-inst.cts": `const as = (v: unknown) => v\nconst C = class <T> { v?: T }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
+            "her-targs.cts": `const as = (v: unknown) => v\nclass A extends class <T> { v?: T }<number> {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
+            "sloppy-yield.ts": `const as = (v: unknown) => v\nvar yield = <T,>(v?: T) => v\nyield<number>\n{} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });
