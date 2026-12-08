@@ -2618,10 +2618,177 @@ function isClassOrObjectMethodHeader(
   return false;
 }
 
+const STRICT_DISALLOWED_CLASS_NAMES = new Set([
+  "extends",
+  "implements",
+  "static",
+  "let",
+  "const",
+  "var",
+  "function",
+  "class",
+  "return",
+  "if",
+  "else",
+  "for",
+  "while",
+  "do",
+  "switch",
+  "case",
+  "default",
+  "try",
+  "catch",
+  "finally",
+  "throw",
+  "new",
+  "delete",
+  "typeof",
+  "void",
+  "in",
+  "instanceof",
+  "this",
+  "super",
+  "import",
+  "export",
+  "yield",
+  "await",
+  "with",
+  "debugger",
+  "enum",
+  "interface",
+  "package",
+  "private",
+  "protected",
+  "public",
+  "null",
+  "true",
+  "false",
+]);
+
+const FIELD_INIT_LINE_START_CONTINUATIONS = new Set([
+  ".",
+  "?.",
+  "+",
+  "-",
+  "/",
+  "%",
+  "&",
+  "|",
+  "^",
+  "?",
+  ":",
+  "=",
+  "<",
+  ">",
+  "in",
+  "instanceof",
+  "as",
+  "satisfies",
+]);
+
+interface ClassOrObjBraceFrame {
+  readonly kind: "class" | "obj" | "block";
+  readonly parenDepth: number;
+  readonly bracketDepth: number;
+  inFieldInit: boolean;
+  inFieldTypeAssertion: boolean;
+  fieldTypeAngleDepth: number;
+  ternaryDepth: number;
+  inDecorator: boolean;
+}
+
+function advanceClassMemberFieldState(
+  tokens: readonly CodeToken[],
+  idx: number,
+  frame: ClassOrObjBraceFrame,
+  isJsOnlyFile: boolean,
+): void {
+  const t = tokens[idx]?.text ?? "";
+  if (frame.inFieldInit) {
+    if (t === ";") {
+      frame.inFieldInit = false;
+      frame.inFieldTypeAssertion = false;
+      frame.ternaryDepth = 0;
+      frame.inDecorator = false;
+      return;
+    }
+    if (tokens[idx]?.lineBreakBefore && !frame.inDecorator && frame.ternaryDepth === 0) {
+      const prevText = tokens[idx - 1]?.text ?? "";
+      if (frame.inFieldTypeAssertion) {
+        if (prevText !== "|" && prevText !== "&" && t !== "|" && t !== "&") {
+          frame.inFieldInit = false;
+          frame.inFieldTypeAssertion = false;
+        }
+      } else if (
+        !doesTokenForceLineContinuation(tokens, idx - 1) &&
+        !FIELD_INIT_LINE_START_CONTINUATIONS.has(t)
+      ) {
+        frame.inFieldInit = false;
+      }
+    }
+    if (!frame.inFieldInit) {
+      frame.fieldTypeAngleDepth = 0;
+    } else {
+      if (t === "@") {
+        frame.inDecorator = true;
+      } else if (frame.inDecorator && (t === "class" || t === "{")) {
+        frame.inDecorator = false;
+      }
+      if (
+        !isJsOnlyFile &&
+        (t === "as" || t === "satisfies") &&
+        tokens[idx - 1]?.text !== "." &&
+        tokens[idx - 1]?.text !== "?." &&
+        tokens[idx - 1]?.text !== "#"
+      ) {
+        frame.inFieldTypeAssertion = true;
+      } else if (frame.inFieldTypeAssertion) {
+        const nextText = tokens[idx + 1]?.text ?? "";
+        if (
+          (t === "&" && nextText === "&") ||
+          (t === "|" && nextText === "|") ||
+          (t === "?" && nextText === "?") ||
+          t === "+" ||
+          t === "-" ||
+          t === "*" ||
+          t === "/" ||
+          t === "%" ||
+          t === "," ||
+          (t === ":" && frame.ternaryDepth > 0)
+        ) {
+          frame.inFieldTypeAssertion = false;
+        }
+      }
+      if (!frame.inFieldTypeAssertion) {
+        const nextText = tokens[idx + 1]?.text ?? "";
+        if (t === "?" && nextText !== "?" && nextText !== ".") {
+          frame.ternaryDepth++;
+        } else if (t === ":" && frame.ternaryDepth > 0) {
+          frame.ternaryDepth--;
+        }
+      }
+      return;
+    }
+  }
+
+  if (t === ";") {
+    frame.fieldTypeAngleDepth = 0;
+  } else if (t === "<" && skipBalancedAngleBrackets(tokens, idx) > idx) {
+    frame.fieldTypeAngleDepth++;
+  } else if (t === ">" && frame.fieldTypeAngleDepth > 0) {
+    frame.fieldTypeAngleDepth--;
+  } else if (frame.fieldTypeAngleDepth === 0 && t === "=" && tokens[idx + 1]?.text !== "=") {
+    frame.inFieldInit = true;
+    frame.inFieldTypeAssertion = false;
+    frame.ternaryDepth = 0;
+    frame.inDecorator = false;
+  }
+}
+
 function findClassBodyOpenBrace(
   tokens: readonly CodeToken[],
   classIdx: number,
-  atDirectClassOrObjMember: boolean,
+  atDirectObjMember: boolean,
   isJsOnlyFile = false,
 ): number {
   const immediatePrev = tokens[classIdx - 1]?.text ?? "";
@@ -2636,7 +2803,7 @@ function findClassBodyOpenBrace(
     beforeClassIdx = next;
   }
 
-  if (atDirectClassOrObjMember) {
+  if (atDirectObjMember) {
     const prevTok = tokens[beforeClassIdx];
     const prev = prevTok?.text ?? "";
     const beforePrev = tokens[beforeClassIdx - 1]?.text ?? "";
@@ -2663,24 +2830,28 @@ function findClassBodyOpenBrace(
     }
   }
   let cur = classIdx + 1;
-  if (
-    tokens[cur]?.kind === "id" &&
-    tokens[cur]?.text !== "extends" &&
-    tokens[cur]?.text !== "implements"
-  ) {
+  if (tokens[cur]?.kind === "id" && !STRICT_DISALLOWED_CLASS_NAMES.has(tokens[cur]?.text ?? "")) {
     cur++;
   }
   cur = skipBalancedAngleBrackets(tokens, cur);
   const hdrTok = tokens[cur]?.text ?? "";
   if (hdrTok === "{") return cur;
   if (hdrTok !== "extends" && hdrTok !== "implements") return -1;
+  if (hdrTok === "extends" && tokens[cur + 1]?.text === "(" && tokens[cur + 2]?.text === ")") {
+    return -1;
+  }
   cur++;
   let bd = 0;
   let ad = 0;
   while (cur < tokens.length) {
     const bt = tokens[cur]?.text ?? "";
     if (bd === 0 && ad === 0) {
-      if (bt === "class") {
+      if (
+        bt === "class" &&
+        tokens[cur - 1]?.text !== "." &&
+        tokens[cur - 1]?.text !== "?." &&
+        tokens[cur - 1]?.text !== "#"
+      ) {
         const innerOpen = findClassBodyOpenBrace(tokens, cur, false, isJsOnlyFile);
         if (innerOpen === -1) return -1;
         const innerClose = findMatchingIndex(tokens, innerOpen, "{", "}");
@@ -2766,11 +2937,7 @@ export function collectParamListSpans(
   isJsOnlyFile = false,
 ): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  const braceStack: Array<{
-    readonly kind: "classOrObj" | "block";
-    readonly parenDepth: number;
-    readonly bracketDepth: number;
-  }> = [];
+  const braceStack: ClassOrObjBraceFrame[] = [];
   const classBodyOpenBraces = new Set<number>();
   let totalParenDepth = 0;
   let totalBracketDepth = 0;
@@ -2778,11 +2945,28 @@ export function collectParamListSpans(
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text ?? "";
     const topBrace = braceStack[braceStack.length - 1];
-    const atDirectClassOrObjMember =
-      topBrace?.kind === "classOrObj" &&
+    const atSameParenBracket =
+      topBrace !== undefined &&
       totalParenDepth === topBrace.parenDepth &&
       totalBracketDepth === topBrace.bracketDepth;
+    const atDirectClassMember = topBrace?.kind === "class" && atSameParenBracket;
+    const atDirectObjMember = topBrace?.kind === "obj" && atSameParenBracket;
+    const atDirectClassOrObjMember = atDirectClassMember || atDirectObjMember;
+    if (
+      atDirectClassMember &&
+      t !== "{" &&
+      t !== "}" &&
+      t !== "(" &&
+      t !== ")" &&
+      t !== "[" &&
+      t !== "]"
+    ) {
+      advanceClassMemberFieldState(tokens, i, topBrace, isJsOnlyFile);
+    }
     if (t === "class") {
+      if (atDirectClassMember && !topBrace.inFieldInit) {
+        continue;
+      }
       const openClassBrace = findClassBodyOpenBrace(
         tokens,
         i,
@@ -2797,16 +2981,28 @@ export function collectParamListSpans(
     if (t === "{") {
       if (classBodyOpenBraces.has(i)) {
         braceStack.push({
-          kind: "classOrObj",
+          kind: "class",
           parenDepth: totalParenDepth,
           bracketDepth: totalBracketDepth,
+          inFieldInit: false,
+          inFieldTypeAssertion: false,
+          fieldTypeAngleDepth: 0,
+          ternaryDepth: 0,
+          inDecorator: false,
         });
       } else {
-        const isObjLiteral = isObjectLiteralOpenBrace(tokens, i, topBrace?.kind);
+        const enclosingKind =
+          topBrace?.kind === "class" || topBrace?.kind === "obj" ? "classOrObj" : topBrace?.kind;
+        const isObjLiteral = isObjectLiteralOpenBrace(tokens, i, enclosingKind);
         braceStack.push({
-          kind: isObjLiteral ? "classOrObj" : "block",
+          kind: isObjLiteral ? "obj" : "block",
           parenDepth: totalParenDepth,
           bracketDepth: totalBracketDepth,
+          inFieldInit: false,
+          inFieldTypeAssertion: false,
+          fieldTypeAngleDepth: 0,
+          ternaryDepth: 0,
+          inDecorator: false,
         });
       }
       continue;
@@ -3033,11 +3229,7 @@ export function collectNonArrowFunctionBodiesAndBraces(
 } {
   const bodySpans: Array<readonly [number, number]> = [];
   const classOrObjBraces = new Set<number>();
-  const braceStack: Array<{
-    readonly kind: "classOrObj" | "block";
-    readonly parenDepth: number;
-    readonly bracketDepth: number;
-  }> = [];
+  const braceStack: ClassOrObjBraceFrame[] = [];
   const classBodyOpenBraces = new Set<number>();
   let totalParenDepth = 0;
   let totalBracketDepth = 0;
@@ -3045,11 +3237,28 @@ export function collectNonArrowFunctionBodiesAndBraces(
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text ?? "";
     const topBrace = braceStack[braceStack.length - 1];
-    const atDirectClassOrObjMember =
-      topBrace?.kind === "classOrObj" &&
+    const atSameParenBracket =
+      topBrace !== undefined &&
       totalParenDepth === topBrace.parenDepth &&
       totalBracketDepth === topBrace.bracketDepth;
+    const atDirectClassMember = topBrace?.kind === "class" && atSameParenBracket;
+    const atDirectObjMember = topBrace?.kind === "obj" && atSameParenBracket;
+    const atDirectClassOrObjMember = atDirectClassMember || atDirectObjMember;
+    if (
+      atDirectClassMember &&
+      t !== "{" &&
+      t !== "}" &&
+      t !== "(" &&
+      t !== ")" &&
+      t !== "[" &&
+      t !== "]"
+    ) {
+      advanceClassMemberFieldState(tokens, i, topBrace, isJsOnlyFile);
+    }
     if (t === "class") {
+      if (atDirectClassMember && !topBrace.inFieldInit) {
+        continue;
+      }
       const openClassBrace = findClassBodyOpenBrace(
         tokens,
         i,
@@ -3064,17 +3273,29 @@ export function collectNonArrowFunctionBodiesAndBraces(
     if (t === "{") {
       if (classBodyOpenBraces.has(i)) {
         braceStack.push({
-          kind: "classOrObj",
+          kind: "class",
           parenDepth: totalParenDepth,
           bracketDepth: totalBracketDepth,
+          inFieldInit: false,
+          inFieldTypeAssertion: false,
+          fieldTypeAngleDepth: 0,
+          ternaryDepth: 0,
+          inDecorator: false,
         });
         classOrObjBraces.add(i);
       } else {
-        const isObjLiteral = isObjectLiteralOpenBrace(tokens, i, topBrace?.kind);
+        const enclosingKind =
+          topBrace?.kind === "class" || topBrace?.kind === "obj" ? "classOrObj" : topBrace?.kind;
+        const isObjLiteral = isObjectLiteralOpenBrace(tokens, i, enclosingKind);
         braceStack.push({
-          kind: isObjLiteral ? "classOrObj" : "block",
+          kind: isObjLiteral ? "obj" : "block",
           parenDepth: totalParenDepth,
           bracketDepth: totalBracketDepth,
+          inFieldInit: false,
+          inFieldTypeAssertion: false,
+          fieldTypeAngleDepth: 0,
+          ternaryDepth: 0,
+          inDecorator: false,
         });
         if (isObjLiteral) classOrObjBraces.add(i);
       }

@@ -460,6 +460,8 @@ export function collectTypeTokenIndices(
     return false;
   };
 
+  const nonExprClassIndices = new Set<number>();
+
   for (let i = 0; i < n; i++) {
     const t = tokens[i]?.text;
     const prev = tokens[i - 1]?.text;
@@ -538,24 +540,47 @@ export function collectTypeTokenIndices(
       }
     }
 
-    if (t === "class" && prev !== "." && prev !== "?." && prev !== "#") {
-      let openClass = i + 1;
-      if (
-        tokens[openClass]?.kind === "id" &&
-        tokens[openClass]?.text !== "extends" &&
-        tokens[openClass]?.text !== "implements"
-      ) {
-        openClass++;
-      }
-      if (tokens[openClass]?.text === "<") {
-        const afterGen = skipBalancedAngleBrackets(tokens, openClass);
-        if (afterGen > openClass) {
-          for (let g = openClass; g < afterGen; g++) typeIndices.add(g);
-          openClass = afterGen;
+    if (
+      t === "class" &&
+      !nonExprClassIndices.has(i) &&
+      prev !== "." &&
+      prev !== "?." &&
+      prev !== "#"
+    ) {
+      const findTsClassOpenBrace = (classIdx: number): number => {
+        let cur = classIdx + 1;
+        if (
+          tokens[cur]?.kind === "id" &&
+          tokens[cur]?.text !== "extends" &&
+          tokens[cur]?.text !== "implements" &&
+          tokens[cur]?.text !== "static"
+        ) {
+          cur++;
         }
-      }
-      if (tokens[openClass]?.text === "extends" || tokens[openClass]?.text === "implements") {
-        let scanExt = openClass + 1;
+        const genStart = cur;
+        let genEnd = cur;
+        if (tokens[cur]?.text === "<") {
+          const afterGen = skipBalancedAngleBrackets(tokens, cur);
+          if (afterGen > cur) {
+            genEnd = afterGen;
+            cur = afterGen;
+          }
+        }
+        const hdrTok = tokens[cur]?.text ?? "";
+        if (hdrTok !== "{" && hdrTok !== "extends" && hdrTok !== "implements") {
+          return -1;
+        }
+        if (
+          hdrTok === "extends" &&
+          tokens[cur + 1]?.text === "(" &&
+          tokens[cur + 2]?.text === ")"
+        ) {
+          return -1;
+        }
+        for (let g = genStart; g < genEnd; g++) typeIndices.add(g);
+        if (hdrTok === "{") return cur;
+
+        let scanExt = cur + 1;
         while (
           scanExt < n &&
           tokens[scanExt]?.text !== ";" &&
@@ -563,15 +588,80 @@ export function collectTypeTokenIndices(
           tokens[scanExt]?.text !== "="
         ) {
           const st = tokens[scanExt]?.text ?? "";
+          if (
+            st === "class" &&
+            tokens[scanExt - 1]?.text !== "." &&
+            tokens[scanExt - 1]?.text !== "?." &&
+            tokens[scanExt - 1]?.text !== "#"
+          ) {
+            const innerOpen = findTsClassOpenBrace(scanExt);
+            if (innerOpen === -1) return -1;
+            const innerClose = findMatchingIndex(tokens, innerOpen, "{", "}");
+            if (innerClose === -1) return -1;
+            scanExt = innerClose + 1;
+            continue;
+          }
+          if (
+            st === "function" &&
+            tokens[scanExt - 1]?.text !== "." &&
+            tokens[scanExt - 1]?.text !== "?." &&
+            tokens[scanExt - 1]?.text !== "#"
+          ) {
+            let fCur = scanExt + 1;
+            if (tokens[fCur]?.text === "*") fCur++;
+            if (tokens[fCur]?.kind === "id") fCur++;
+            if (tokens[fCur]?.text === "<") {
+              const afterFnGen = skipBalancedAngleBrackets(tokens, fCur);
+              if (afterFnGen > fCur) fCur = afterFnGen;
+            }
+            if (tokens[fCur]?.text !== "(") return -1;
+            const closeFP = findMatchingIndex(tokens, fCur, "(", ")");
+            if (closeFP === -1) return -1;
+            let fBody = closeFP + 1;
+            if (tokens[fBody]?.text === ":") {
+              let fbd = 0;
+              let fpd = 0;
+              let fkd = 0;
+              let fad = 0;
+              fBody++;
+              while (fBody < n) {
+                const ft = tokens[fBody]?.text ?? "";
+                if (fbd === 0 && fpd === 0 && fkd === 0 && fad === 0 && ft === "{") {
+                  const prevFt = tokens[fBody - 1]?.text ?? "";
+                  if (prevFt !== ":" && prevFt !== "|" && prevFt !== "&") break;
+                }
+                if (ft === "{") fbd++;
+                else if (ft === "}") {
+                  if (fbd === 0) return -1;
+                  fbd--;
+                } else if (ft === "(") fpd++;
+                else if (ft === ")") {
+                  if (fpd === 0) return -1;
+                  fpd--;
+                } else if (ft === "[") fkd++;
+                else if (ft === "]") {
+                  if (fkd === 0) return -1;
+                  fkd--;
+                } else if (ft === "<" && skipBalancedAngleBrackets(tokens, fBody) > fBody) fad++;
+                else if (ft === ">" && fad > 0) fad--;
+                fBody++;
+              }
+            }
+            if (tokens[fBody]?.text !== "{") return -1;
+            const fnClose = findMatchingIndex(tokens, fBody, "{", "}");
+            if (fnClose === -1) return -1;
+            scanExt = fnClose + 1;
+            continue;
+          }
           if (st === "(") {
             const closeP = findMatchingIndex(tokens, scanExt, "(", ")");
-            if (closeP === -1) break;
+            if (closeP === -1) return -1;
             scanExt = closeP + 1;
             continue;
           }
           if (st === "[") {
             const closeK = findMatchingIndex(tokens, scanExt, "[", "]");
-            if (closeK === -1) break;
+            if (closeK === -1) return -1;
             scanExt = closeK + 1;
             continue;
           }
@@ -585,53 +675,100 @@ export function collectTypeTokenIndices(
           }
           if (st === "{") {
             const beforeSt = tokens[scanExt - 1]?.text ?? "";
-            if (
-              beforeSt === "class" ||
-              beforeSt === "extends" ||
-              (tokens[scanExt - 2]?.text === "class" && tokens[scanExt - 1]?.kind === "id")
-            ) {
-              const innerClose = findMatchingIndex(tokens, scanExt, "{", "}");
-              if (innerClose === -1) break;
-              scanExt = innerClose + 1;
+            if (beforeSt === "extends") {
+              const objClose = findMatchingIndex(tokens, scanExt, "{", "}");
+              if (objClose === -1) return -1;
+              scanExt = objClose + 1;
               continue;
             }
-            break;
+            return beforeSt !== "implements" &&
+              beforeSt !== ":" &&
+              beforeSt !== "|" &&
+              beforeSt !== "&"
+              ? scanExt
+              : -1;
           }
           scanExt++;
         }
-        openClass = scanExt;
-      }
-      if (openClass < n && tokens[openClass]?.text === "{") {
+        return -1;
+      };
+      const openClass = findTsClassOpenBrace(i);
+      if (openClass >= 0 && openClass < n && tokens[openClass]?.text === "{") {
         const closeClass = findMatchingIndex(tokens, openClass, "{", "}");
         if (closeClass !== -1) {
           let cbd = 0;
           let cpd = 0;
           let ckd = 0;
           let inFieldInit = false;
+          let inFieldTypeAssertion = false;
+          let inDecorator = false;
           let ternaryDepth = 0;
           for (let m = openClass + 1; m < closeClass; m++) {
             const mt = tokens[m]?.text ?? "";
             if (cbd === 0 && cpd === 0 && ckd === 0 && inFieldInit) {
               if (mt === ";") {
                 inFieldInit = false;
+                inFieldTypeAssertion = false;
+                inDecorator = false;
                 ternaryDepth = 0;
                 continue;
               }
-              if (mt === "?") {
-                ternaryDepth++;
-                continue;
-              }
-              if (mt === ":" && ternaryDepth > 0) {
-                ternaryDepth--;
-                continue;
-              }
               if (
+                !inDecorator &&
                 ternaryDepth === 0 &&
-                hasNewlineBetween(tokens[m - 1], tokens[m]) &&
-                !isExprContinuationToken(tokens[m - 1]?.text) &&
-                !isExprContinuationToken(mt)
+                hasNewlineBetween(tokens[m - 1], tokens[m])
               ) {
-                inFieldInit = false;
+                const prevMt = tokens[m - 1]?.text ?? "";
+                if (inFieldTypeAssertion) {
+                  if (prevMt !== "|" && prevMt !== "&" && mt !== "|" && mt !== "&") {
+                    inFieldInit = false;
+                    inFieldTypeAssertion = false;
+                  }
+                } else if (!isExprContinuationToken(prevMt) && !isExprContinuationToken(mt)) {
+                  inFieldInit = false;
+                }
+              }
+              if (inFieldInit) {
+                if (mt === "@") {
+                  inDecorator = true;
+                } else if (inDecorator && (mt === "class" || mt === "{")) {
+                  inDecorator = false;
+                }
+                if (
+                  (mt === "as" || mt === "satisfies") &&
+                  tokens[m - 1]?.text !== "." &&
+                  tokens[m - 1]?.text !== "?." &&
+                  tokens[m - 1]?.text !== "#"
+                ) {
+                  inFieldTypeAssertion = true;
+                } else if (inFieldTypeAssertion) {
+                  const nextMt = tokens[m + 1]?.text ?? "";
+                  if (
+                    (mt === "&" && nextMt === "&") ||
+                    (mt === "|" && nextMt === "|") ||
+                    (mt === "?" && nextMt === "?") ||
+                    mt === "+" ||
+                    mt === "-" ||
+                    mt === "*" ||
+                    mt === "/" ||
+                    mt === "%" ||
+                    mt === "," ||
+                    (mt === ":" && ternaryDepth > 0)
+                  ) {
+                    inFieldTypeAssertion = false;
+                  }
+                }
+                if (!inFieldTypeAssertion) {
+                  const nextMt = tokens[m + 1]?.text ?? "";
+                  if (mt === "?" && nextMt !== "?" && nextMt !== ".") {
+                    ternaryDepth++;
+                    continue;
+                  }
+                  if (mt === ":" && ternaryDepth > 0) {
+                    ternaryDepth--;
+                    continue;
+                  }
+                }
               }
             }
             if (mt === "{") cbd++;
@@ -641,11 +778,23 @@ export function collectTypeTokenIndices(
             else if (mt === "[") ckd++;
             else if (mt === "]") ckd = Math.max(0, ckd - 1);
             else if (cbd === 0 && cpd === 0 && ckd === 0) {
+              if (!inFieldInit && mt === "class") {
+                nonExprClassIndices.add(m);
+              }
               if (mt === ";") {
                 inFieldInit = false;
+                inFieldTypeAssertion = false;
+                inDecorator = false;
                 ternaryDepth = 0;
-              } else if (mt === "=") {
+              } else if (
+                !inFieldInit &&
+                !typeIndices.has(m) &&
+                mt === "=" &&
+                tokens[m + 1]?.text !== "="
+              ) {
                 inFieldInit = true;
+                inFieldTypeAssertion = false;
+                inDecorator = false;
                 ternaryDepth = 0;
               } else if (!inFieldInit && mt === ":") {
                 const beforeColon = tokens[m - 1]?.text;
