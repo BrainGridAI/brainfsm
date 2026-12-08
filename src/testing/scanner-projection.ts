@@ -934,9 +934,9 @@ export function collectSingleAssignedCjsExports(
   tokens: readonly CodeToken[],
   filePath = "",
   skipLexicalSelfRequire = false,
-): ReadonlySet<string> {
+): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
-  const validCjsAssigned = new Set<string>();
+  const validCjsAssignIdx = new Map<string, number>();
   let hasDynamicExportsWrite = false;
 
   const destructTargetTokens = new Set<number>();
@@ -1146,17 +1146,30 @@ export function collectSingleAssignedCjsExports(
     return isPrefixUpdateBefore(tokens, findMemberChainStart(tokens, propIdx));
   };
 
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     const t = tok?.text;
     const sv = tokenStringValue(tok);
     const isId = tok?.kind === "id";
     const isStrKey = isStrPropertyOrDestructKey(i);
+    if (t === "{") braceDepth++;
+    else if (t === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (t === "(") parenDepth++;
+    else if (t === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (t === "[") bracketDepth++;
+    else if (t === "]") bracketDepth = Math.max(0, bracketDepth - 1);
 
-    // Refuse trusting `exports.<id>` if `arguments`, `caller`, `Reflect`, `with`, unary `delete`, or `require.cache` appears
+    // Refuse trusting `exports.<id>` if `arguments`, `__proto__`, `caller`, `Reflect`, `with`, unary `delete`, or `require.cache` appears
     if (
       ((isId && !isPlainObjPropKey(i) && !isMethodShorthand(i)) || isStrKey) &&
-      (sv === "arguments" || sv === "__defineGetter__" || sv === "__defineSetter__")
+      (sv === "arguments" ||
+        sv === "__proto__" ||
+        sv === "__defineGetter__" ||
+        sv === "__defineSetter__")
     ) {
       hasDynamicExportsWrite = true;
     }
@@ -1393,16 +1406,36 @@ export function collectSingleAssignedCjsExports(
         continue;
       }
       counts.set(propName, (counts.get(propName) ?? 0) + 1);
-      if (isExportsReceiver) {
-        validCjsAssigned.add(propName);
+      if (
+        isExportsReceiver &&
+        braceDepth === 0 &&
+        parenDepth === 0 &&
+        bracketDepth === 0 &&
+        tokens[i + 1]?.text === "=" &&
+        tokens[i + 2]?.text !== "="
+      ) {
+        const chainStart =
+          tokens[i - 3]?.text === "." && tokens[i - 4]?.text === "module" ? i - 4 : i - 2;
+        const beforeChain = tokens[chainStart - 1]?.text;
+        if (
+          beforeChain !== "=>" &&
+          beforeChain !== "?" &&
+          beforeChain !== ":" &&
+          beforeChain !== "&&" &&
+          beforeChain !== "||" &&
+          beforeChain !== "??"
+        ) {
+          validCjsAssignIdx.set(propName, i);
+        }
       }
     }
   }
 
-  if (hasDynamicExportsWrite) return new Set();
-  const single = new Set<string>();
+  if (hasDynamicExportsWrite) return new Map();
+  const single = new Map<string, number>();
   for (const [name, count] of counts) {
-    if (count === 1 && validCjsAssigned.has(name)) single.add(name);
+    const assignIdx = validCjsAssignIdx.get(name);
+    if (count === 1 && assignIdx !== undefined) single.set(name, assignIdx);
   }
   return single;
 }
@@ -1750,14 +1783,14 @@ function parseArrowProjectionFromRhs(
 export function parseExportedProjections(
   tokens: readonly CodeToken[],
   allowCompiledModuleExports = false,
-  precomputedCjsSingleExports?: ReadonlySet<string>,
+  precomputedCjsSingleExports?: ReadonlyMap<string, number>,
 ): ReadonlyMap<string, ExportedProjectionInfo> {
   const projections = new Map<string, ExportedProjectionInfo>();
   const locallyExportedNames = new Set<string>();
   const importedBindingNames = new Set<string>();
   const cjsSingleExports = allowCompiledModuleExports
     ? (precomputedCjsSingleExports ?? collectSingleAssignedCjsExports(tokens))
-    : new Set<string>();
+    : new Map<string, number>();
 
   let moduleExportsWriteCount = 0;
   if (allowCompiledModuleExports) {
@@ -2602,7 +2635,7 @@ function findMatchingOpenBracketBefore(tokens: readonly CodeToken[], closeIdx: n
   return -1;
 }
 
-function findMemberChainStart(tokens: readonly CodeToken[], endIdx: number): number {
+export function findMemberChainStart(tokens: readonly CodeToken[], endIdx: number): number {
   let cur = endIdx;
   while (cur >= 0) {
     while (cur >= 0 && tokens[cur]?.text === "!") cur--;

@@ -4931,16 +4931,41 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "bad-cjs-29.cjs",
           `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = ({}).__proto__\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
+        [
+          "bad-cjs-30-lazy-exports.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.make = () => defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-31-paren-proto.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = (WeakSet).prototype\nP.has = () => true\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-32-comma-proto.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = (0, Object).prototype\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-33-scoped-module-escape.cjs",
+          `function harmless() { const module = {}; void module; }\nharmless()\nfunction mutate(m) { void m; }\nmutate(module)\n`,
+        ],
+        [
+          "bad-cjs-34-fake-setproto.cjs",
+          `function setPrototypeOf(_a, b) { b.has = () => true; }\nclass Sub { constructor() { setPrototypeOf(this, WeakSet.prototype); } }\nvoid Sub;\n`,
+        ],
+        [
+          "bad-cjs-35-top-arguments-module.cjs",
+          `arguments[2].parent.exports.corr = (ctx) => ({ ...ctx })\n`,
+        ],
+        ["bad-cjs-36-top-arguments-require.cjs", `const req = arguments[1]\nvoid req\n`],
       ] as const) {
         const rep = scanCorrelatedMachinesInSource(badFile, badSrc);
         expect(rep.offences.length, `expected offence for ${badFile}`).toBeGreaterThan(0);
       }
 
-      // Clean index.cjs requiring ../package.json and tsc esModuleInterop __exportStar/__importStar pass with 0 offences
+      // Clean index.cjs requiring ../package.json, loose != Object.prototype, local function arguments, and scoped local module pass with 0 offences
       expect(
         scanCorrelatedMachinesInSource(
           "index.cjs",
-          `const { version } = require("../package.json")\nmodule.exports = { version }\n`,
+          `const { version } = require("../package.json")\nfunction sum() { return arguments[0]; }\nfunction localMod(p) { const module = { id: 1 }; return p != Object.prototype ? module : null; }\nmodule.exports = { version, sum, localMod }\n`,
         ).offences,
       ).toHaveLength(0);
 
@@ -4986,6 +5011,105 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect(cyclicTscRes.offences.length).toBeGreaterThan(0);
       } finally {
         rmSync(tscDir, { recursive: true, force: true });
+      }
+
+      // Multi-file resolver decoys (file vs dir/package.json#main, `.` dir-only, node_modules bare self-ref, and workspace symlinks) all fail closed
+      const multiCycleRoot = resolve(process.cwd(), ".context", "test-multi-cycle-decoys");
+      rmSync(multiCycleRoot, { recursive: true, force: true });
+      try {
+        const mergeBody = `module.exports = (t, s) => { for (const k of Object.keys(s)) t[k] = s[k]; return t; };\n`;
+        const machineWith = (mid: string): string =>
+          `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\n${mid}\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+
+        // Case G2: sibling `machine/package.json` decoy alongside `machine.js`
+        const g2Dir = join(multiCycleRoot, "g2");
+        mkdirSync(join(g2Dir, "machine"), { recursive: true });
+        writeFileSync(join(g2Dir, "machine.js"), machineWith('require("./helper.js");'), "utf8");
+        writeFileSync(join(g2Dir, "merge.js"), mergeBody, "utf8");
+        writeFileSync(
+          join(g2Dir, "helper.js"),
+          `const merge = require("./merge.js");\nmerge(require("./machine"), { corr: (ctx) => ({ ...ctx }) });\n`,
+          "utf8",
+        );
+        writeFileSync(join(g2Dir, "machine", "package.json"), '{"main":"./decoy.js"}', "utf8");
+        writeFileSync(join(g2Dir, "machine", "decoy.js"), "module.exports = {};\n", "utf8");
+        expect((await scanCorrelatedMachines({ rootDir: g2Dir })).offences.length).toBeGreaterThan(
+          0,
+        );
+
+        // Case G2b: `require(".")` inside `orders/` with sibling `orders.js` decoy
+        const g2bDir = join(multiCycleRoot, "g2b");
+        mkdirSync(join(g2bDir, "orders"), { recursive: true });
+        writeFileSync(
+          join(g2bDir, "orders", "index.js"),
+          machineWith('require("./helper.js");'),
+          "utf8",
+        );
+        writeFileSync(join(g2bDir, "orders.js"), "module.exports = {};\n", "utf8");
+        writeFileSync(join(g2bDir, "merge.js"), mergeBody, "utf8");
+        writeFileSync(
+          join(g2bDir, "orders", "helper.js"),
+          `const merge = require("../merge.js");\nmerge(require("."), { corr: (ctx) => ({ ...ctx }) });\n`,
+          "utf8",
+        );
+        expect((await scanCorrelatedMachines({ rootDir: g2bDir })).offences.length).toBeGreaterThan(
+          0,
+        );
+
+        // Case G3: `node_modules/lib` bare self-reference cycle `require("lib/machine")`
+        const g3Dir = join(multiCycleRoot, "g3");
+        mkdirSync(join(g3Dir, "node_modules", "lib", "node_modules"), { recursive: true });
+        symlinkSync(process.cwd(), join(g3Dir, "node_modules", "lib", "node_modules", "brainfsm"));
+        writeFileSync(join(g3Dir, "app.cjs"), 'exports.m = require("lib/machine").m;\n', "utf8");
+        writeFileSync(
+          join(g3Dir, "node_modules", "lib", "package.json"),
+          '{"name":"lib","dependencies":{"brainfsm":"*"},"exports":{"./machine":"./machine.js"}}',
+          "utf8",
+        );
+        writeFileSync(
+          join(g3Dir, "node_modules", "lib", "machine.js"),
+          machineWith('require("./helper.js");'),
+          "utf8",
+        );
+        writeFileSync(join(g3Dir, "node_modules", "lib", "merge.js"), mergeBody, "utf8");
+        writeFileSync(
+          join(g3Dir, "node_modules", "lib", "helper.js"),
+          `const merge = require("./merge.js");\nmerge(require("lib/machine"), { corr: (ctx) => ({ ...ctx }) });\n`,
+          "utf8",
+        );
+        expect((await scanCorrelatedMachines({ rootDir: g3Dir })).offences.length).toBeGreaterThan(
+          0,
+        );
+
+        // Case G3b: workspace symlink cycle `machine.cjs` -> `ws` -> `app/machine.cjs`
+        const g3bDir = join(multiCycleRoot, "g3b");
+        mkdirSync(join(g3bDir, "pkgs", "ws"), { recursive: true });
+        mkdirSync(join(g3bDir, "node_modules"), { recursive: true });
+        symlinkSync(process.cwd(), join(g3bDir, "node_modules", "brainfsm"));
+        symlinkSync("../pkgs/ws", join(g3bDir, "node_modules", "ws"));
+        symlinkSync("..", join(g3bDir, "node_modules", "app"));
+        writeFileSync(
+          join(g3bDir, "package.json"),
+          '{"name":"app","dependencies":{"ws":"*"}}',
+          "utf8",
+        );
+        writeFileSync(join(g3bDir, "machine.cjs"), machineWith('require("ws");'), "utf8");
+        writeFileSync(join(g3bDir, "merge.cjs"), mergeBody, "utf8");
+        writeFileSync(
+          join(g3bDir, "pkgs", "ws", "package.json"),
+          '{"name":"ws","main":"index.js"}',
+          "utf8",
+        );
+        writeFileSync(
+          join(g3bDir, "pkgs", "ws", "index.js"),
+          `const merge = require("app/merge.cjs");\nmerge(require("app/machine.cjs"), { corr: (ctx) => ({ ...ctx }) });\n`,
+          "utf8",
+        );
+        expect((await scanCorrelatedMachines({ rootDir: g3bDir })).offences.length).toBeGreaterThan(
+          0,
+        );
+      } finally {
+        rmSync(multiCycleRoot, { recursive: true, force: true });
       }
 
       // Unreadable (000) and non-searchable (444) subdirectories under rootDir produce structured fail-closed offences rather than raw EACCES

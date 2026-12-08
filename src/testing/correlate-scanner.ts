@@ -8,6 +8,7 @@ import { collectDefineMachineAliases } from "./scanner-aliases.js";
 import {
   collectParamListSpans,
   collectSingleAssignedCjsExports,
+  findMemberChainStart,
   isAssignmentOrUpdateAfter,
   isProjectionNameShadowed,
   isPureTypeAssertionTail,
@@ -40,6 +41,7 @@ import {
 import {
   type EnclosingSelfPackage,
   loadNearestTsConfigPaths,
+  probeAllModuleFileCandidates,
   probeModuleFileCandidates,
   resolveOwnBrainfsmPackageRoot,
   resolvePathAliasOrSubpathSpecifier,
@@ -86,11 +88,123 @@ const VALID_MACHINE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "correlate",
 ]);
 
+function isTopLevelEagerDefineMachineCall(
+  tokens: readonly CodeToken[],
+  openParenIdx: number,
+): boolean {
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < openParenIdx; i++) {
+    const t = tokens[i]?.text;
+    if (t === "{") braceDepth++;
+    else if (t === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (t === "(") parenDepth++;
+    else if (t === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (t === "[") bracketDepth++;
+    else if (t === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (
+      (t === "await" || t === "yield") &&
+      braceDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0
+    ) {
+      return false;
+    }
+  }
+  if (braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0) {
+    return false;
+  }
+
+  // Walk backwards across the callee (`defineMachine`, `ns.defineMachine`, `(0, ns.defineMachine)`)
+  const calleeStart = findMemberChainStart(tokens, openParenIdx - 1);
+  const cur = calleeStart - 1;
+  while (cur >= 0) {
+    const t = tokens[cur]?.text;
+    if (
+      t === "=>" ||
+      t === "?" ||
+      t === ":" ||
+      t === "&&" ||
+      t === "||" ||
+      t === "??" ||
+      t === "return" ||
+      t === "yield" ||
+      t === "await" ||
+      t === ","
+    ) {
+      return false;
+    }
+    if (t === ";") break;
+    if (t === "=") {
+      // Walk back across LHS (`id`, `exports.<id>`, `module.exports.<id>`) and optional `: Type`
+      let lhs = cur - 1;
+      while (lhs >= 0 && tokens[lhs]?.text !== ";" && tokens[lhs]?.text !== "=") {
+        const lt = tokens[lhs]?.text;
+        if (lt === "}") {
+          let bd = 1;
+          lhs--;
+          while (lhs >= 0 && bd > 0) {
+            if (tokens[lhs]?.text === "}") bd++;
+            else if (tokens[lhs]?.text === "{") bd--;
+            lhs--;
+          }
+          break;
+        }
+        if (lt === ")" || lt === "]") break;
+        if (
+          lt === "=>" ||
+          lt === "?" ||
+          lt === "&&" ||
+          lt === "||" ||
+          lt === "??" ||
+          lt === "return"
+        ) {
+          return false;
+        }
+        if (lt === "const" || lt === "let" || lt === "var" || lt === "export") {
+          lhs--;
+          if (tokens[lhs]?.text === "export") lhs--;
+          const beforeDecl = tokens[lhs]?.text;
+          return (
+            beforeDecl !== "=>" &&
+            beforeDecl !== "?" &&
+            beforeDecl !== ":" &&
+            beforeDecl !== "&&" &&
+            beforeDecl !== "||" &&
+            beforeDecl !== "??"
+          );
+        }
+        if (
+          tokens[lhs]?.kind === "id" &&
+          tokens[lhs - 1]?.text !== "." &&
+          tokens[lhs - 1]?.text !== ":"
+        ) {
+          const beforeLhs = tokens[lhs - 1]?.text;
+          return (
+            beforeLhs !== "=>" &&
+            beforeLhs !== "?" &&
+            beforeLhs !== ":" &&
+            beforeLhs !== "&&" &&
+            beforeLhs !== "||" &&
+            beforeLhs !== "??" &&
+            beforeLhs !== "return"
+          );
+        }
+        lhs--;
+      }
+      break;
+    }
+    break;
+  }
+  return true;
+}
+
 function inspectConfigObjectTokens(
   tokens: readonly CodeToken[],
   openBraceIdx: number,
   closeBraceIdx: number,
-  cjsSingleExports?: ReadonlySet<string>,
+  cjsSingleExports?: ReadonlyMap<string, number>,
 ): ConfigCorrelateInspection {
   let machineName = "<anonymous>";
   let correlateRef: string | null = null;
@@ -198,7 +312,7 @@ function inspectConfigObjectTokens(
           valTokens[0]?.text === "exports" &&
           valTokens[1]?.text === "." &&
           valTokens[2]?.kind === "id" &&
-          cjsSingleExports.has(valTokens[2].text)
+          (cjsSingleExports.get(valTokens[2].text) ?? Number.POSITIVE_INFINITY) < openBraceIdx
         ) {
           correlateRef = valTokens[2].text;
         } else if (
@@ -209,7 +323,7 @@ function inspectConfigObjectTokens(
           valTokens[2]?.text === "exports" &&
           valTokens[3]?.text === "." &&
           valTokens[4]?.kind === "id" &&
-          cjsSingleExports.has(valTokens[4].text)
+          (cjsSingleExports.get(valTokens[4].text) ?? Number.POSITIVE_INFINITY) < openBraceIdx
         ) {
           correlateRef = valTokens[4].text;
         } else {
@@ -1035,9 +1149,147 @@ function scanLexedCorrelatedMachines(
 
   const cjsSingleExports = isJsOnlyFile
     ? disableCjsExportsTrust
-      ? new Set<string>()
+      ? new Map<string, number>()
       : collectSingleAssignedCjsExports(tokens, file, skipLexicalSelfRequire)
     : undefined;
+  const hasLocallyRedeclaredObject = tokens.some(
+    (t, idx) =>
+      t.kind === "id" &&
+      t.text === "Object" &&
+      !typeIndices.has(idx) &&
+      (tokens[idx - 1]?.text === "const" ||
+        tokens[idx - 1]?.text === "let" ||
+        tokens[idx - 1]?.text === "var" ||
+        tokens[idx - 1]?.text === "function" ||
+        tokens[idx - 1]?.text === "class" ||
+        paramSpans.some(([o, c]) => idx > o && idx < c)),
+  );
+  // Precompute `[openBrace, closeBrace]` spans of non-arrow `function`, method, accessor, and constructor bodies
+  // (where ECMAScript binds a fresh `arguments` object rather than inheriting CJS module `arguments`).
+  const nonArrowFunctionBodySpans: Array<readonly [number, number]> = [];
+  {
+    const nonMethodPrefixKw = new Set([
+      "if",
+      "for",
+      "while",
+      "switch",
+      "catch",
+      "with",
+      "return",
+      "throw",
+      "case",
+      "typeof",
+      "void",
+      "delete",
+      "await",
+      "yield",
+      "new",
+    ]);
+    for (const [openP, closeP] of paramSpans) {
+      let afterP = closeP + 1;
+      if (tokens[afterP]?.text === ":") {
+        let td = 0;
+        afterP++;
+        while (afterP < tokens.length) {
+          const tt = tokens[afterP]?.text;
+          if (tt === "(" || tt === "[" || tt === "<") td++;
+          else if (tt === ")" || tt === "]" || tt === ">") {
+            if (td > 0) td--;
+          } else if (tt === "{" && td === 0) break;
+          else if ((tt === "=>" || tt === ";") && td === 0) break;
+          afterP++;
+        }
+      }
+      if (tokens[afterP]?.text !== "{") continue;
+      const closeBody = findMatchingIndex(tokens, afterP, "{", "}");
+      if (closeBody === -1) continue;
+      let head = openP - 1;
+      if (tokens[head]?.text === ">") {
+        let ad = 1;
+        head--;
+        while (head >= 0 && ad > 0) {
+          if (tokens[head]?.text === ">") ad++;
+          else if (tokens[head]?.text === "<") ad--;
+          head--;
+        }
+      }
+      const headTok = tokens[head];
+      if (!headTok || nonMethodPrefixKw.has(headTok.text)) continue;
+      const isExplicitFunction =
+        headTok.text === "function" ||
+        (headTok.text === "*" && tokens[head - 1]?.text === "function") ||
+        (headTok.kind === "id" &&
+          (tokens[head - 1]?.text === "function" ||
+            (tokens[head - 1]?.text === "*" && tokens[head - 2]?.text === "function")));
+      let isClassOrObjectMethod = false;
+      if (!isExplicitFunction) {
+        let mIdx = head;
+        if (headTok.text === "]") {
+          let kd = 1;
+          mIdx--;
+          while (mIdx >= 0 && kd > 0) {
+            if (tokens[mIdx]?.text === "]") kd++;
+            else if (tokens[mIdx]?.text === "[") kd--;
+            mIdx--;
+          }
+        } else if (headTok.kind === "id" || headTok.kind === "str" || headTok.kind === "num") {
+          mIdx--;
+          if (tokens[mIdx]?.text === "#") mIdx--;
+        }
+        const methodMods = new Set([
+          "*",
+          "async",
+          "get",
+          "set",
+          "static",
+          "public",
+          "private",
+          "protected",
+          "override",
+          "readonly",
+        ]);
+        while (mIdx >= 0 && methodMods.has(tokens[mIdx]?.text ?? "")) {
+          mIdx--;
+        }
+        const boundary = tokens[mIdx]?.text;
+        if (boundary === "{" || boundary === "," || boundary === ";" || boundary === "}") {
+          // Verify enclosing `{` is a `class` body or object literal (not a standalone statement block `{ call()\n{ ... } }`)
+          let bd = boundary === "{" ? 0 : 1;
+          let encBrace = boundary === "{" ? mIdx : mIdx - 1;
+          while (encBrace >= 0 && bd > 0) {
+            if (tokens[encBrace]?.text === "}") bd++;
+            else if (tokens[encBrace]?.text === "{") {
+              bd--;
+              if (bd === 0) break;
+            }
+            encBrace--;
+          }
+          if (encBrace >= 0 && tokens[encBrace]?.text === "{") {
+            const beforeEnc = tokens[encBrace - 1]?.text;
+            const isObjOrClassBrace =
+              beforeEnc === "=" ||
+              beforeEnc === "(" ||
+              beforeEnc === "," ||
+              beforeEnc === ":" ||
+              beforeEnc === "[" ||
+              beforeEnc === "return" ||
+              beforeEnc === "=>" ||
+              beforeEnc === "default" ||
+              tokens[encBrace - 1]?.kind === "id" ||
+              beforeEnc === ">";
+            if (isObjOrClassBrace) {
+              isClassOrObjectMethod = true;
+            }
+          }
+        }
+      }
+      if (isExplicitFunction || isClassOrObjectMethod) {
+        nonArrowFunctionBodySpans.push([afterP, closeBody]);
+      }
+    }
+  }
+  const isInsideNonArrowFunctionBody = (tokIdx: number): boolean =>
+    nonArrowFunctionBodySpans.some(([bOpen, bClose]) => tokIdx > bOpen && tokIdx < bClose);
   const projections = parseExportedProjections(tokens, isJsOnlyFile, cjsSingleExports);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
   for (const [, pInfo] of projections) {
@@ -1675,6 +1927,27 @@ function scanLexedCorrelatedMachines(
         continue;
       }
 
+      // Free `arguments` outside non-arrow function/method/accessor/constructor bodies accesses CJS `(exports, require, module)`
+      if (
+        tok.text === "arguments" &&
+        !typeIndices.has(i) &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        !(
+          tokens[i + 1]?.text === ":" &&
+          (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",")
+        ) &&
+        !isInsideNonArrowFunctionBody(i)
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason:
+            'module-scope "arguments" access refused in correlation-audited source (exposes CJS exports, require, and module)',
+        });
+        continue;
+      }
+
       // `.__proto__` / `?.__proto__` access anywhere in runtime source
       if (
         tok.text === "__proto__" &&
@@ -1689,54 +1962,77 @@ function scanLexedCorrelatedMachines(
         continue;
       }
 
-      // `.prototype` tampering or aliasing (`const P = Object.prototype`, `Reflect.defineProperty(Object.prototype, ...)`, `W.prototype.has = ...`)
+      // `.prototype` tampering or aliasing (`const P = Object.prototype`, `(Object).prototype`, `Reflect.defineProperty(Object.prototype, ...)`, `W.prototype.has = ...`)
       if (
         tok.kind === "id" &&
+        tok.text === "prototype" &&
         !typeIndices.has(i) &&
-        (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
-        tokens[i + 2]?.text === "prototype"
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
       ) {
-        const nextAfterProto = tokens[i + 3]?.text;
-        const memberAfterProto = tokens[i + 4];
+        const dotIdx = i - 1;
+        const recvStart = findMemberChainStart(tokens, dotIdx - 1);
+        const recvTok = tokens[recvStart];
+        const nextAfterProto = tokens[i + 1]?.text;
+        const memberAfterProto = tokens[i + 2];
         const isSafeProtoMemberRead =
           (nextAfterProto === "." || nextAfterProto === "?.") &&
           memberAfterProto?.kind === "id" &&
           memberAfterProto.text !== "__proto__" &&
           memberAfterProto.text !== "__defineGetter__" &&
           memberAfterProto.text !== "__defineSetter__" &&
-          !isAssignmentOrUpdateAfter(tokens, i + 4) &&
-          tokens[i - 1]?.text !== "delete";
+          !isAssignmentOrUpdateAfter(tokens, i + 2) &&
+          tokens[recvStart - 1]?.text !== "delete";
         const isSafeProtoEquality =
-          (tokens[i - 1]?.text === "=" && tokens[i - 2]?.text === "=") ||
-          (nextAfterProto === "=" && tokens[i + 4]?.text === "=") ||
-          (nextAfterProto === "!" && tokens[i + 4]?.text === "=");
+          (tokens[recvStart - 1]?.text === "=" &&
+            (tokens[recvStart - 2]?.text === "=" || tokens[recvStart - 2]?.text === "!") &&
+            nextAfterProto !== "." &&
+            nextAfterProto !== "?." &&
+            nextAfterProto !== "[") ||
+          (nextAfterProto === "=" && tokens[i + 2]?.text === "=") ||
+          (nextAfterProto === "!" && tokens[i + 2]?.text === "=");
         const isSafeNewTargetSetProto =
-          tok.text === "target" &&
-          tokens[i - 1]?.text === "." &&
-          tokens[i - 2]?.text === "new" &&
+          !hasLocallyRedeclaredObject &&
           nextAfterProto === ")" &&
-          tokens[i - 3]?.text === "," &&
-          tokens[i - 4]?.text === "this" &&
-          tokens[i - 5]?.text === "(" &&
-          tokens[i - 6]?.text === "setPrototypeOf";
+          tokens[dotIdx - 1]?.text === "target" &&
+          tokens[dotIdx - 2]?.text === "." &&
+          tokens[dotIdx - 3]?.text === "new" &&
+          tokens[dotIdx - 4]?.text === "," &&
+          tokens[dotIdx - 5]?.text === "this" &&
+          tokens[dotIdx - 6]?.text === "(" &&
+          tokens[dotIdx - 7]?.text === "setPrototypeOf" &&
+          tokens[dotIdx - 8]?.text === "." &&
+          tokens[dotIdx - 9]?.text === "Object" &&
+          tokens[dotIdx - 10]?.text !== "." &&
+          tokens[dotIdx - 10]?.text !== "?.";
         const isSafeSubclassProtoArg =
           isSafeNewTargetSetProto ||
-          (!GLOBAL_CONTAINER_ROOTS.has(tok.text) &&
-            !aliases.globalContainerAliases.has(tok.text) &&
+          (!hasLocallyRedeclaredObject &&
+            recvStart === dotIdx - 1 &&
+            recvTok?.kind === "id" &&
+            !GLOBAL_CONTAINER_ROOTS.has(recvTok.text) &&
+            !aliases.globalContainerAliases.has(recvTok.text) &&
             nextAfterProto === ")" &&
-            ((tokens[i - 1]?.text === "," &&
-              tokens[i - 2]?.text === "this" &&
-              tokens[i - 3]?.text === "(" &&
-              tokens[i - 4]?.text === "setPrototypeOf") ||
-              (tokens[i - 1]?.text === "(" &&
-                tokens[i - 2]?.text === "create" &&
-                tokens[i - 3]?.text === "." &&
-                tokens[i - 4]?.text === "Object")));
+            ((tokens[recvStart - 1]?.text === "," &&
+              tokens[recvStart - 2]?.text === "this" &&
+              tokens[recvStart - 3]?.text === "(" &&
+              tokens[recvStart - 4]?.text === "setPrototypeOf" &&
+              tokens[recvStart - 5]?.text === "." &&
+              tokens[recvStart - 6]?.text === "Object" &&
+              tokens[recvStart - 7]?.text !== "." &&
+              tokens[recvStart - 7]?.text !== "?.") ||
+              (tokens[recvStart - 1]?.text === "(" &&
+                tokens[recvStart - 2]?.text === "create" &&
+                tokens[recvStart - 3]?.text === "." &&
+                tokens[recvStart - 4]?.text === "Object" &&
+                tokens[recvStart - 5]?.text !== "." &&
+                tokens[recvStart - 5]?.text !== "?.")));
         if (!isSafeProtoMemberRead && !isSafeProtoEquality && !isSafeSubclassProtoArg) {
+          const ownerLabel =
+            recvStart === dotIdx - 1 && recvTok?.kind === "id" ? recvTok.text : "<expr>";
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
-            reason: `"${tok.text}.prototype" aliasing, mutation, or dynamic access refused in correlation-audited source`,
+            reason: `"${ownerLabel}.prototype" aliasing, mutation, or dynamic access refused in correlation-audited source`,
           });
           continue;
         }
@@ -1745,7 +2041,10 @@ function scanLexedCorrelatedMachines(
       // `Reflect.ownKeys(...)` / `Object.setPrototypeOf(...)` / `Reflect.setPrototypeOf(...)`
       // (allow standard TypeScript Error subclass boilerplate `Object.setPrototypeOf(this, MyError.prototype)` / `new.target.prototype`)
       const isTsErrorSubclassSetProto =
+        !hasLocallyRedeclaredObject &&
         tok.text === "setPrototypeOf" &&
+        tokens[i - 3]?.text !== "." &&
+        tokens[i - 3]?.text !== "?." &&
         tokens[i - 2]?.text === "Object" &&
         tokens[i - 1]?.text === "." &&
         tokens[i + 1]?.text === "(" &&
@@ -1854,22 +2153,37 @@ function scanLexedCorrelatedMachines(
         continue;
       }
 
-      // `module.parent` / `module.children` / `module._load` / `module._compile` and bare `module` escape
+      // `module.parent` / `module.children` / `module._load` / `module._compile` (including `(module).parent`) and bare `module` escape
       if (
         tok.kind === "id" &&
+        FORBIDDEN_MODULE_PROPS.has(tok.text) &&
         !typeIndices.has(i) &&
-        !aliases.shadowedGlobalTokenIndices.has(i) &&
-        (tok.text === "module" || aliases.globalContainerAliases.has(tok.text)) &&
-        (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
-        tokens[i + 2]?.kind === "id" &&
-        FORBIDDEN_MODULE_PROPS.has(tokens[i + 2]?.text ?? "")
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
       ) {
-        offences.push({
-          file,
-          machineName: "<dynamic-evasion>",
-          reason: `forbidden ${tok.text}.${tokens[i + 2]?.text} module-graph access in correlation-audited source`,
-        });
-        continue;
+        const recvStart = findMemberChainStart(tokens, i - 2);
+        let forbiddenOwner: string | null = null;
+        for (let r = recvStart; r < i - 1; r++) {
+          const rt = tokens[r];
+          if (
+            rt?.kind === "id" &&
+            !typeIndices.has(r) &&
+            !aliases.shadowedGlobalTokenIndices.has(r) &&
+            tokens[r - 1]?.text !== "." &&
+            tokens[r - 1]?.text !== "?." &&
+            (rt.text === "module" || aliases.globalContainerAliases.has(rt.text))
+          ) {
+            forbiddenOwner = rt.text;
+            break;
+          }
+        }
+        if (forbiddenOwner !== null) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason: `forbidden ${forbiddenOwner}.${tok.text} module-graph access in correlation-audited source`,
+          });
+          continue;
+        }
       }
 
       if (
@@ -1888,47 +2202,98 @@ function scanLexedCorrelatedMachines(
         tokens[i + 1]?.text !== "?." &&
         tokens[i + 1]?.text !== "["
       ) {
-        const isLocallyBoundModule =
-          paramSpans.some(([openP, closeP]) => {
-            if (i < openP) return false;
-            const bodyOpen = tokens[closeP + 1]?.text === "=>" ? closeP + 2 : closeP + 1;
-            let bStart = bodyOpen;
-            if (tokens[closeP + 1]?.text === ":") {
-              while (
-                bStart < tokens.length &&
-                tokens[bStart]?.text !== "{" &&
-                tokens[bStart]?.text !== "=>"
-              ) {
-                bStart++;
-              }
-              if (tokens[bStart]?.text === "=>") bStart++;
+        const isParamBoundModule = paramSpans.some(([openP, closeP]) => {
+          if (i < openP) return false;
+          let hasModParam = false;
+          for (let p = openP + 1; p < closeP; p++) {
+            if (
+              tokens[p]?.kind === "id" &&
+              tokens[p]?.text === "module" &&
+              tokens[p - 1]?.text !== ":"
+            ) {
+              hasModParam = true;
+              break;
             }
-            const bEnd =
-              tokens[bStart]?.text === "{"
-                ? findMatchingIndex(tokens, bStart, "{", "}")
-                : tokens.length - 1;
-            if (i > (bEnd === -1 ? tokens.length - 1 : bEnd)) return false;
-            for (let p = openP + 1; p < closeP; p++) {
-              if (
-                tokens[p]?.kind === "id" &&
-                tokens[p]?.text === "module" &&
-                tokens[p - 1]?.text !== ":"
-              ) {
-                return true;
+          }
+          if (!hasModParam) return false;
+          if (i <= closeP) return true;
+          let bStart = closeP + 1;
+          if (tokens[bStart]?.text === ":") {
+            while (
+              bStart < tokens.length &&
+              tokens[bStart]?.text !== "{" &&
+              tokens[bStart]?.text !== "=>"
+            ) {
+              bStart++;
+            }
+          }
+          if (tokens[bStart]?.text === "=>") bStart++;
+          if (tokens[bStart]?.text === "{") {
+            const bEnd = findMatchingIndex(tokens, bStart, "{", "}");
+            return bEnd !== -1 && i <= bEnd;
+          }
+          let pd = 0;
+          let bd = 0;
+          let kd = 0;
+          let bEnd = bStart;
+          while (bEnd < tokens.length) {
+            const bt = tokens[bEnd]?.text;
+            if (bt === "(") pd++;
+            else if (bt === ")") {
+              if (pd === 0) break;
+              pd--;
+            } else if (bt === "{") bd++;
+            else if (bt === "}") {
+              if (bd === 0) break;
+              bd--;
+            } else if (bt === "[") kd++;
+            else if (bt === "]") {
+              if (kd === 0) break;
+              kd--;
+            } else if ((bt === "," || bt === ";") && pd === 0 && bd === 0 && kd === 0) {
+              break;
+            }
+            bEnd++;
+          }
+          return i >= bStart && i < bEnd;
+        });
+        let isBlockBoundVarOrFnModule = false;
+        if (!isParamBoundModule) {
+          let bd = 0;
+          for (let back = i - 1; back >= 0; back--) {
+            if (tokens[back]?.text === "}") bd++;
+            else if (tokens[back]?.text === "{") {
+              if (bd > 0) {
+                bd--;
+                continue;
+              }
+              const closeBlock = findMatchingIndex(tokens, back, "{", "}");
+              if (closeBlock !== -1 && i < closeBlock) {
+                let innerBd = 0;
+                for (let s = back + 1; s < closeBlock; s++) {
+                  if (tokens[s]?.text === "{") innerBd++;
+                  else if (tokens[s]?.text === "}") innerBd = Math.max(0, innerBd - 1);
+                  else if (
+                    innerBd === 0 &&
+                    tokens[s]?.kind === "id" &&
+                    tokens[s]?.text === "module" &&
+                    (tokens[s - 1]?.text === "function" ||
+                      ((tokens[s - 1]?.text === "var" ||
+                        tokens[s - 1]?.text === "const" ||
+                        tokens[s - 1]?.text === "let") &&
+                        s < i &&
+                        !(tokens[s + 1]?.text === "=" && tokens[s + 2]?.text === "module")))
+                  ) {
+                    isBlockBoundVarOrFnModule = true;
+                    break;
+                  }
+                }
+                if (isBlockBoundVarOrFnModule) break;
               }
             }
-            return false;
-          }) ||
-          tokens.some(
-            (dt, dIdx) =>
-              dt.kind === "id" &&
-              dt.text === "module" &&
-              (tokens[dIdx - 1]?.text === "const" ||
-                tokens[dIdx - 1]?.text === "let" ||
-                tokens[dIdx - 1]?.text === "var" ||
-                tokens[dIdx - 1]?.text === "function"),
-          );
-        if (!isLocallyBoundModule) {
+          }
+        }
+        if (!isParamBoundModule && !isBlockBoundVarOrFnModule) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
@@ -2218,7 +2583,7 @@ function scanLexedCorrelatedMachines(
       tokens,
       openParen + 1,
       closeConfigBrace,
-      cjsSingleExports,
+      isTopLevelEagerDefineMachineCall(tokens, openParen) ? cjsSingleExports : undefined,
     );
     if (inspection.errorReason !== null) {
       offences.push({
@@ -2678,16 +3043,19 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
     if (
       !forNodeModules &&
       ((tk.text === "__proto__" && (prevText === "." || prevText === "?.")) ||
-        (tk.text === "module" &&
-          (nextText === "." || nextText === "?.") &&
-          FORBIDDEN_MODULE_PROPS.has(modTokens[i + 2]?.text ?? "")) ||
+        (tk.text === "arguments" && prevText !== "." && prevText !== "?." && !isObjPropKey) ||
+        (FORBIDDEN_MODULE_PROPS.has(tk.text) && (prevText === "." || prevText === "?.")) ||
         (tk.text === "prototype" &&
           (prevText === "." || prevText === "?.") &&
           nextText !== "." &&
           nextText !== "?." &&
           nextText !== "=" &&
           nextText !== "!" &&
-          !(modTokens[i - 3]?.text === "=" && modTokens[i - 4]?.text === "=")))
+          !(
+            modTokens[findMemberChainStart(modTokens, i - 2) - 1]?.text === "=" &&
+            (modTokens[findMemberChainStart(modTokens, i - 2) - 2]?.text === "=" ||
+              modTokens[findMemberChainStart(modTokens, i - 2) - 2]?.text === "!")
+          )))
     ) {
       return true;
     }
@@ -2699,7 +3067,8 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
         tk.text === "Function" &&
         nextText === "." &&
         modTokens[i + 2]?.text === "prototype" &&
-        !isAssignmentOrUpdateAfter(modTokens, i + 2)
+        (modTokens[i + 3]?.text === "." || modTokens[i + 3]?.text === "?.") &&
+        !isAssignmentOrUpdateAfter(modTokens, i + 4)
       ) {
         continue;
       }
@@ -3599,14 +3968,19 @@ export async function scanCorrelatedMachines(
     readonly canExportWrapper: boolean;
     readonly isDirectBrainfsmAlias?: boolean | undefined;
     readonly foundInNodeModules: boolean;
+    readonly resolvedEntryReals?: ReadonlySet<string> | undefined;
   }
 
   const MAX_BARE_PACKAGE_DEPTH = 32;
   const bareSpecResultCache = new Map<
     string,
-    { readonly canExportWrapper: boolean; readonly isDirectBrainfsmAlias: boolean }
+    {
+      readonly canExportWrapper: boolean;
+      readonly isDirectBrainfsmAlias: boolean;
+      readonly resolvedEntryReals: ReadonlySet<string>;
+    }
   >();
-  const inProgressBareSpecs = new Set<string>();
+  const inProgressBareSpecs = new Map<string, Set<string>>();
   let ownBuiltIndexCache: string | null | undefined;
   const WRAPPER_CAPABLE_OFFENCE_NAMES = new Set([
     "<module-evasion>",
@@ -3757,12 +4131,19 @@ export async function scanCorrelatedMachines(
           canExportWrapper: cached.canExportWrapper,
           isDirectBrainfsmAlias: cached.isDirectBrainfsmAlias,
           foundInNodeModules: true,
+          resolvedEntryReals: cached.resolvedEntryReals,
         };
       }
-      if (inProgressBareSpecs.has(cacheKey)) {
-        return { canExportWrapper: false, foundInNodeModules: true };
+      const inProgEntries = inProgressBareSpecs.get(cacheKey);
+      if (inProgEntries !== undefined) {
+        return {
+          canExportWrapper: false,
+          foundInNodeModules: true,
+          resolvedEntryReals: inProgEntries,
+        };
       }
-      inProgressBareSpecs.add(cacheKey);
+      const activePkgReachableReals = new Set<string>();
+      inProgressBareSpecs.set(cacheKey, activePkgReachableReals);
 
       try {
         let pkgJson: {
@@ -3789,6 +4170,7 @@ export async function scanCorrelatedMachines(
           bareSpecResultCache.set(cacheKey, {
             canExportWrapper: false,
             isDirectBrainfsmAlias: false,
+            resolvedEntryReals: activePkgReachableReals,
           });
           return { canExportWrapper: false, foundInNodeModules: true };
         }
@@ -3800,6 +4182,7 @@ export async function scanCorrelatedMachines(
             bareSpecResultCache.set(cacheKey, {
               canExportWrapper: true,
               isDirectBrainfsmAlias: true,
+              resolvedEntryReals: activePkgReachableReals,
             });
             return {
               canExportWrapper: true,
@@ -3810,6 +4193,7 @@ export async function scanCorrelatedMachines(
           bareSpecResultCache.set(cacheKey, {
             canExportWrapper: false,
             isDirectBrainfsmAlias: false,
+            resolvedEntryReals: activePkgReachableReals,
           });
           return { canExportWrapper: false, foundInNodeModules: true };
         }
@@ -3942,13 +4326,27 @@ export async function scanCorrelatedMachines(
           }
         }
 
+        const pkgSelfRecord: EnclosingSelfPackage | undefined =
+          typeof pkgJson.name === "string" && pkgJson.name.length > 0
+            ? {
+                name: pkgJson.name,
+                dirReal: candidatePkgReal,
+                hasExports: pkgJson.exports !== undefined,
+                exportsField: pkgJson.exports,
+                main: pkgJson.main,
+                module: pkgJson.module,
+                browser: pkgJson.browser,
+              }
+            : undefined;
+
         const visitedNmFiles = new Set<string>();
         const scannedNmEntries: Array<{
           readonly entryReal: string;
           readonly relFile: string;
           readonly entrySrc: string;
           readonly nestedMachineSpecs: ReadonlySet<string>;
-          readonly resolvedRelSpecs: ReadonlyMap<string, string>;
+          readonly resolvedRelSpecs: ReadonlyMap<string, readonly string[]>;
+          readonly nestedEntryReals: ReadonlySet<string>;
         }> = [];
         let touchesBrainfsm = declaresBrainfsmDep;
         let readableEntryCount = 0;
@@ -3961,19 +4359,20 @@ export async function scanCorrelatedMachines(
           try {
             const stEntry = await stat(nextEntry);
             if (!stEntry.isFile()) {
-              const probed = await probeModuleFileCandidates(nextEntry, stat, realpath);
+              const probed = await probeModuleFileCandidates(nextEntry, stat, realpath, readFile);
               if (probed === null) continue;
               entryReal = probed;
             } else {
               entryReal = await realpath(nextEntry);
             }
           } catch {
-            const probed = await probeModuleFileCandidates(nextEntry, stat, realpath);
+            const probed = await probeModuleFileCandidates(nextEntry, stat, realpath, readFile);
             if (probed === null) continue;
             entryReal = probed;
           }
           if (visitedNmFiles.has(entryReal)) continue;
           visitedNmFiles.add(entryReal);
+          activePkgReachableReals.add(entryReal);
           try {
             const entrySrc = await readFile(entryReal, "utf8");
             readableEntryCount++;
@@ -4039,13 +4438,63 @@ export async function scanCorrelatedMachines(
                 decodedCode.includes("defineMachine");
             }
 
+            const resolvedRelSpecs = new Map<string, string[]>();
+            const addRelTarget = (specKey: string, targetPath: string): void => {
+              const arr = resolvedRelSpecs.get(specKey);
+              if (arr) {
+                if (!arr.includes(targetPath)) arr.push(targetPath);
+              } else {
+                resolvedRelSpecs.set(specKey, [targetPath]);
+              }
+            };
+            const nestedEntryReals = new Set<string>();
+            let escapedOutsidePkgRoot = false;
+
             const nestedMachineSpecs = new Set<string>();
             for (const nestedBare of extractedSpecs.bare) {
+              const cleanNestedBare = stripModuleQueryAndHash(nestedBare);
+              if (
+                pkgSelfRecord !== undefined &&
+                (cleanNestedBare === pkgSelfRecord.name ||
+                  cleanNestedBare.startsWith(`${pkgSelfRecord.name}/`))
+              ) {
+                const selfRes = await resolvePathAliasOrSubpathSpecifier(
+                  cleanNestedBare,
+                  dirname(entryReal),
+                  candidatePkgReal,
+                  null,
+                  new Map(),
+                  stat,
+                  realpath,
+                  resolve,
+                  [pkgSelfRecord],
+                  readFile,
+                );
+                if (selfRes.realPath !== null) {
+                  for (const selfTarget of [selfRes.realPath, ...(selfRes.extraRealPaths ?? [])]) {
+                    if (
+                      selfTarget === candidatePkgReal ||
+                      selfTarget.startsWith(candidatePkgReal + sep)
+                    ) {
+                      addRelTarget(nestedBare, selfTarget);
+                      activePkgReachableReals.add(selfTarget);
+                      if (!visitedNmFiles.has(selfTarget)) pkgProbeQueue.push(selfTarget);
+                    }
+                  }
+                  continue;
+                }
+              }
               const nestedTouches = await inspectBarePackage(
                 dirname(entryReal),
                 nestedBare,
                 depth + 1,
               );
+              if (nestedTouches.resolvedEntryReals) {
+                for (const ner of nestedTouches.resolvedEntryReals) {
+                  nestedEntryReals.add(ner);
+                  activePkgReachableReals.add(ner);
+                }
+              }
               if (nestedTouches.canExportWrapper) {
                 touchesBrainfsm = true;
                 nestedMachineSpecs.add(nestedBare);
@@ -4056,16 +4505,17 @@ export async function scanCorrelatedMachines(
               touchesBrainfsm = true;
             }
 
-            const resolvedRelSpecs = new Map<string, string>();
-            let escapedOutsidePkgRoot = false;
             for (const relSpec of extractedSpecs.relative) {
-              const resolvedRel = await probeModuleFileCandidates(
-                resolve(dirname(entryReal), stripModuleQueryAndHash(relSpec)),
+              const cleanRel = stripModuleQueryAndHash(relSpec);
+              const isDirOnly = cleanRel === "." || cleanRel === ".." || cleanRel.endsWith("/");
+              const resolvedRelList = await probeAllModuleFileCandidates(
+                resolve(dirname(entryReal), cleanRel),
                 stat,
                 realpath,
                 readFile,
+                isDirOnly,
               );
-              if (resolvedRel !== null) {
+              for (const resolvedRel of resolvedRelList) {
                 if (
                   resolvedRel !== candidatePkgReal &&
                   !resolvedRel.startsWith(candidatePkgReal + sep)
@@ -4079,7 +4529,8 @@ export async function scanCorrelatedMachines(
                   });
                   continue;
                 }
-                resolvedRelSpecs.set(relSpec, resolvedRel);
+                addRelTarget(relSpec, resolvedRel);
+                activePkgReachableReals.add(resolvedRel);
                 if (!visitedNmFiles.has(resolvedRel)) {
                   pkgProbeQueue.push(resolvedRel);
                 }
@@ -4101,31 +4552,37 @@ export async function scanCorrelatedMachines(
                   stat,
                   realpath,
                   resolve,
+                  undefined,
+                  readFile,
                 );
                 if (subRes.realPath !== null) {
-                  if (
-                    subRes.realPath !== candidatePkgReal &&
-                    !subRes.realPath.startsWith(candidatePkgReal + sep)
-                  ) {
-                    escapedOutsidePkgRoot = true;
-                    touchesBrainfsm = true;
-                    allOffences.push({
-                      file: `node_modules/${pkgName}`,
-                      machineName: "<module-evasion>",
-                      reason: `package "${pkgName}" subpath "${subSpec}" resolves outside its package root`,
-                    });
-                    continue;
-                  }
-                  resolvedRelSpecs.set(subSpec, subRes.realPath);
-                  if (!visitedNmFiles.has(subRes.realPath)) pkgProbeQueue.push(subRes.realPath);
-                  for (const extraP of subRes.extraRealPaths ?? []) {
-                    if (extraP === candidatePkgReal || extraP.startsWith(candidatePkgReal + sep)) {
-                      if (!visitedNmFiles.has(extraP)) pkgProbeQueue.push(extraP);
+                  for (const subTarget of [subRes.realPath, ...(subRes.extraRealPaths ?? [])]) {
+                    if (
+                      subTarget !== candidatePkgReal &&
+                      !subTarget.startsWith(candidatePkgReal + sep)
+                    ) {
+                      escapedOutsidePkgRoot = true;
+                      touchesBrainfsm = true;
+                      allOffences.push({
+                        file: `node_modules/${pkgName}`,
+                        machineName: "<module-evasion>",
+                        reason: `package "${pkgName}" subpath "${subSpec}" resolves outside its package root`,
+                      });
+                      continue;
                     }
+                    addRelTarget(subSpec, subTarget);
+                    activePkgReachableReals.add(subTarget);
+                    if (!visitedNmFiles.has(subTarget)) pkgProbeQueue.push(subTarget);
                   }
                 }
                 for (const bt of subRes.bareTargets ?? []) {
                   const nestedSub = await inspectBarePackage(dirname(entryReal), bt, depth + 1);
+                  if (nestedSub.resolvedEntryReals) {
+                    for (const ner of nestedSub.resolvedEntryReals) {
+                      nestedEntryReals.add(ner);
+                      activePkgReachableReals.add(ner);
+                    }
+                  }
                   if (nestedSub.canExportWrapper) {
                     touchesBrainfsm = true;
                     nestedMachineSpecs.add(subSpec);
@@ -4147,6 +4604,7 @@ export async function scanCorrelatedMachines(
               entrySrc,
               nestedMachineSpecs,
               resolvedRelSpecs,
+              nestedEntryReals,
             });
           } catch {
             hadReadError = true;
@@ -4159,7 +4617,10 @@ export async function scanCorrelatedMachines(
           const nmCyclicReals = new Set<string>();
           for (const startEntry of scannedNmEntries) {
             const visited = new Set<string>();
-            const queue = Array.from(startEntry.resolvedRelSpecs.values());
+            const queue: string[] = [...startEntry.nestedEntryReals];
+            for (const targets of startEntry.resolvedRelSpecs.values()) {
+              queue.push(...targets);
+            }
             while (queue.length > 0) {
               const cur = queue.shift();
               if (!cur) continue;
@@ -4171,8 +4632,13 @@ export async function scanCorrelatedMachines(
               visited.add(cur);
               const nextEntry = nmByReal.get(cur);
               if (nextEntry) {
-                for (const nxt of nextEntry.resolvedRelSpecs.values()) {
+                for (const nxt of nextEntry.nestedEntryReals) {
                   if (!visited.has(nxt)) queue.push(nxt);
+                }
+                for (const targets of nextEntry.resolvedRelSpecs.values()) {
+                  for (const nxt of targets) {
+                    if (!visited.has(nxt)) queue.push(nxt);
+                  }
                 }
               }
             }
@@ -4184,8 +4650,8 @@ export async function scanCorrelatedMachines(
             for (const nmEntry of scannedNmEntries) {
               if (nmWrapperReals.has(nmEntry.entryReal)) continue;
               const entryKnown = new Set<string>(nmEntry.nestedMachineSpecs);
-              for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
-                if (nmWrapperReals.has(targetReal)) entryKnown.add(spec);
+              for (const [spec, targetReals] of nmEntry.resolvedRelSpecs) {
+                if (targetReals.some((t) => nmWrapperReals.has(t))) entryKnown.add(spec);
               }
               const prelimNm = scanCorrelatedMachinesInSourceInternal(
                 nmEntry.relFile,
@@ -4202,8 +4668,8 @@ export async function scanCorrelatedMachines(
             }
           }
           for (const nmEntry of scannedNmEntries) {
-            for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
-              if (targetReal === nmEntry.entryReal) {
+            for (const [spec, targetReals] of nmEntry.resolvedRelSpecs) {
+              if (targetReals.includes(nmEntry.entryReal)) {
                 canExportWrapper = true;
                 allOffences.push({
                   file: `node_modules/${pkgName}`,
@@ -4213,8 +4679,8 @@ export async function scanCorrelatedMachines(
               }
             }
             const entryKnown = new Set<string>(nmEntry.nestedMachineSpecs);
-            for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
-              if (nmWrapperReals.has(targetReal)) entryKnown.add(spec);
+            for (const [spec, targetReals] of nmEntry.resolvedRelSpecs) {
+              if (targetReals.some((t) => nmWrapperReals.has(t))) entryKnown.add(spec);
             }
             const report = scanCorrelatedMachinesInSourceInternal(
               nmEntry.relFile,
@@ -4259,11 +4725,17 @@ export async function scanCorrelatedMachines(
           });
         }
 
+        const frozenEntries = new Set(activePkgReachableReals);
         bareSpecResultCache.set(cacheKey, {
           canExportWrapper,
           isDirectBrainfsmAlias: false,
+          resolvedEntryReals: frozenEntries,
         });
-        return { canExportWrapper, foundInNodeModules: true };
+        return {
+          canExportWrapper,
+          foundInNodeModules: true,
+          resolvedEntryReals: frozenEntries,
+        };
       } finally {
         inProgressBareSpecs.delete(cacheKey);
       }
@@ -4279,7 +4751,7 @@ export async function scanCorrelatedMachines(
     readonly source: string;
     readonly excludedByRule: boolean;
     readonly discoveredInRoot: boolean;
-    readonly resolvedSpecToReal: Map<string, string>;
+    readonly resolvedSpecToTargets: Map<string, readonly string[]>;
     readonly resolvedTargetReals: ReadonlySet<string>;
     readonly unresolvedSpecs: string[];
     readonly bareSpecs: string[];
@@ -4314,7 +4786,7 @@ export async function scanCorrelatedMachines(
       false,
       true,
     );
-    const resolvedSpecToReal = new Map<string, string>();
+    const resolvedSpecToTargets = new Map<string, readonly string[]>();
     const resolvedTargetReals = new Set<string>();
     const unresolvedSpecs: string[] = [];
     const bareSpecs: string[] = [...(prelim.bareModuleSpecifiers ?? [])];
@@ -4332,41 +4804,56 @@ export async function scanCorrelatedMachines(
       }
     };
 
+    const enqueueCandidateReal = (candReal: string): void => {
+      if (isOwnBrainfsmLibraryFile(candReal)) return;
+      resolvedTargetReals.add(candReal);
+      if (!visitedFiles.has(candReal)) {
+        visitedFiles.add(candReal);
+        const extRel = relative(rootReal, candReal).split(sep).join("/");
+        moduleQueue.push({
+          absPath: candReal,
+          realPath: candReal,
+          relPath: extRel,
+          excludedByRule: isPathExcluded(extRel, candReal),
+          discoveredInRoot: isInsideRootReal(candReal),
+        });
+      }
+    };
+
     for (const spec of prelim.localModuleSpecifiers ?? []) {
       const cleanSpec = stripModuleQueryAndHash(spec);
       if (isRelativeModuleSpecifier(cleanSpec)) {
-        const foundReal =
-          (await probeModuleFileCandidates(
-            resolve(fromDir, cleanSpec),
-            stat,
-            realpath,
-            readFile,
-          )) ??
-          (realFromDir !== fromDir
-            ? await probeModuleFileCandidates(
+        const isDirOnly = cleanSpec === "." || cleanSpec === ".." || cleanSpec.endsWith("/");
+        const fromCandidates = await probeAllModuleFileCandidates(
+          resolve(fromDir, cleanSpec),
+          stat,
+          realpath,
+          readFile,
+          isDirOnly,
+        );
+        const realFromCandidates =
+          realFromDir !== fromDir
+            ? await probeAllModuleFileCandidates(
                 resolve(realFromDir, cleanSpec),
                 stat,
                 realpath,
                 readFile,
+                isDirOnly,
               )
-            : null);
-        if (foundReal === null) {
+            : [];
+        const allFound: string[] = [];
+        for (const f of [...fromCandidates, ...realFromCandidates]) {
+          if (!allFound.includes(f)) allFound.push(f);
+        }
+        if (allFound.length === 0) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
           continue;
         }
-        if (isOwnBrainfsmLibraryFile(foundReal)) continue;
-        resolvedSpecToReal.set(spec, foundReal);
-        resolvedTargetReals.add(foundReal);
-        if (!visitedFiles.has(foundReal)) {
-          visitedFiles.add(foundReal);
-          const extRel = relative(rootReal, foundReal).split(sep).join("/");
-          moduleQueue.push({
-            absPath: foundReal,
-            realPath: foundReal,
-            relPath: extRel,
-            excludedByRule: isPathExcluded(extRel, foundReal),
-            discoveredInRoot: isInsideRootReal(foundReal),
-          });
+        const nonOwnFound = allFound.filter((f) => !isOwnBrainfsmLibraryFile(f));
+        if (nonOwnFound.length === 0) continue;
+        resolvedSpecToTargets.set(spec, nonOwnFound);
+        for (const candReal of nonOwnFound) {
+          enqueueCandidateReal(candReal);
         }
       } else {
         const aliasRes = await resolvePathAliasOrSubpathSpecifier(
@@ -4379,6 +4866,7 @@ export async function scanCorrelatedMachines(
           realpath,
           resolve,
           filePkgScope.selfPackages,
+          readFile,
         );
         if (aliasRes.bareTargets && aliasRes.bareTargets.length > 0) {
           for (const bt of aliasRes.bareTargets) {
@@ -4387,22 +4875,13 @@ export async function scanCorrelatedMachines(
           }
         }
         if (aliasRes.realPath !== null) {
-          if (!isOwnBrainfsmLibraryFile(aliasRes.realPath)) {
-            resolvedSpecToReal.set(spec, aliasRes.realPath);
-            for (const candReal of [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])]) {
-              if (isOwnBrainfsmLibraryFile(candReal)) continue;
-              resolvedTargetReals.add(candReal);
-              if (!visitedFiles.has(candReal)) {
-                visitedFiles.add(candReal);
-                const extRel = relative(rootReal, candReal).split(sep).join("/");
-                moduleQueue.push({
-                  absPath: candReal,
-                  realPath: candReal,
-                  relPath: extRel,
-                  excludedByRule: isPathExcluded(extRel, candReal),
-                  discoveredInRoot: isInsideRootReal(candReal),
-                });
-              }
+          const nonOwnFound = [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])].filter(
+            (f) => !isOwnBrainfsmLibraryFile(f),
+          );
+          if (nonOwnFound.length > 0) {
+            resolvedSpecToTargets.set(spec, nonOwnFound);
+            for (const candReal of nonOwnFound) {
+              enqueueCandidateReal(candReal);
             }
           }
         } else if (aliasRes.bareTargets && aliasRes.bareTargets.length > 0) {
@@ -4433,24 +4912,16 @@ export async function scanCorrelatedMachines(
         realpath,
         resolve,
         filePkgScope.selfPackages,
+        readFile,
       );
       if (aliasRes.realPath !== null) {
-        if (!isOwnBrainfsmLibraryFile(aliasRes.realPath)) {
-          resolvedSpecToReal.set(bare, aliasRes.realPath);
-          for (const candReal of [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])]) {
-            if (isOwnBrainfsmLibraryFile(candReal)) continue;
-            resolvedTargetReals.add(candReal);
-            if (!visitedFiles.has(candReal)) {
-              visitedFiles.add(candReal);
-              const extRel = relative(rootReal, candReal).split(sep).join("/");
-              moduleQueue.push({
-                absPath: candReal,
-                realPath: candReal,
-                relPath: extRel,
-                excludedByRule: isPathExcluded(extRel, candReal),
-                discoveredInRoot: isInsideRootReal(candReal),
-              });
-            }
+        const nonOwnFound = [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])].filter(
+          (f) => !isOwnBrainfsmLibraryFile(f),
+        );
+        if (nonOwnFound.length > 0) {
+          resolvedSpecToTargets.set(bare, nonOwnFound);
+          for (const candReal of nonOwnFound) {
+            enqueueCandidateReal(candReal);
           }
         }
       } else if (aliasRes.matchedRule) {
@@ -4465,6 +4936,13 @@ export async function scanCorrelatedMachines(
     const nonDirectSubpathOrigins = new Set<string>();
     for (const bare of remainingBareSpecs) {
       const pkgCheck = await inspectBarePackage(realFromDir, bare);
+      if (pkgCheck.resolvedEntryReals) {
+        for (const er of pkgCheck.resolvedEntryReals) {
+          if (!er.split(sep).includes("node_modules")) {
+            enqueueCandidateReal(er);
+          }
+        }
+      }
       const originSubpathSpecs = subpathBareOrigins.get(bare);
       if (pkgCheck.canExportWrapper) {
         modMachineBareSpecs.add(bare);
@@ -4474,7 +4952,7 @@ export async function scanCorrelatedMachines(
         if (originSubpathSpecs) {
           for (const orig of originSubpathSpecs) {
             modMachineBareSpecs.add(orig);
-            if (pkgCheck.isDirectBrainfsmAlias && !resolvedSpecToReal.has(orig)) {
+            if (pkgCheck.isDirectBrainfsmAlias && !resolvedSpecToTargets.has(orig)) {
               modDirectBrainfsmSpecs.add(orig);
             } else {
               nonDirectSubpathOrigins.add(orig);
@@ -4516,7 +4994,7 @@ export async function scanCorrelatedMachines(
       source,
       excludedByRule: item.excludedByRule,
       discoveredInRoot: item.discoveredInRoot,
-      resolvedSpecToReal,
+      resolvedSpecToTargets,
       resolvedTargetReals,
       unresolvedSpecs,
       bareSpecs: remainingBareSpecs,
@@ -4650,12 +5128,12 @@ export async function scanCorrelatedMachines(
 
   const wrapperModuleRealPaths = new Set<string>();
   const buildKnownSpecsForModule = (mod: {
-    readonly resolvedSpecToReal: ReadonlyMap<string, string>;
+    readonly resolvedSpecToTargets: ReadonlyMap<string, readonly string[]>;
     readonly machineBareSpecs: ReadonlySet<string>;
   }): Set<string> => {
     const specs = new Set<string>(mod.machineBareSpecs);
-    for (const [spec, targetReal] of mod.resolvedSpecToReal) {
-      if (wrapperModuleRealPaths.has(targetReal)) {
+    for (const [spec, targetReals] of mod.resolvedSpecToTargets) {
+      if (targetReals.some((t) => wrapperModuleRealPaths.has(t))) {
         specs.add(spec);
       }
     }
@@ -4753,8 +5231,8 @@ export async function scanCorrelatedMachines(
       });
     }
 
-    for (const [spec, targetReal] of mod.resolvedSpecToReal) {
-      if (targetReal === realP) {
+    for (const [spec, targetReals] of mod.resolvedSpecToTargets) {
+      if (targetReals.includes(realP)) {
         allOffences.push({
           file: mod.relPath,
           machineName: "<module-evasion>",

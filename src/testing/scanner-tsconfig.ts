@@ -13,7 +13,7 @@ export interface ResolvedTsConfigPaths {
   readonly configErrors?: readonly string[];
 }
 
-const SOURCE_RESOLVE_EXTENSIONS: readonly string[] = [
+const DIRECT_FILE_EXTENSIONS: readonly string[] = [
   "",
   ".ts",
   ".tsx",
@@ -23,6 +23,9 @@ const SOURCE_RESOLVE_EXTENSIONS: readonly string[] = [
   ".jsx",
   ".mjs",
   ".cjs",
+];
+
+const DIR_INDEX_EXTENSIONS: readonly string[] = [
   "/index.ts",
   "/index.tsx",
   "/index.mts",
@@ -31,6 +34,11 @@ const SOURCE_RESOLVE_EXTENSIONS: readonly string[] = [
   "/index.jsx",
   "/index.mjs",
   "/index.cjs",
+];
+
+const SOURCE_RESOLVE_EXTENSIONS: readonly string[] = [
+  ...DIRECT_FILE_EXTENSIONS,
+  ...DIR_INDEX_EXTENSIONS,
 ];
 
 /**
@@ -483,74 +491,108 @@ export async function loadNearestTsConfigPaths(
   return null;
 }
 
-export async function probeModuleFileCandidates(
+export async function probeAllModuleFileCandidates(
   baseTarget: string,
   statFn: (p: string) => Promise<{ isFile(): boolean }>,
   realpathFn: (p: string) => Promise<string>,
   readFileFn?: (p: string, enc: "utf8") => Promise<string>,
-): Promise<string | null> {
+  directoryOnly = false,
+): Promise<readonly string[]> {
+  const cleanBase = directoryOnly ? baseTarget.replace(/\/+$/, "") : baseTarget;
   const candidates: string[] = [];
-  if (/\.mjs$/i.test(baseTarget)) {
-    const stem = baseTarget.slice(0, -4);
-    candidates.push(`${stem}.mts`, baseTarget);
-  } else if (/\.cjs$/i.test(baseTarget)) {
-    const stem = baseTarget.slice(0, -4);
-    candidates.push(`${stem}.cts`, baseTarget);
-  } else if (/\.jsx$/i.test(baseTarget)) {
-    const stem = baseTarget.slice(0, -4);
-    candidates.push(`${stem}.tsx`, `${stem}.ts`, baseTarget, `${stem}.js`);
-  } else if (/\.js$/i.test(baseTarget)) {
-    const stem = baseTarget.slice(0, -3);
-    candidates.push(`${stem}.ts`, `${stem}.tsx`, baseTarget, `${stem}.jsx`);
-  } else {
+
+  if (!directoryOnly) {
+    if (/\.mjs$/i.test(cleanBase)) {
+      const stem = cleanBase.slice(0, -4);
+      candidates.push(cleanBase, `${stem}.mts`);
+    } else if (/\.cjs$/i.test(cleanBase)) {
+      const stem = cleanBase.slice(0, -4);
+      candidates.push(cleanBase, `${stem}.cts`);
+    } else if (/\.jsx$/i.test(cleanBase)) {
+      const stem = cleanBase.slice(0, -4);
+      candidates.push(cleanBase, `${stem}.tsx`, `${stem}.ts`, `${stem}.js`);
+    } else if (/\.js$/i.test(cleanBase)) {
+      const stem = cleanBase.slice(0, -3);
+      candidates.push(cleanBase, `${stem}.ts`, `${stem}.tsx`, `${stem}.jsx`);
+    } else {
+      for (const ext of DIRECT_FILE_EXTENSIONS) {
+        candidates.push(`${cleanBase}${ext}`);
+      }
+    }
+  }
+
+  if (directoryOnly || !/\.[cm]?[jt]sx?$/i.test(cleanBase)) {
     if (readFileFn !== undefined) {
       try {
-        const dirPkgRaw = await readFileFn(`${baseTarget}/package.json`, "utf8");
+        const dirPkgRaw = await readFileFn(`${cleanBase}/package.json`, "utf8");
         const dirPkg = JSON.parse(dirPkgRaw) as {
           exports?: unknown;
           main?: unknown;
           module?: unknown;
         };
+        if (typeof dirPkg.main === "string" && dirPkg.main.length > 0) {
+          const cleanMain = dirPkg.main.replace(/^\.\//, "");
+          for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
+            candidates.push(`${cleanBase}/${cleanMain}${ext}`);
+          }
+        }
         if (dirPkg.exports !== undefined) {
           for (const expTarget of collectPackageExportCandidates(dirPkg.exports)) {
             const cleanExp = expTarget.replace(/^\.\//, "");
             for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
-              candidates.push(`${baseTarget}/${cleanExp}${ext}`);
+              candidates.push(`${cleanBase}/${cleanExp}${ext}`);
             }
-          }
-        }
-        if (typeof dirPkg.main === "string" && dirPkg.main.length > 0) {
-          const cleanMain = dirPkg.main.replace(/^\.\//, "");
-          for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
-            candidates.push(`${baseTarget}/${cleanMain}${ext}`);
           }
         }
         if (typeof dirPkg.module === "string" && dirPkg.module.length > 0) {
           const cleanMod = dirPkg.module.replace(/^\.\//, "");
           for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
-            candidates.push(`${baseTarget}/${cleanMod}${ext}`);
+            candidates.push(`${cleanBase}/${cleanMod}${ext}`);
           }
         }
       } catch {
         // no readable directory package.json
       }
     }
-    for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
-      candidates.push(`${baseTarget}${ext}`);
+    for (const ext of DIR_INDEX_EXTENSIONS) {
+      candidates.push(`${cleanBase}${ext}`);
     }
   }
 
+  const found: string[] = [];
+  const seen = new Set<string>();
   for (const candidate of candidates) {
     try {
       const st = await statFn(candidate);
       if (st.isFile()) {
-        return await realpathFn(candidate);
+        const rp = await realpathFn(candidate);
+        if (!seen.has(rp)) {
+          seen.add(rp);
+          found.push(rp);
+        }
       }
     } catch {
-      // try next extension
+      // try next candidate
     }
   }
-  return null;
+  return found;
+}
+
+export async function probeModuleFileCandidates(
+  baseTarget: string,
+  statFn: (p: string) => Promise<{ isFile(): boolean }>,
+  realpathFn: (p: string) => Promise<string>,
+  readFileFn?: (p: string, enc: "utf8") => Promise<string>,
+  directoryOnly = false,
+): Promise<string | null> {
+  const all = await probeAllModuleFileCandidates(
+    baseTarget,
+    statFn,
+    realpathFn,
+    readFileFn,
+    directoryOnly,
+  );
+  return all[0] ?? null;
 }
 
 export interface EnclosingSelfPackage {
@@ -599,12 +641,14 @@ export async function resolvePathAliasOrSubpathSpecifier(
   realpathFn: (p: string) => Promise<string>,
   resolveFn: (...parts: string[]) => string,
   selfPackages?: readonly EnclosingSelfPackage[],
+  readFileFn?: (p: string, enc: "utf8") => Promise<string>,
 ): Promise<{
   readonly realPath: string | null;
   readonly extraRealPaths?: readonly string[] | undefined;
   readonly bareTargets?: readonly string[] | undefined;
   readonly matchedRule: boolean;
 }> {
+  const isDirSpec = (s: string): boolean => s === "." || s === ".." || s.endsWith("/");
   const comparePatternSpecificity = (aKey: string, bKey: string): number => {
     const aStar = aKey.indexOf("*");
     const bStar = bKey.indexOf("*");
@@ -630,8 +674,16 @@ export async function resolvePathAliasOrSubpathSpecifier(
           if (bt.length > 0 && !bareTargets.includes(bt)) bareTargets.push(bt);
           continue;
         }
-        const found = await probeModuleFileCandidates(target, statFn, realpathFn);
-        if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+        const foundList = await probeAllModuleFileCandidates(
+          target,
+          statFn,
+          realpathFn,
+          readFileFn,
+          isDirSpec(target),
+        );
+        for (const found of foundList) {
+          if (!resolvedAll.includes(found)) resolvedAll.push(found);
+        }
       }
       return {
         realPath: resolvedAll[0] ?? null,
@@ -740,12 +792,16 @@ export async function resolvePathAliasOrSubpathSpecifier(
         }
         const resolvedAll: string[] = [];
         for (const relTarget of relCandidates) {
-          const found = await probeModuleFileCandidates(
+          const foundList = await probeAllModuleFileCandidates(
             resolveFn(selfPkg.dirReal, relTarget),
             statFn,
             realpathFn,
+            readFileFn,
+            isDirSpec(relTarget),
           );
-          if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+          for (const found of foundList) {
+            if (!resolvedAll.includes(found)) resolvedAll.push(found);
+          }
         }
         return {
           realPath: resolvedAll[0] ?? null,
@@ -755,8 +811,8 @@ export async function resolvePathAliasOrSubpathSpecifier(
       }
       // Package without `exports`: resolve if a matching source/entry file exists inside `selfPkg.dirReal`
       if (subpath === "") {
-        if (typeof selfPkg.module === "string") relCandidates.add(selfPkg.module);
         if (typeof selfPkg.main === "string") relCandidates.add(selfPkg.main);
+        if (typeof selfPkg.module === "string") relCandidates.add(selfPkg.module);
         if (typeof selfPkg.browser === "string") relCandidates.add(selfPkg.browser);
         if (relCandidates.size === 0) relCandidates.add("./index");
       } else {
@@ -764,12 +820,16 @@ export async function resolvePathAliasOrSubpathSpecifier(
       }
       const resolvedAll: string[] = [];
       for (const relTarget of relCandidates) {
-        const found = await probeModuleFileCandidates(
+        const foundList = await probeAllModuleFileCandidates(
           resolveFn(selfPkg.dirReal, relTarget),
           statFn,
           realpathFn,
+          readFileFn,
+          isDirSpec(relTarget) || subpath === "",
         );
-        if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
+        for (const found of foundList) {
+          if (!resolvedAll.includes(found)) resolvedAll.push(found);
+        }
       }
       if (resolvedAll.length > 0) {
         return {
@@ -816,12 +876,28 @@ export async function resolvePathAliasOrSubpathSpecifier(
         if (a.m.suffix.length !== b.m.suffix.length) return b.m.suffix.length - a.m.suffix.length;
         return a.idx - b.idx;
       });
+      const resolvedAll: string[] = [];
       for (const entry of matchedMappings) {
         for (const targetTpl of entry.m.targets) {
           const candidateTarget =
             entry.wildcardValue !== null ? targetTpl.replace("*", entry.wildcardValue) : targetTpl;
-          const found = await probeModuleFileCandidates(candidateTarget, statFn, realpathFn);
-          if (found !== null) return { realPath: found, matchedRule: true };
+          const foundList = await probeAllModuleFileCandidates(
+            candidateTarget,
+            statFn,
+            realpathFn,
+            readFileFn,
+            isDirSpec(candidateTarget),
+          );
+          for (const found of foundList) {
+            if (!resolvedAll.includes(found)) resolvedAll.push(found);
+          }
+        }
+        if (resolvedAll.length > 0) {
+          return {
+            realPath: resolvedAll[0] ?? null,
+            extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
+            matchedRule: true,
+          };
         }
       }
       return { realPath: null, matchedRule: true };
@@ -837,9 +913,19 @@ export async function resolvePathAliasOrSubpathSpecifier(
             : [];
       for (const bDir of candidateBaseDirs) {
         const baseCandidate = resolveFn(bDir, spec);
-        const found = await probeModuleFileCandidates(baseCandidate, statFn, realpathFn);
-        if (found !== null) {
-          return { realPath: found, matchedRule: true };
+        const foundList = await probeAllModuleFileCandidates(
+          baseCandidate,
+          statFn,
+          realpathFn,
+          readFileFn,
+          isDirSpec(spec),
+        );
+        if (foundList.length > 0) {
+          return {
+            realPath: foundList[0] ?? null,
+            extraRealPaths: foundList.length > 1 ? foundList.slice(1) : undefined,
+            matchedRule: true,
+          };
         }
       }
     }
@@ -859,9 +945,19 @@ export async function resolvePathAliasOrSubpathSpecifier(
       fromDir,
     ];
     for (const base of searchBases) {
-      const found = await probeModuleFileCandidates(resolveFn(base, sub), statFn, realpathFn);
-      if (found !== null) {
-        return { realPath: found, matchedRule: true };
+      const foundList = await probeAllModuleFileCandidates(
+        resolveFn(base, sub),
+        statFn,
+        realpathFn,
+        readFileFn,
+        isDirSpec(sub),
+      );
+      if (foundList.length > 0) {
+        return {
+          realPath: foundList[0] ?? null,
+          extraRealPaths: foundList.length > 1 ? foundList.slice(1) : undefined,
+          matchedRule: true,
+        };
       }
     }
     return { realPath: null, matchedRule: true };
