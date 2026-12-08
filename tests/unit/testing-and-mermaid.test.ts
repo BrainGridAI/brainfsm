@@ -4841,6 +4841,30 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "bad-cjs-7.cjs",
           `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = (function f() { return f.caller.arguments[0] })()\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
+        [
+          "bad-cjs-8.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst mod = module\nconst o = Object\no.assign(mod.exports, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-9.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = (function f() { return f["caller"]["arguments"][0] })()\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-10.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ({ a: exports.corr } of [{ a: (ctx) => ({ ...ctx }) }]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-11.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ([exports.corr] of [[(ctx) => ({ ...ctx })]]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-12.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ((exports.corr) of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-13.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\ndelete exports.corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
       ] as const) {
         const rep = scanCorrelatedMachinesInSource(badFile, badSrc);
         expect(rep.offences.length, `expected offence for ${badFile}`).toBeGreaterThan(0);

@@ -935,33 +935,82 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
     const tk = tokens[i]?.text;
     if (tk === "{" || tk === "[") {
       const closeIdx = findMatchingIndex(tokens, i, tk, tk === "{" ? "}" : "]");
-      if (
-        closeIdx !== -1 &&
-        tokens[closeIdx + 1]?.text === "=" &&
-        tokens[closeIdx + 2]?.text !== "="
-      ) {
-        destructuringLhsSpans.push([i, closeIdx]);
+      if (closeIdx !== -1) {
+        let afterClose = closeIdx + 1;
+        while (tokens[afterClose]?.text === ")") afterClose++;
+        const followText = tokens[afterClose]?.text;
+        if (
+          (followText === "=" && tokens[afterClose + 1]?.text !== "=") ||
+          followText === "in" ||
+          followText === "of"
+        ) {
+          destructuringLhsSpans.push([i, closeIdx]);
+        }
       }
     }
   }
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]?.text;
-    // Refuse trusting `exports.<id>` if `arguments` or `caller` (`arguments[0] === exports`, `f.caller.arguments[0]`) appears in code
+    const sv = tokenStringValue(tokens[i]);
+    // Refuse trusting `exports.<id>` if `arguments`, `caller`, `Reflect`, `with`, or `require.cache` appears
     if (
-      t === "arguments" ||
-      (t === "caller" && (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?."))
+      sv === "arguments" ||
+      sv === "caller" ||
+      sv === "__defineGetter__" ||
+      sv === "__defineSetter__" ||
+      t === "Reflect" ||
+      (t === "with" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") ||
+      (t === "delete" &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        tokens[i + 1]?.text !== ":") ||
+      (t === "require" &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        tokens[i + 1]?.text !== ":" &&
+        tokens[i + 1]?.text !== "(")
     ) {
       hasDynamicExportsWrite = true;
     }
-    // Refuse trusting `exports.<id>` if `Object.assign`, `Object.defineProperties`, or `Reflect.set` can mutate exports dynamically
+    // Refuse trusting `exports.<id>` if `assign`, `defineProperties`, `deleteProperty`, or `setPrototypeOf` can mutate exports dynamically
     if (
-      (t === "assign" || t === "defineProperties" || t === "set") &&
-      (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
-      (tokens[i - 2]?.text === "Object" || tokens[i - 2]?.text === "Reflect") &&
-      tokens[i + 1]?.text === "("
+      sv === "assign" ||
+      sv === "defineProperties" ||
+      sv === "deleteProperty" ||
+      sv === "setPrototypeOf"
     ) {
-      hasDynamicExportsWrite = true;
+      if (
+        tokens[i]?.kind === "str" ||
+        tokens[i - 1]?.text === "." ||
+        tokens[i - 1]?.text === "?." ||
+        tokens[i + 1]?.text === "("
+      ) {
+        hasDynamicExportsWrite = true;
+      }
+    }
+    // Refuse trusting `exports.<id>` if `module` is aliased or accessed outside `module.exports.<id>` / `module.require(...)`
+    if (sv === "module" && tokens[i - 1]?.text !== "." && tokens[i - 1]?.text !== "?.") {
+      const isModuleExportsDotId =
+        tokens[i]?.kind === "id" &&
+        tokens[i + 1]?.text === "." &&
+        tokens[i + 2]?.kind === "id" &&
+        tokens[i + 2]?.text === "exports" &&
+        tokens[i + 3]?.text === "." &&
+        tokens[i + 4]?.kind === "id";
+      const isModuleRequireCall =
+        tokens[i]?.kind === "id" &&
+        tokens[i + 1]?.text === "." &&
+        tokens[i + 2]?.kind === "id" &&
+        tokens[i + 2]?.text === "require" &&
+        tokens[i + 3]?.text === "(";
+      const isPlainPropKey =
+        (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",") &&
+        tokens[i + 1]?.text === ":" &&
+        !destructuringLhsSpans.some(([s, e]) => i > s && i < e);
+      if (!isModuleExportsDotId && !isModuleRequireCall && !isPlainPropKey) {
+        hasDynamicExportsWrite = true;
+      }
     }
     // Refuse trusting `exports.<id>` if any computed bracket property write (`obj[k] = ...` or `delete obj[k]`) appears
     if (t === "[") {
@@ -982,7 +1031,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
           prevTok.text === "!");
       if (isMemberBracket) {
         const closeB = findMatchingIndex(tokens, i, "[", "]");
-        if (closeB !== -1 && isDirectAssignmentOrUpdateAt(tokens, closeB + 1)) {
+        if (closeB !== -1 && isAssignmentOrUpdateAfter(tokens, closeB)) {
           hasDynamicExportsWrite = true;
         }
       }
@@ -992,7 +1041,8 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
       const isPlainMethodOrPropRead =
         tokens[i + 1]?.text === "." &&
         tokens[i + 2]?.kind === "id" &&
-        !isDirectAssignmentOrUpdateAt(tokens, i + 3);
+        !isAssignmentOrUpdateAfter(tokens, i + 2) &&
+        !isPrefixUpdateBefore(tokens, i);
       if (!isPlainMethodOrPropRead) {
         hasDynamicExportsWrite = true;
       }
@@ -1000,7 +1050,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
     // Inspect every occurrence of `exports` (identifier or string literal key, not preceded by non-`module` `.`)
     // so aliasing (`const ex = module.exports`, `const { "exports": ex } = module`) or bulk mutation invalidates single-assignment trust
     if (
-      tokenStringValue(tokens[i]) === "exports" &&
+      sv === "exports" &&
       tokens[i - 1]?.text !== "?." &&
       (tokens[i - 1]?.text !== "." || tokens[i - 2]?.text === "module")
     ) {
@@ -1010,28 +1060,55 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
         tokens[i]?.kind === "id" &&
         tokens[i - 1]?.text === "(" &&
         tokens[i - 2]?.text === "defineProperty" &&
+        tokens[i - 3]?.text === "." &&
+        tokens[i - 4]?.text === "Object" &&
         tokens[i + 1]?.text === "," &&
         tokens[i + 2]?.kind === "str";
       const inDestructLhs = destructuringLhsSpans.some(([s, e]) => i > s && i < e);
-      const inForInOf =
-        isDotIdAccess && (tokens[i + 3]?.text === "in" || tokens[i + 3]?.text === "of");
+      let afterDotId = i + 3;
+      while (tokens[afterDotId]?.text === ")") afterDotId++;
+      const inForInOfOrParenWrite =
+        isDotIdAccess &&
+        (tokens[afterDotId]?.text === "in" ||
+          tokens[afterDotId]?.text === "of" ||
+          (afterDotId > i + 3 && isDirectAssignmentOrUpdateAt(tokens, afterDotId)) ||
+          isPrefixUpdateBefore(tokens, tokens[i - 1]?.text === "." ? i - 2 : i));
       if (!isDotIdAccess && !isEsModuleDefineProp) {
         hasDynamicExportsWrite = true;
-      } else if (inDestructLhs || inForInOf) {
+      } else if (inDestructLhs || inForInOfOrParenWrite) {
         hasDynamicExportsWrite = true;
       }
     }
     // `Object.defineProperty(target, "<id>", ...)` (except `Object.defineProperty(exports, "__esModule", ...)`) counts as a dynamic/getter definition
-    if (t === "defineProperty" && tokens[i - 1]?.text === "." && tokens[i + 1]?.text === "(") {
-      const targetTok = tokens[i + 2];
-      const commaTok = tokens[i + 3];
-      const keyTok = tokens[i + 4];
-      if (targetTok?.text === "exports" && commaTok?.text === "," && keyTok?.kind === "str") {
-        const propName = tokenStringValue(keyTok);
-        if (propName !== "__esModule") {
-          counts.set(propName, (counts.get(propName) ?? 0) + 2);
+    if (sv === "defineProperty") {
+      if (
+        tokens[i]?.kind === "id" &&
+        tokens[i - 1]?.text === "." &&
+        tokens[i - 2]?.text === "Object" &&
+        tokens[i + 1]?.text === "("
+      ) {
+        const targetTok = tokens[i + 2];
+        const commaTok = tokens[i + 3];
+        const keyTok = tokens[i + 4];
+        if (
+          targetTok?.kind === "id" &&
+          targetTok.text === "exports" &&
+          commaTok?.text === "," &&
+          keyTok?.kind === "str"
+        ) {
+          const propName = tokenStringValue(keyTok);
+          if (propName !== "__esModule") {
+            counts.set(propName, (counts.get(propName) ?? 0) + 2);
+          }
+        } else {
+          hasDynamicExportsWrite = true;
         }
-      } else {
+      } else if (
+        tokens[i]?.kind === "str" ||
+        tokens[i - 1]?.text === "." ||
+        tokens[i - 1]?.text === "?." ||
+        tokens[i + 1]?.text === "("
+      ) {
         hasDynamicExportsWrite = true;
       }
     }
@@ -1039,7 +1116,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
     if (
       tokens[i]?.kind === "id" &&
       (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") &&
-      isDirectAssignmentOrUpdateAt(tokens, i + 1)
+      isAssignmentOrUpdateAfter(tokens, i)
     ) {
       const propName = t ?? "";
       const isExportsReceiver =
