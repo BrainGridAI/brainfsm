@@ -1675,6 +1675,91 @@ function isTypeOrInterfaceBraceAt(
   return false;
 }
 
+function doesDeclaratorContinueAcrossNewline(
+  tokens: readonly CodeToken[],
+  prevIdx: number,
+): boolean {
+  const prevTok = tokens[prevIdx];
+  const nextTok = tokens[prevIdx + 1];
+  if (!prevTok || !nextTok) return false;
+  const pt = prevTok.text;
+  const nt = nextTok.text;
+  if (
+    pt === "const" ||
+    pt === "let" ||
+    pt === "var" ||
+    pt === "using" ||
+    pt === "," ||
+    pt === ":" ||
+    pt === "=" ||
+    pt === "?" ||
+    pt === "|" ||
+    pt === "&" ||
+    pt === "^" ||
+    pt === "*" ||
+    pt === "/" ||
+    pt === "%" ||
+    pt === "<" ||
+    pt === "." ||
+    pt === "?." ||
+    pt === "..." ||
+    pt === "=>" ||
+    pt === "typeof" ||
+    pt === "void" ||
+    pt === "delete" ||
+    pt === "new" ||
+    pt === "await" ||
+    pt === "yield" ||
+    pt === "in" ||
+    pt === "instanceof" ||
+    pt === "as" ||
+    pt === "satisfies" ||
+    pt === "extends" ||
+    pt === "keyof" ||
+    pt === "readonly" ||
+    pt === "unique" ||
+    pt === "infer" ||
+    pt === "abstract" ||
+    pt === "is" ||
+    pt === "~" ||
+    (pt === "!" && isUnaryBangRunAt(tokens, prevIdx)) ||
+    ((pt === "+" || pt === "-") && !isPostfixIncDecAt(tokens, prevIdx)) ||
+    (pt === ">" && !isClosingNonCastGenericAnglesAt(tokens, prevIdx))
+  ) {
+    return true;
+  }
+  if (
+    nt === "," ||
+    nt === ":" ||
+    nt === "=" ||
+    nt === "?" ||
+    nt === "." ||
+    nt === "?." ||
+    nt === "|" ||
+    nt === "&" ||
+    nt === "^" ||
+    nt === "+" ||
+    nt === "-" ||
+    nt === "*" ||
+    nt === "/" ||
+    nt === "%" ||
+    nt === "<" ||
+    nt === ">" ||
+    nt === "(" ||
+    nt === "[" ||
+    nt === "in" ||
+    nt === "instanceof" ||
+    nt === "as" ||
+    nt === "satisfies" ||
+    nt === "extends" ||
+    nt === "is" ||
+    (nextTok.kind === "str" && nextTok.text.startsWith("`"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isRuntimeColonBeforeArrow(
   tokens: readonly CodeToken[],
   colonIdx: number,
@@ -1686,10 +1771,6 @@ function isRuntimeColonBeforeArrow(
   if (isCaseClauseColonAt(tokens, colonIdx)) return true;
 
   const beforeColon = tokens[colonIdx - 1]?.text;
-  if (beforeColon === ")" || beforeColon === "}" || beforeColon === "?" || beforeColon === "!") {
-    return false;
-  }
-
   const brackets = getBracketLookupTable(tokens);
   let enclosingBrace = -1;
   for (let m = colonIdx - 1; m >= 0; m--) {
@@ -1722,12 +1803,26 @@ function isRuntimeColonBeforeArrow(
   if (enclosingBrace >= 0) {
     if (isClassBodyBraceAt(tokens, enclosingBrace)) return false;
     if (isTypeOrInterfaceBraceAt(tokens, enclosingBrace, depth + 1)) return false;
+    if (beforeColon === ")") {
+      const openP = brackets.closeParen[colonIdx - 1] ?? -1;
+      const prevP = openP >= 0 ? tokens[openP - 1]?.text : undefined;
+      if (openP >= 0 && prevP !== "{" && prevP !== ",") return false;
+    }
     if (isBraceExprPrefixAt(tokens, enclosingBrace - 1, true, false)) return true;
+  } else if (beforeColon === ")") {
+    return false;
   }
 
   let bindingIdx = colonIdx - 1;
-  if (beforeColon === "]") {
-    const ob = brackets.closeBracket[colonIdx - 1] ?? -1;
+  if (tokens[bindingIdx]?.text === "!" || tokens[bindingIdx]?.text === "?") {
+    bindingIdx--;
+  }
+  if (tokens[bindingIdx]?.text === "]") {
+    const ob = brackets.closeBracket[bindingIdx] ?? -1;
+    if (ob < 0) return false;
+    bindingIdx = ob;
+  } else if (tokens[bindingIdx]?.text === "}") {
+    const ob = brackets.closeBrace[bindingIdx] ?? -1;
     if (ob < 0) return false;
     bindingIdx = ob;
   }
@@ -1740,7 +1835,8 @@ function isRuntimeColonBeforeArrow(
     tokens[scanStart - 1]?.text !== "#";
   if (
     firstUnprefixed &&
-    (firstBefore.text === "const" || firstBefore.text === "let" || firstBefore.text === "var")
+    (firstBefore.text === "const" || firstBefore.text === "let" || firstBefore.text === "var") &&
+    isStmtBoundaryKeywordAt(tokens, scanStart)
   ) {
     return false;
   }
@@ -1750,6 +1846,13 @@ function isRuntimeColonBeforeArrow(
   if (firstBefore.text !== ",") return true;
 
   for (let p = scanStart - 1; p >= 0; p--) {
+    if (
+      p < scanStart - 1 &&
+      tokens[p + 1]?.lineBreakBefore &&
+      !doesDeclaratorContinueAcrossNewline(tokens, p)
+    ) {
+      return true;
+    }
     const pt = tokens[p]?.text;
     if (pt === "}") {
       const o = brackets.closeBrace[p] ?? -1;
@@ -1776,7 +1879,7 @@ function isRuntimeColonBeforeArrow(
         continue;
       }
     }
-    if (pt === ";" || pt === "{") return true;
+    if (pt === ";" || pt === "{" || pt === "(" || pt === "[") return true;
     if (pt === ":" || pt === "?") continue;
     const prevTxt = tokens[p - 1]?.text;
     const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
@@ -2033,7 +2136,7 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
   if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return false;
   if (tok.text === "const") {
     if (prevTxt === "<" || prevTxt === ",") return false;
-    if (!tok.lineBreakBefore && prevTxt === "as" && canOpenTypeAssertionAt(tokens, idx - 1)) {
+    if (prevTxt === "as" && canOpenTypeAssertionAt(tokens, idx - 1)) {
       return false;
     }
   }
@@ -2045,6 +2148,10 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
     const prev = tokens[idx - 1];
     if (!prev) return true;
     if (!tok.lineBreakBefore) {
+      const isForHeaderParen =
+        prev.text === "(" &&
+        (tokens[idx - 2]?.text === "for" ||
+          (tokens[idx - 2]?.text === "await" && tokens[idx - 3]?.text === "for"));
       return (
         prev.text === ";" ||
         prev.text === "{" ||
@@ -2052,7 +2159,10 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
         prev.text === ":" ||
         prev.text === ")" ||
         prev.text === "else" ||
-        prev.text === "do"
+        prev.text === "do" ||
+        prev.text === "export" ||
+        prev.text === "declare" ||
+        isForHeaderParen
       );
     }
     return prev.text !== "=>";
@@ -3801,34 +3911,100 @@ export function collectTypeTokenIndices(
     "false",
   ]);
 
-  const doesPrevContinueTypeLine = (txt: string | undefined): boolean =>
-    txt === "|" ||
-    txt === "&" ||
-    txt === "?" ||
-    txt === ":" ||
-    txt === "extends" ||
-    txt === "<" ||
-    txt === "=>" ||
-    txt === "keyof" ||
-    txt === "typeof" ||
-    txt === "readonly" ||
-    txt === "unique" ||
-    txt === "infer" ||
-    txt === "is" ||
-    txt === "new" ||
-    txt === "abstract" ||
-    txt === ".";
+  const canStartContinuedTypeLineAt = (nextIdx: number): boolean => {
+    const nt = tokens[nextIdx]?.text;
+    if (!nt || nt === "+" || nt === "!" || nt === "~") return false;
+    if (nt === "static" && tokens[nextIdx + 1]?.text === "{") return false;
+    if (
+      tokens[nextIdx]?.kind === "id" &&
+      nt !== "import" &&
+      nt !== "new" &&
+      nt !== "keyof" &&
+      nt !== "readonly" &&
+      nt !== "unique" &&
+      tokens[nextIdx + 1]?.text === "("
+    ) {
+      return false;
+    }
+    return true;
+  };
 
-  const doesNextContinueTypeLine = (
-    prevTxt: string | undefined,
-    txt: string | undefined,
-  ): boolean =>
-    txt === "|" ||
-    txt === "&" ||
-    txt === "?" ||
-    txt === ":" ||
-    txt === "." ||
-    (txt === "=>" && prevTxt === ")");
+  const doesPrevContinueTypeLine = (prevIdx: number, startIdx: number): boolean => {
+    if (!canStartContinuedTypeLineAt(prevIdx + 1)) return false;
+    const txt = tokens[prevIdx]?.text;
+    const pre = tokens[prevIdx - 1]?.text;
+    if (tokens[prevIdx]?.kind === "id" && (pre === "." || pre === "?." || pre === "#")) {
+      return false;
+    }
+    if (txt === "|" || txt === "&") return true;
+    if (txt === "?") return isConditionalTypeQuestionAt(tokens, prevIdx);
+    if (txt === ":") return findUnmatchedTernaryQuestionBeforeColon(tokens, prevIdx) >= startIdx;
+    if (txt === "extends") return prevIdx > startIdx;
+    if (txt === "<") return skipBalancedAngleBrackets(tokens, prevIdx) > prevIdx;
+    return false;
+  };
+
+  const doesNextContinueTypeLine = (nextIdx: number, startIdx: number): boolean => {
+    const txt = tokens[nextIdx]?.text;
+    if (txt === "|" || txt === "&") return canStartContinuedTypeLineAt(nextIdx + 1);
+    if (txt === "?") return isConditionalTypeQuestionAt(tokens, nextIdx);
+    if (txt === ":") return findUnmatchedTernaryQuestionBeforeColon(tokens, nextIdx) >= startIdx;
+    return false;
+  };
+
+  const isMultiDeclaratorCommaAt = (commaIdx: number): boolean => {
+    const brackets = getBracketLookupTable(tokens);
+    for (let p = commaIdx - 1; p >= 0; p--) {
+      if (
+        p < commaIdx - 1 &&
+        hasNewlineBetween(tokens[p], tokens[p + 1]) &&
+        !doesDeclaratorContinueAcrossNewline(tokens, p)
+      ) {
+        return false;
+      }
+      const pt = tokens[p]?.text;
+      if (pt === "}") {
+        const o = brackets.closeBrace[p] ?? -1;
+        if (o === -1) return false;
+        p = o;
+        continue;
+      }
+      if (pt === ")") {
+        const o = brackets.closeParen[p] ?? -1;
+        if (o === -1) return false;
+        p = o;
+        continue;
+      }
+      if (pt === "]") {
+        const o = brackets.closeBracket[p] ?? -1;
+        if (o === -1) return false;
+        p = o;
+        continue;
+      }
+      if (pt === ">") {
+        const oa = stepBackPastAngleBrackets(tokens, p);
+        if (oa > 0) {
+          p = oa;
+          continue;
+        }
+      }
+      if (pt === ";" || pt === "{" || pt === "(" || pt === "[") return false;
+      if (pt === ":" || pt === "?") continue;
+      const prevTxt = tokens[p - 1]?.text;
+      const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+      if (isUnprefixed && pt === "using" && !tokens[p + 1]?.lineBreakBefore) {
+        return true;
+      }
+      if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var")) {
+        if (isStmtBoundaryKeywordAt(tokens, p)) return true;
+        continue;
+      }
+      if (isUnprefixed && isStmtBoundaryKeywordAt(tokens, p)) {
+        return false;
+      }
+    }
+    return false;
+  };
 
   const isExprContinuationTokenAt = (prevIdx: number): boolean => {
     const txt = tokens[prevIdx]?.text;
@@ -3972,6 +4148,7 @@ export function collectTypeTokenIndices(
       t === "type" &&
       prev !== "." &&
       prev !== "?." &&
+      prev !== "#" &&
       tokens[i + 1]?.kind === "id" &&
       !hasNewlineBetween(tokens[i], tokens[i + 1])
     ) {
@@ -4001,8 +4178,8 @@ export function collectTypeTokenIndices(
             if (
               k > eqIdx + 1 &&
               hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-              !doesPrevContinueTypeLine(tokens[k - 1]?.text) &&
-              !doesNextContinueTypeLine(tokens[k - 1]?.text, kt)
+              !doesPrevContinueTypeLine(k - 1, eqIdx + 1) &&
+              !doesNextContinueTypeLine(k, eqIdx + 1)
             ) {
               break;
             }
@@ -4025,6 +4202,7 @@ export function collectTypeTokenIndices(
       t === "interface" &&
       prev !== "." &&
       prev !== "?." &&
+      prev !== "#" &&
       tokens[i + 1]?.kind === "id" &&
       !hasNewlineBetween(tokens[i], tokens[i + 1])
     ) {
@@ -4388,8 +4566,8 @@ export function collectTypeTokenIndices(
                       if (
                         fk > m + 1 &&
                         hasNewlineBetween(tokens[fk - 1], tokens[fk]) &&
-                        !doesPrevContinueTypeLine(tokens[fk - 1]?.text) &&
-                        !doesNextContinueTypeLine(tokens[fk - 1]?.text, fkt)
+                        !doesPrevContinueTypeLine(fk - 1, m + 1) &&
+                        !doesNextContinueTypeLine(fk, m + 1)
                       ) {
                         break;
                       }
@@ -4414,15 +4592,17 @@ export function collectTypeTokenIndices(
     }
 
     if (
-      t === "const" ||
-      t === "let" ||
-      t === "var" ||
+      ((t === "const" || t === "let" || t === "var") &&
+        prev !== "." &&
+        prev !== "?." &&
+        prev !== "#" &&
+        isStmtBoundaryKeywordAt(tokens, i)) ||
       (t === "using" &&
         prev !== "." &&
         prev !== "?." &&
         prev !== "#" &&
         !tokens[i + 1]?.lineBreakBefore) ||
-      t === ","
+      (t === "," && isMultiDeclaratorCommaAt(i))
     ) {
       let colonIdx = -1;
       if (tokens[i + 1]?.kind === "id") {
@@ -4435,7 +4615,7 @@ export function collectTypeTokenIndices(
           colonIdx = closePat + 1;
         }
       }
-      if (colonIdx !== -1 && (t !== "," || !isRuntimeColonBeforeArrow(tokens, colonIdx))) {
+      if (colonIdx !== -1) {
         let bd = 0;
         let pd = 0;
         let kd = 0;
@@ -4467,8 +4647,8 @@ export function collectTypeTokenIndices(
             if (
               k > colonIdx + 1 &&
               hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-              !doesPrevContinueTypeLine(tokens[k - 1]?.text) &&
-              !doesNextContinueTypeLine(tokens[k - 1]?.text, kt)
+              !doesPrevContinueTypeLine(k - 1, colonIdx + 1) &&
+              !doesNextContinueTypeLine(k, colonIdx + 1)
             ) {
               break;
             }
@@ -4677,7 +4857,10 @@ export function collectTypeTokenIndices(
           }
           if (kt === "{" && k > closeP + 2) {
             const prevRet = tokens[k - 1]?.text;
-            if (prevRet !== "|" && prevRet !== "&" && prevRet !== ":") break;
+            const validRetColon =
+              prevRet === ":" &&
+              findUnmatchedTernaryQuestionBeforeColon(tokens, k - 1) >= closeP + 2;
+            if (prevRet !== "|" && prevRet !== "&" && !validRetColon) break;
           }
           if (
             tokens[k]?.kind === "id" &&
@@ -4691,8 +4874,8 @@ export function collectTypeTokenIndices(
           if (
             k > closeP + 2 &&
             hasNewlineBetween(tokens[k - 1], tokens[k]) &&
-            !doesPrevContinueTypeLine(tokens[k - 1]?.text) &&
-            !doesNextContinueTypeLine(tokens[k - 1]?.text, kt) &&
+            !doesPrevContinueTypeLine(k - 1, closeP + 2) &&
+            !doesNextContinueTypeLine(k, closeP + 2) &&
             kt !== "{" &&
             kt !== "=>"
           ) {
