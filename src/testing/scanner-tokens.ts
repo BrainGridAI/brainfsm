@@ -8,6 +8,7 @@ export interface CodeToken {
   readonly endPos: number;
   readonly strValue?: string;
   readonly lineBreakBefore?: boolean;
+  /** True on the opening token emitted at the start of a template literal. */
   readonly isTemplate?: boolean;
 }
 
@@ -550,15 +551,21 @@ export function collectTypeTokenIndices(
     "typeof",
     "readonly",
     "infer",
-    "unique",
     "new",
-    "abstract",
     ".",
   ]);
   const isPrevTypePredicateIs = (prevIdx: number): boolean =>
     tokens[prevIdx]?.text === "is" &&
     (tokens[prevIdx - 2]?.text === "=>" ||
       (tokens[prevIdx - 3]?.text === "=>" && tokens[prevIdx - 2]?.text === "asserts"));
+  const doesPrevContinueTypeAssert = (prevIdx: number, nextIdx: number): boolean => {
+    const prevTxt = tokens[prevIdx]?.text ?? "";
+    const nextTxt = tokens[nextIdx]?.text ?? "";
+    if (prevTxt === "abstract") return nextTxt === "new";
+    if (prevTxt === "unique") return nextTxt === "symbol";
+    if (prevTxt === ")" && nextTxt === "=>") return true;
+    return TYPE_ASSERT_PREV_CONTINUATIONS.has(prevTxt) || isPrevTypePredicateIs(prevIdx);
+  };
 
   const canOpenTypeAnglesAt = (angleIdx: number, rangeStartIdx: number): boolean => {
     if (skipBalancedAngleBrackets(tokens, angleIdx) <= angleIdx) return false;
@@ -874,9 +881,7 @@ export function collectTypeTokenIndices(
                     : isExprContinuationToken(prevMt));
                 if (inFieldTypeAssertion) {
                   const prevContTypeAssert =
-                    prevWasTypeAssertOp ||
-                    (!prevWasProp &&
-                      (TYPE_ASSERT_PREV_CONTINUATIONS.has(prevMt) || isPrevTypePredicateIs(m - 1)));
+                    prevWasTypeAssertOp || (!prevWasProp && doesPrevContinueTypeAssert(m - 1, m));
                   if (!prevContTypeAssert && !isClassLineStartContinuationToken(m, true)) {
                     inFieldInit = false;
                     inFieldTypeAssertion = false;
@@ -1142,8 +1147,7 @@ export function collectTypeTokenIndices(
             k > i + 1 &&
             condColonDebt === 0 &&
             hasNewlineBetween(prevInTypeTok, tokens[k]) &&
-            (prevInTypeWasProp ||
-              (!TYPE_ASSERT_PREV_CONTINUATIONS.has(prevInType) && !isPrevTypePredicateIs(k - 1))) &&
+            (prevInTypeWasProp || !doesPrevContinueTypeAssert(k - 1, k)) &&
             kt !== "|" &&
             kt !== "&" &&
             kt !== "." &&

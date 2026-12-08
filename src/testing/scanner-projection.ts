@@ -32,9 +32,7 @@ const TYPE_ASSERTION_CONTINUATION_PREV: ReadonlySet<string> = new Set([
   "typeof",
   "readonly",
   "infer",
-  "unique",
   "new",
-  "abstract",
   ".",
 ]);
 
@@ -2765,11 +2763,13 @@ function createClassOrObjBraceFrame(
 function doesPrevContinueTypeAssertionAcrossNewline(
   tokens: readonly CodeToken[],
   prevIdx: number,
+  nextIdx: number,
   isJsOnlyFile: boolean,
 ): boolean {
   const prevTok = tokens[prevIdx];
   if (!prevTok) return false;
   const prevText = prevTok.text;
+  const nextText = tokens[nextIdx]?.text ?? "";
   const prevWasProp =
     prevTok.kind === "id" &&
     (tokens[prevIdx - 1]?.text === "." ||
@@ -2779,6 +2779,9 @@ function doesPrevContinueTypeAssertionAcrossNewline(
   if (prevText === "as" || prevText === "satisfies") {
     return doesTokenForceLineContinuation(tokens, prevIdx, undefined, isJsOnlyFile);
   }
+  if (prevText === "abstract") return nextText === "new";
+  if (prevText === "unique") return nextText === "symbol";
+  if (prevText === ")" && nextText === "=>") return true;
   if (
     prevText === "is" &&
     (tokens[prevIdx - 2]?.text === "=>" ||
@@ -2824,7 +2827,7 @@ function advanceClassMemberFieldState(
         FIELD_INIT_LINE_START_CONTINUATIONS.has(t) || (t === "=" && tokens[idx + 1]?.text === "=");
       if (frame.inFieldTypeAssertion) {
         if (
-          !doesPrevContinueTypeAssertionAcrossNewline(tokens, idx - 1, isJsOnlyFile) &&
+          !doesPrevContinueTypeAssertionAcrossNewline(tokens, idx - 1, idx, isJsOnlyFile) &&
           !lineStartOpCont &&
           t !== "extends"
         ) {
@@ -3117,7 +3120,7 @@ export function collectParamListSpans(
       topBrace.ternaryDepth === 0 &&
       topBrace.assertionCondColonDebt === 0 &&
       topBrace.assertionAngleDepth === 0 &&
-      !doesPrevContinueTypeAssertionAcrossNewline(tokens, i - 1, isJsOnlyFile)
+      !doesPrevContinueTypeAssertionAcrossNewline(tokens, i - 1, i, isJsOnlyFile)
     ) {
       topBrace.inFieldInit = false;
       topBrace.inFieldTypeAssertion = false;
@@ -3414,7 +3417,7 @@ export function collectNonArrowFunctionBodiesAndBraces(
       topBrace.ternaryDepth === 0 &&
       topBrace.assertionCondColonDebt === 0 &&
       topBrace.assertionAngleDepth === 0 &&
-      !doesPrevContinueTypeAssertionAcrossNewline(tokens, i - 1, isJsOnlyFile)
+      !doesPrevContinueTypeAssertionAcrossNewline(tokens, i - 1, i, isJsOnlyFile)
     ) {
       topBrace.inFieldInit = false;
       topBrace.inFieldTypeAssertion = false;
