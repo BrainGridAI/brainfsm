@@ -20,10 +20,12 @@ import {
   EXPRESSION_PREFIX_KEYWORDS,
   escapeRegExp,
   FORBIDDEN_DYNAMIC_EXEC_IDS,
+  FORBIDDEN_MODULE_PROPS,
   FORBIDDEN_PROCESS_PROPS,
   FORBIDDEN_REFLECTION_STRINGS,
   GLOBAL_CONTAINER_ROOTS,
   isLikelyPathAliasSpecifier,
+  isRelativeModuleSpecifier,
   SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS,
   stripModuleQueryAndHash,
 } from "./scanner-rules.js";
@@ -64,7 +66,6 @@ export interface CorrelatedMachinesScanReport {
 
 interface InternalCorrelatedMachinesScanReport extends CorrelatedMachinesScanReport {
   readonly localModuleSpecifiers?: readonly string[] | undefined;
-  readonly escapedLocalModuleSpecifiers?: readonly string[] | undefined;
   readonly bareModuleSpecifiers?: readonly string[] | undefined;
 }
 
@@ -534,12 +535,6 @@ function mergeDualScanReports(
   const mergedLocal = Array.from(
     new Set([...(resA.localModuleSpecifiers ?? []), ...(resB.localModuleSpecifiers ?? [])]),
   );
-  const mergedEscapedLocal = Array.from(
-    new Set([
-      ...(resA.escapedLocalModuleSpecifiers ?? []),
-      ...(resB.escapedLocalModuleSpecifiers ?? []),
-    ]),
-  );
   const mergedBare = Array.from(
     new Set([...(resA.bareModuleSpecifiers ?? []), ...(resB.bareModuleSpecifiers ?? [])]),
   );
@@ -554,7 +549,6 @@ function mergeDualScanReports(
     checkedMachines: Math.max(resA.checkedMachines, resB.checkedMachines),
     offences: mergedOffences,
     localModuleSpecifiers: mergedLocal,
-    escapedLocalModuleSpecifiers: mergedEscapedLocal,
     bareModuleSpecifiers: mergedBare,
   };
 }
@@ -566,6 +560,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
   knownMachineSpecifiers?: ReadonlySet<string>,
   directBrainfsmSpecifiers?: ReadonlySet<string>,
   disableCjsExportsTrust = false,
+  skipLexicalSelfRequire = false,
 ): InternalCorrelatedMachinesScanReport {
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
@@ -594,6 +589,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         false,
         directBrainfsmSpecifiers,
         disableCjsExportsTrust,
+        skipLexicalSelfRequire,
       );
     }
     if (!lexNoJsx.ok && lexWithJsx.ok) {
@@ -605,6 +601,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         false,
         directBrainfsmSpecifiers,
         disableCjsExportsTrust,
+        skipLexicalSelfRequire,
       );
     }
     if (lexNoJsx.ok && !lexWithJsx.ok) {
@@ -618,6 +615,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
           false,
           directBrainfsmSpecifiers,
           disableCjsExportsTrust,
+          skipLexicalSelfRequire,
         );
       }
       return scanLexedCorrelatedMachines(
@@ -628,6 +626,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         true,
         directBrainfsmSpecifiers,
         disableCjsExportsTrust,
+        skipLexicalSelfRequire,
       );
     }
     if (lexNoJsx.code === lexWithJsx.code) {
@@ -639,6 +638,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
         false,
         directBrainfsmSpecifiers,
         disableCjsExportsTrust,
+        skipLexicalSelfRequire,
       );
     }
     const resNoJsx = scanLexedCorrelatedMachines(
@@ -649,6 +649,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
       false,
       directBrainfsmSpecifiers,
       disableCjsExportsTrust,
+      skipLexicalSelfRequire,
     );
     const resWithJsx = scanLexedCorrelatedMachines(
       file,
@@ -658,6 +659,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
       false,
       directBrainfsmSpecifiers,
       disableCjsExportsTrust,
+      skipLexicalSelfRequire,
     );
     return mergeDualScanReports(
       file,
@@ -681,6 +683,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
     false,
     directBrainfsmSpecifiers,
     disableCjsExportsTrust,
+    skipLexicalSelfRequire,
   );
 }
 
@@ -690,6 +693,7 @@ function scanCorrelatedMachinesInSourceInternal(
   knownMachineSpecifiers?: ReadonlySet<string>,
   directBrainfsmSpecifiers?: ReadonlySet<string>,
   disableCjsExportsTrust = false,
+  skipLexicalSelfRequire = false,
 ): InternalCorrelatedMachinesScanReport {
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
   const cjs = /\.(?:cjs|cts)$/i.test(file) || isNonStandardExt;
@@ -700,6 +704,7 @@ function scanCorrelatedMachinesInSourceInternal(
     knownMachineSpecifiers,
     directBrainfsmSpecifiers,
     disableCjsExportsTrust,
+    skipLexicalSelfRequire,
   );
 
   // `.ts`, `.tsx`, `.js`, and `.jsx` files without explicit `.mjs`/`.mts` extension can execute under
@@ -729,6 +734,7 @@ function scanCorrelatedMachinesInSourceInternal(
         knownMachineSpecifiers,
         directBrainfsmSpecifiers,
         disableCjsExportsTrust,
+        skipLexicalSelfRequire,
       );
       return mergeDualScanReports(
         file,
@@ -808,6 +814,7 @@ function scanLexedCorrelatedMachines(
   checkCommentsForHiddenMachine = false,
   directBrainfsmSpecifiers?: ReadonlySet<string>,
   disableCjsExportsTrust = false,
+  skipLexicalSelfRequire = false,
 ): InternalCorrelatedMachinesScanReport {
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
@@ -833,6 +840,7 @@ function scanLexedCorrelatedMachines(
     : collectTypeTokenIndices(tokens, lexed.code, paramSpans);
   const aliases = collectDefineMachineAliases(tokens, typeIndices, {
     filePath: file,
+    skipLexicalSelfRequire,
     knownMachineSpecifiers,
     directBrainfsmSpecifiers,
   });
@@ -1028,7 +1036,7 @@ function scanLexedCorrelatedMachines(
   const cjsSingleExports = isJsOnlyFile
     ? disableCjsExportsTrust
       ? new Set<string>()
-      : collectSingleAssignedCjsExports(tokens, file)
+      : collectSingleAssignedCjsExports(tokens, file, skipLexicalSelfRequire)
     : undefined;
   const projections = parseExportedProjections(tokens, isJsOnlyFile, cjsSingleExports);
   const correlationBodyRanges: Array<readonly [number, number]> = [];
@@ -1667,31 +1675,68 @@ function scanLexedCorrelatedMachines(
         continue;
       }
 
-      // `.prototype` tampering (`WeakSet.prototype.has = ...`, `const W = WeakSet; W.prototype.has = ...`, `Object.defineProperty(W.prototype, ...)`)
+      // `.__proto__` / `?.__proto__` access anywhere in runtime source
+      if (
+        tok.text === "__proto__" &&
+        !typeIndices.has(i) &&
+        (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.")
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason: 'accessing ".__proto__" refused in correlation-audited source',
+        });
+        continue;
+      }
+
+      // `.prototype` tampering or aliasing (`const P = Object.prototype`, `Reflect.defineProperty(Object.prototype, ...)`, `W.prototype.has = ...`)
       if (
         tok.kind === "id" &&
         !typeIndices.has(i) &&
-        tokens[i + 1]?.text === "." &&
+        (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
         tokens[i + 2]?.text === "prototype"
       ) {
-        const directMemberAssign =
-          tokens[i + 3]?.text === "." &&
-          tokens[i + 4]?.kind === "id" &&
-          tokens[i + 5]?.text === "=" &&
-          tokens[i + 6]?.text !== "=";
-        const deleteOnProto = tokens[i - 1]?.text === "delete";
-        const bracketOnProto = tokens[i + 3]?.text === "[";
-        const defineOnProto =
-          tokens[i - 1]?.text === "(" &&
-          (tokens[i - 2]?.text === "defineProperty" ||
-            tokens[i - 2]?.text === "defineProperties" ||
-            tokens[i - 2]?.text === "assign" ||
-            tokens[i - 2]?.text === "setPrototypeOf");
-        if (directMemberAssign || deleteOnProto || bracketOnProto || defineOnProto) {
+        const nextAfterProto = tokens[i + 3]?.text;
+        const memberAfterProto = tokens[i + 4];
+        const isSafeProtoMemberRead =
+          (nextAfterProto === "." || nextAfterProto === "?.") &&
+          memberAfterProto?.kind === "id" &&
+          memberAfterProto.text !== "__proto__" &&
+          memberAfterProto.text !== "__defineGetter__" &&
+          memberAfterProto.text !== "__defineSetter__" &&
+          !isAssignmentOrUpdateAfter(tokens, i + 4) &&
+          tokens[i - 1]?.text !== "delete";
+        const isSafeProtoEquality =
+          (tokens[i - 1]?.text === "=" && tokens[i - 2]?.text === "=") ||
+          (nextAfterProto === "=" && tokens[i + 4]?.text === "=") ||
+          (nextAfterProto === "!" && tokens[i + 4]?.text === "=");
+        const isSafeNewTargetSetProto =
+          tok.text === "target" &&
+          tokens[i - 1]?.text === "." &&
+          tokens[i - 2]?.text === "new" &&
+          nextAfterProto === ")" &&
+          tokens[i - 3]?.text === "," &&
+          tokens[i - 4]?.text === "this" &&
+          tokens[i - 5]?.text === "(" &&
+          tokens[i - 6]?.text === "setPrototypeOf";
+        const isSafeSubclassProtoArg =
+          isSafeNewTargetSetProto ||
+          (!GLOBAL_CONTAINER_ROOTS.has(tok.text) &&
+            !aliases.globalContainerAliases.has(tok.text) &&
+            nextAfterProto === ")" &&
+            ((tokens[i - 1]?.text === "," &&
+              tokens[i - 2]?.text === "this" &&
+              tokens[i - 3]?.text === "(" &&
+              tokens[i - 4]?.text === "setPrototypeOf") ||
+              (tokens[i - 1]?.text === "(" &&
+                tokens[i - 2]?.text === "create" &&
+                tokens[i - 3]?.text === "." &&
+                tokens[i - 4]?.text === "Object")));
+        if (!isSafeProtoMemberRead && !isSafeProtoEquality && !isSafeSubclassProtoArg) {
           offences.push({
             file,
             machineName: "<dynamic-evasion>",
-            reason: `"${tok.text}.prototype" mutation or dynamic access refused in correlation-audited source`,
+            reason: `"${tok.text}.prototype" aliasing, mutation, or dynamic access refused in correlation-audited source`,
           });
           continue;
         }
@@ -1807,6 +1852,91 @@ function scanLexedCorrelatedMachines(
           reason: `forbidden process.${tokens[i + 2]?.text} loader access in correlation-audited source`,
         });
         continue;
+      }
+
+      // `module.parent` / `module.children` / `module._load` / `module._compile` and bare `module` escape
+      if (
+        tok.kind === "id" &&
+        !typeIndices.has(i) &&
+        !aliases.shadowedGlobalTokenIndices.has(i) &&
+        (tok.text === "module" || aliases.globalContainerAliases.has(tok.text)) &&
+        (tokens[i + 1]?.text === "." || tokens[i + 1]?.text === "?.") &&
+        tokens[i + 2]?.kind === "id" &&
+        FORBIDDEN_MODULE_PROPS.has(tokens[i + 2]?.text ?? "")
+      ) {
+        offences.push({
+          file,
+          machineName: "<dynamic-evasion>",
+          reason: `forbidden ${tok.text}.${tokens[i + 2]?.text} module-graph access in correlation-audited source`,
+        });
+        continue;
+      }
+
+      if (
+        tok.kind === "id" &&
+        tok.text === "module" &&
+        !typeIndices.has(i) &&
+        !aliases.shadowedGlobalTokenIndices.has(i) &&
+        tokens[i - 1]?.text !== "." &&
+        tokens[i - 1]?.text !== "?." &&
+        tokens[i - 1]?.text !== "typeof" &&
+        !(
+          tokens[i + 1]?.text === ":" &&
+          (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",")
+        ) &&
+        tokens[i + 1]?.text !== "." &&
+        tokens[i + 1]?.text !== "?." &&
+        tokens[i + 1]?.text !== "["
+      ) {
+        const isLocallyBoundModule =
+          paramSpans.some(([openP, closeP]) => {
+            if (i < openP) return false;
+            const bodyOpen = tokens[closeP + 1]?.text === "=>" ? closeP + 2 : closeP + 1;
+            let bStart = bodyOpen;
+            if (tokens[closeP + 1]?.text === ":") {
+              while (
+                bStart < tokens.length &&
+                tokens[bStart]?.text !== "{" &&
+                tokens[bStart]?.text !== "=>"
+              ) {
+                bStart++;
+              }
+              if (tokens[bStart]?.text === "=>") bStart++;
+            }
+            const bEnd =
+              tokens[bStart]?.text === "{"
+                ? findMatchingIndex(tokens, bStart, "{", "}")
+                : tokens.length - 1;
+            if (i > (bEnd === -1 ? tokens.length - 1 : bEnd)) return false;
+            for (let p = openP + 1; p < closeP; p++) {
+              if (
+                tokens[p]?.kind === "id" &&
+                tokens[p]?.text === "module" &&
+                tokens[p - 1]?.text !== ":"
+              ) {
+                return true;
+              }
+            }
+            return false;
+          }) ||
+          tokens.some(
+            (dt, dIdx) =>
+              dt.kind === "id" &&
+              dt.text === "module" &&
+              (tokens[dIdx - 1]?.text === "const" ||
+                tokens[dIdx - 1]?.text === "let" ||
+                tokens[dIdx - 1]?.text === "var" ||
+                tokens[dIdx - 1]?.text === "function"),
+          );
+        if (!isLocallyBoundModule) {
+          offences.push({
+            file,
+            machineName: "<dynamic-evasion>",
+            reason:
+              "passing, aliasing, or storing bare CJS module object refused in correlation-audited source",
+          });
+          continue;
+        }
       }
     }
 
@@ -2279,7 +2409,6 @@ function scanLexedCorrelatedMachines(
     checkedMachines,
     offences,
     localModuleSpecifiers: Array.from(aliases.localModuleSpecifiers),
-    escapedLocalModuleSpecifiers: Array.from(aliases.escapedLocalModuleSpecifiers),
     bareModuleSpecifiers: Array.from(aliases.bareModuleSpecifiers),
   };
 }
@@ -2329,7 +2458,7 @@ function extractModuleSpecifiersFast(sourceText: string): {
     const raw = m[1] ?? m[2] ?? "";
     const spec = stripModuleQueryAndHash(raw);
     if (spec.length === 0 || spec.length > 256) continue;
-    if (spec.startsWith("./") || spec.startsWith("../")) {
+    if (isRelativeModuleSpecifier(spec)) {
       relativeSpecs.add(spec);
     } else if (spec.startsWith("#")) {
       subpathSpecs.add(spec);
@@ -2546,6 +2675,22 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
       }
       return true;
     }
+    if (
+      !forNodeModules &&
+      ((tk.text === "__proto__" && (prevText === "." || prevText === "?.")) ||
+        (tk.text === "module" &&
+          (nextText === "." || nextText === "?.") &&
+          FORBIDDEN_MODULE_PROPS.has(modTokens[i + 2]?.text ?? "")) ||
+        (tk.text === "prototype" &&
+          (prevText === "." || prevText === "?.") &&
+          nextText !== "." &&
+          nextText !== "?." &&
+          nextText !== "=" &&
+          nextText !== "!" &&
+          !(modTokens[i - 3]?.text === "=" && modTokens[i - 4]?.text === "=")))
+    ) {
+      return true;
+    }
     if (DYNAMIC_MODULE_OR_CODE_LOADER_IDS.has(tk.text)) {
       if (tk.text === "Function" && prevText === "instanceof") {
         continue;
@@ -2711,7 +2856,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
     if (spec.length === 0 || spec.length > 256 || spec.includes("\n") || spec.includes("\r")) {
       return;
     }
-    if (spec.startsWith("./") || spec.startsWith("../")) {
+    if (isRelativeModuleSpecifier(spec)) {
       relativeSpecs.add(spec);
     } else if (spec.startsWith("#")) {
       subpathSpecs.add(spec);
@@ -3912,13 +4057,28 @@ export async function scanCorrelatedMachines(
             }
 
             const resolvedRelSpecs = new Map<string, string>();
+            let escapedOutsidePkgRoot = false;
             for (const relSpec of extractedSpecs.relative) {
               const resolvedRel = await probeModuleFileCandidates(
                 resolve(dirname(entryReal), stripModuleQueryAndHash(relSpec)),
                 stat,
                 realpath,
+                readFile,
               );
               if (resolvedRel !== null) {
+                if (
+                  resolvedRel !== candidatePkgReal &&
+                  !resolvedRel.startsWith(candidatePkgReal + sep)
+                ) {
+                  escapedOutsidePkgRoot = true;
+                  touchesBrainfsm = true;
+                  allOffences.push({
+                    file: `node_modules/${pkgName}`,
+                    machineName: "<module-evasion>",
+                    reason: `package "${pkgName}" imports "${relSpec}" outside its package root`,
+                  });
+                  continue;
+                }
                 resolvedRelSpecs.set(relSpec, resolvedRel);
                 if (!visitedNmFiles.has(resolvedRel)) {
                   pkgProbeQueue.push(resolvedRel);
@@ -3943,10 +4103,25 @@ export async function scanCorrelatedMachines(
                   resolve,
                 );
                 if (subRes.realPath !== null) {
+                  if (
+                    subRes.realPath !== candidatePkgReal &&
+                    !subRes.realPath.startsWith(candidatePkgReal + sep)
+                  ) {
+                    escapedOutsidePkgRoot = true;
+                    touchesBrainfsm = true;
+                    allOffences.push({
+                      file: `node_modules/${pkgName}`,
+                      machineName: "<module-evasion>",
+                      reason: `package "${pkgName}" subpath "${subSpec}" resolves outside its package root`,
+                    });
+                    continue;
+                  }
                   resolvedRelSpecs.set(subSpec, subRes.realPath);
                   if (!visitedNmFiles.has(subRes.realPath)) pkgProbeQueue.push(subRes.realPath);
                   for (const extraP of subRes.extraRealPaths ?? []) {
-                    if (!visitedNmFiles.has(extraP)) pkgProbeQueue.push(extraP);
+                    if (extraP === candidatePkgReal || extraP.startsWith(candidatePkgReal + sep)) {
+                      if (!visitedNmFiles.has(extraP)) pkgProbeQueue.push(extraP);
+                    }
                   }
                 }
                 for (const bt of subRes.bareTargets ?? []) {
@@ -3957,6 +4132,9 @@ export async function scanCorrelatedMachines(
                   }
                 }
               }
+            }
+            if (escapedOutsidePkgRoot) {
+              touchesBrainfsm = true;
             }
             const nmRel = relative(candidatePkgReal, entryReal).split(sep).join("/");
             const relFile =
@@ -3977,6 +4155,28 @@ export async function scanCorrelatedMachines(
 
         let canExportWrapper = false;
         if (touchesBrainfsm) {
+          const nmByReal = new Map(scannedNmEntries.map((e) => [e.entryReal, e]));
+          const nmCyclicReals = new Set<string>();
+          for (const startEntry of scannedNmEntries) {
+            const visited = new Set<string>();
+            const queue = Array.from(startEntry.resolvedRelSpecs.values());
+            while (queue.length > 0) {
+              const cur = queue.shift();
+              if (!cur) continue;
+              if (cur === startEntry.entryReal) {
+                nmCyclicReals.add(startEntry.entryReal);
+                break;
+              }
+              if (visited.has(cur)) continue;
+              visited.add(cur);
+              const nextEntry = nmByReal.get(cur);
+              if (nextEntry) {
+                for (const nxt of nextEntry.resolvedRelSpecs.values()) {
+                  if (!visited.has(nxt)) queue.push(nxt);
+                }
+              }
+            }
+          }
           const nmWrapperReals = new Set<string>();
           let nmChanged = true;
           while (nmChanged) {
@@ -3991,6 +4191,9 @@ export async function scanCorrelatedMachines(
                 nmEntry.relFile,
                 nmEntry.entrySrc,
                 entryKnown.size > 0 ? entryKnown : undefined,
+                undefined,
+                nmCyclicReals.has(nmEntry.entryReal),
+                true,
               );
               if (prelimNm.offences.some((o) => WRAPPER_CAPABLE_OFFENCE_NAMES.has(o.machineName))) {
                 nmWrapperReals.add(nmEntry.entryReal);
@@ -3999,6 +4202,16 @@ export async function scanCorrelatedMachines(
             }
           }
           for (const nmEntry of scannedNmEntries) {
+            for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
+              if (targetReal === nmEntry.entryReal) {
+                canExportWrapper = true;
+                allOffences.push({
+                  file: `node_modules/${pkgName}`,
+                  machineName: "<module-evasion>",
+                  reason: `self-require or self-import "${spec}" of current module refused`,
+                });
+              }
+            }
             const entryKnown = new Set<string>(nmEntry.nestedMachineSpecs);
             for (const [spec, targetReal] of nmEntry.resolvedRelSpecs) {
               if (nmWrapperReals.has(targetReal)) entryKnown.add(spec);
@@ -4007,6 +4220,9 @@ export async function scanCorrelatedMachines(
               nmEntry.relFile,
               nmEntry.entrySrc,
               entryKnown.size > 0 ? entryKnown : undefined,
+              undefined,
+              nmCyclicReals.has(nmEntry.entryReal),
+              true,
             );
             for (const off of report.offences) {
               if (WRAPPER_CAPABLE_OFFENCE_NAMES.has(off.machineName)) {
@@ -4064,7 +4280,7 @@ export async function scanCorrelatedMachines(
     readonly excludedByRule: boolean;
     readonly discoveredInRoot: boolean;
     readonly resolvedSpecToReal: Map<string, string>;
-    readonly escapedLocalSpecs: readonly string[];
+    readonly resolvedTargetReals: ReadonlySet<string>;
     readonly unresolvedSpecs: string[];
     readonly bareSpecs: string[];
     readonly machineBareSpecs: ReadonlySet<string>;
@@ -4090,8 +4306,16 @@ export async function scanCorrelatedMachines(
       continue;
     }
 
-    const prelim = scanCorrelatedMachinesInSourceInternal(item.relPath, source);
+    const prelim = scanCorrelatedMachinesInSourceInternal(
+      item.relPath,
+      source,
+      undefined,
+      undefined,
+      false,
+      true,
+    );
     const resolvedSpecToReal = new Map<string, string>();
+    const resolvedTargetReals = new Set<string>();
     const unresolvedSpecs: string[] = [];
     const bareSpecs: string[] = [...(prelim.bareModuleSpecifiers ?? [])];
     const fromDir = dirname(item.absPath);
@@ -4110,11 +4334,21 @@ export async function scanCorrelatedMachines(
 
     for (const spec of prelim.localModuleSpecifiers ?? []) {
       const cleanSpec = stripModuleQueryAndHash(spec);
-      if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../")) {
+      if (isRelativeModuleSpecifier(cleanSpec)) {
         const foundReal =
-          (await probeModuleFileCandidates(resolve(fromDir, cleanSpec), stat, realpath)) ??
+          (await probeModuleFileCandidates(
+            resolve(fromDir, cleanSpec),
+            stat,
+            realpath,
+            readFile,
+          )) ??
           (realFromDir !== fromDir
-            ? await probeModuleFileCandidates(resolve(realFromDir, cleanSpec), stat, realpath)
+            ? await probeModuleFileCandidates(
+                resolve(realFromDir, cleanSpec),
+                stat,
+                realpath,
+                readFile,
+              )
             : null);
         if (foundReal === null) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
@@ -4122,6 +4356,7 @@ export async function scanCorrelatedMachines(
         }
         if (isOwnBrainfsmLibraryFile(foundReal)) continue;
         resolvedSpecToReal.set(spec, foundReal);
+        resolvedTargetReals.add(foundReal);
         if (!visitedFiles.has(foundReal)) {
           visitedFiles.add(foundReal);
           const extRel = relative(rootReal, foundReal).split(sep).join("/");
@@ -4156,6 +4391,7 @@ export async function scanCorrelatedMachines(
             resolvedSpecToReal.set(spec, aliasRes.realPath);
             for (const candReal of [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])]) {
               if (isOwnBrainfsmLibraryFile(candReal)) continue;
+              resolvedTargetReals.add(candReal);
               if (!visitedFiles.has(candReal)) {
                 visitedFiles.add(candReal);
                 const extRel = relative(rootReal, candReal).split(sep).join("/");
@@ -4203,6 +4439,7 @@ export async function scanCorrelatedMachines(
           resolvedSpecToReal.set(bare, aliasRes.realPath);
           for (const candReal of [aliasRes.realPath, ...(aliasRes.extraRealPaths ?? [])]) {
             if (isOwnBrainfsmLibraryFile(candReal)) continue;
+            resolvedTargetReals.add(candReal);
             if (!visitedFiles.has(candReal)) {
               visitedFiles.add(candReal);
               const extRel = relative(rootReal, candReal).split(sep).join("/");
@@ -4280,7 +4517,7 @@ export async function scanCorrelatedMachines(
       excludedByRule: item.excludedByRule,
       discoveredInRoot: item.discoveredInRoot,
       resolvedSpecToReal,
-      escapedLocalSpecs: prelim.escapedLocalModuleSpecifiers ?? [],
+      resolvedTargetReals,
       unresolvedSpecs,
       bareSpecs: remainingBareSpecs,
       machineBareSpecs: modMachineBareSpecs,
@@ -4369,10 +4606,10 @@ export async function scanCorrelatedMachines(
         continue;
       }
       const a1 = l1.ok
-        ? lexedTokensAnalysis(l1, mod.discoveredInRoot, isJsOnly)
+        ? lexedTokensAnalysis(l1, mod.discoveredInRoot && !mod.excludedByRule, isJsOnly)
         : { touchesBrainfsm: false, touchesDynamicLoader: false };
       const a2 = l2.ok
-        ? lexedTokensAnalysis(l2, mod.discoveredInRoot, isJsOnly)
+        ? lexedTokensAnalysis(l2, mod.discoveredInRoot && !mod.excludedByRule, isJsOnly)
         : { touchesBrainfsm: false, touchesDynamicLoader: false };
       if (a1.touchesBrainfsm || a2.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
       if (a1.touchesDynamicLoader || a2.touchesDynamicLoader) {
@@ -4386,7 +4623,11 @@ export async function scanCorrelatedMachines(
       ts: !isJsOnly,
       cjs,
     });
-    const analysis = lexedTokensAnalysis(lexRes, mod.discoveredInRoot, isJsOnly);
+    const analysis = lexedTokensAnalysis(
+      lexRes,
+      mod.discoveredInRoot && !mod.excludedByRule,
+      isJsOnly,
+    );
     if (analysis.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
     if (analysis.touchesDynamicLoader) directDynamicLoaderRealPaths.add(realP);
   }
@@ -4397,7 +4638,7 @@ export async function scanCorrelatedMachines(
     bfChanged = false;
     for (const [realP, mod] of loadedModules) {
       if (brainfsmTouchingRealPaths.has(realP)) continue;
-      for (const targetReal of mod.resolvedSpecToReal.values()) {
+      for (const targetReal of mod.resolvedTargetReals) {
         if (brainfsmTouchingRealPaths.has(targetReal)) {
           brainfsmTouchingRealPaths.add(realP);
           bfChanged = true;
@@ -4421,12 +4662,28 @@ export async function scanCorrelatedMachines(
     return specs;
   };
 
-  const escapedCjsModuleReals = new Set<string>();
-  for (const [, mod] of loadedModules) {
-    for (const spec of mod.escapedLocalSpecs) {
-      const targetReal = mod.resolvedSpecToReal.get(spec);
-      if (targetReal !== undefined) {
-        escapedCjsModuleReals.add(targetReal);
+  // A CJS module's `exports.<id>` can be overwritten before `defineMachine` reads `correlate: exports.<id>`
+  // if and only if that module participates in a directed import/require cycle (`startReal ->+ startReal`).
+  // Importers outside the cycle (such as `tsc` `__exportStar` barrels or `__importStar` consumers) run only
+  // after `defineMachine` has already captured `exports.<id>`, so they never taint clean CJS machines.
+  const cyclicModuleReals = new Set<string>();
+  for (const [startReal, startMod] of loadedModules) {
+    const visited = new Set<string>();
+    const queue = [...startMod.resolvedTargetReals];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur) continue;
+      if (cur === startReal) {
+        cyclicModuleReals.add(startReal);
+        break;
+      }
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      const nextMod = loadedModules.get(cur);
+      if (nextMod) {
+        for (const nxt of nextMod.resolvedTargetReals) {
+          if (!visited.has(nxt)) queue.push(nxt);
+        }
       }
     }
   }
@@ -4444,7 +4701,8 @@ export async function scanCorrelatedMachines(
         mod.source,
         buildKnownSpecsForModule(mod),
         mod.directBrainfsmSpecs,
-        escapedCjsModuleReals.has(realP),
+        cyclicModuleReals.has(realP),
+        true,
       );
       const canExportDefineMachineAlias =
         mod.unresolvedSpecs.length > 0 ||
@@ -4461,8 +4719,8 @@ export async function scanCorrelatedMachines(
   for (const [realP, mod] of loadedModules) {
     if (mod.discoveredInRoot && !mod.excludedByRule) continue;
     if (mod.excludedByRule) {
-      // Explicit user `exclude` skips unreachable files under that glob, while still auditing reachable excluded modules that touch `brainfsm`
-      if (brainfsmTouchingRealPaths.has(realP)) {
+      // Explicit user `exclude` skips unreachable files under that glob, while still auditing reachable excluded modules that touch `brainfsm` or dynamic loaders
+      if (brainfsmTouchingRealPaths.has(realP) || directDynamicLoaderRealPaths.has(realP)) {
         externalTouchedRealPaths.add(realP);
       }
       continue;
@@ -4495,6 +4753,16 @@ export async function scanCorrelatedMachines(
       });
     }
 
+    for (const [spec, targetReal] of mod.resolvedSpecToReal) {
+      if (targetReal === realP) {
+        allOffences.push({
+          file: mod.relPath,
+          machineName: "<module-evasion>",
+          reason: `self-require or self-import "${spec}" of current module refused`,
+        });
+      }
+    }
+
     const knownMachineSpecs = buildKnownSpecsForModule(mod);
 
     const report = scanCorrelatedMachinesInSourceInternal(
@@ -4502,7 +4770,8 @@ export async function scanCorrelatedMachines(
       mod.source,
       knownMachineSpecs,
       mod.directBrainfsmSpecs,
-      escapedCjsModuleReals.has(realP),
+      cyclicModuleReals.has(realP),
+      true,
     );
     checkedMachines += report.checkedMachines;
     for (const off of report.offences) {

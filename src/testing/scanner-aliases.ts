@@ -1,6 +1,7 @@
 import { isAssignmentOrUpdateAfter } from "./scanner-projection.js";
 import {
   FORBIDDEN_LOADER_MODULES,
+  FORBIDDEN_MODULE_PROPS,
   FORBIDDEN_REFLECTION_STRINGS,
   GLOBAL_CONTAINER_ROOTS,
   isDirectBrainfsmModuleSpecifier,
@@ -8,6 +9,7 @@ import {
   isForbiddenUrlModuleSpecifier,
   isJsonModuleSpecifier,
   isLikelyPathAliasSpecifier,
+  isRelativeModuleSpecifier,
   isSelfModuleSpecifier,
   isStaticAssetSpecifier,
   stripModuleQueryAndHash,
@@ -21,6 +23,7 @@ import {
 
 export interface AliasScanOptions {
   readonly filePath?: string | undefined;
+  readonly skipLexicalSelfRequire?: boolean | undefined;
   readonly knownMachineSpecifiers?: ReadonlySet<string> | undefined;
   readonly directBrainfsmSpecifiers?: ReadonlySet<string> | undefined;
 }
@@ -38,7 +41,6 @@ export interface AliasCollection {
   readonly localFunctionNames: ReadonlySet<string>;
   readonly declarationTokenIndices: ReadonlySet<number>;
   readonly localModuleSpecifiers: ReadonlySet<string>;
-  readonly escapedLocalModuleSpecifiers: ReadonlySet<string>;
   readonly bareModuleSpecifiers: ReadonlySet<string>;
   readonly evasionReasons: readonly string[];
 }
@@ -147,8 +149,6 @@ export function collectDefineMachineAliases(
   const localFunctionNames = new Set<string>();
   const declarationIndices = new Set<number>();
   const localModuleSpecifiers = new Set<string>();
-  const escapedLocalModuleSpecifiers = new Set<string>();
-  const localRequiredBindingToSpec = new Map<string, string>();
   const bareModuleSpecifiers = new Set<string>();
   const evasionReasons: string[] = [];
   const knownMachineSpecs = options?.knownMachineSpecifiers;
@@ -189,7 +189,7 @@ export function collectDefineMachineAliases(
     if (isCommonJsRequire ? isJsonModuleSpecifier(spec) : isStaticAssetSpecifier(spec)) {
       return false;
     }
-    if (spec.startsWith("./") || spec.startsWith("../") || isLikelyPathAliasSpecifier(spec)) {
+    if (isRelativeModuleSpecifier(spec) || isLikelyPathAliasSpecifier(spec)) {
       localModuleSpecifiers.add(spec);
     } else if (!spec.startsWith("node:") && !isDirectBrainfsmModuleSpecifier(spec)) {
       bareModuleSpecifiers.add(spec);
@@ -643,6 +643,7 @@ export function collectDefineMachineAliases(
         } else {
           const spec = tokenStringValue(tokens[i + 2]);
           if (
+            !options?.skipLexicalSelfRequire &&
             options?.filePath !== undefined &&
             options.filePath.length > 0 &&
             isSelfModuleSpecifier(spec, options.filePath)
@@ -650,62 +651,6 @@ export function collectDefineMachineAliases(
             pushEvasion(`self-require "${spec}" of current module refused`);
           }
           recordSpecifier(spec, "require(...)", true);
-          if (spec.startsWith("./") || spec.startsWith("../") || isLikelyPathAliasSpecifier(spec)) {
-            const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
-            const isAssignedBinding = isLocalBindingBeforeEq(eqLookupIdx);
-            const isDestructuredObj =
-              tokens[eqLookupIdx]?.text === "=" &&
-              tokens[eqLookupIdx - 1]?.text === "}" &&
-              (() => {
-                for (let b = eqLookupIdx - 2; b >= 0; b--) {
-                  if (tokens[b]?.text === "}") break;
-                  if (tokens[b]?.text === "...") return false;
-                  if (tokens[b]?.text === "{") {
-                    const kw = tokens[b - 1]?.text;
-                    return kw === "const" || kw === "let" || kw === "var";
-                  }
-                }
-                return false;
-              })();
-            let afterReqCall = closeP + 1;
-            let beforeReqStart = isModuleDotRequire ? i - 3 : i - 1;
-            while (tokens[beforeReqStart]?.text === "(" && tokens[afterReqCall]?.text === ")") {
-              beforeReqStart--;
-              afterReqCall++;
-            }
-            const isPlainDotRead =
-              tokens[afterReqCall]?.text === "." &&
-              tokens[afterReqCall + 1]?.kind === "id" &&
-              !isAssignmentOrUpdateAfter(tokens, afterReqCall + 1) &&
-              tokens[beforeReqStart]?.text !== "delete";
-            const prevStmtTok = tokens[beforeReqStart]?.text;
-            const nextStmtTok = tokens[afterReqCall]?.text;
-            const isStandaloneSideEffectRequire =
-              (prevStmtTok === undefined ||
-                prevStmtTok === ";" ||
-                prevStmtTok === "{" ||
-                prevStmtTok === "}") &&
-              (nextStmtTok === undefined ||
-                nextStmtTok === ";" ||
-                nextStmtTok === "}" ||
-                nextStmtTok === "const" ||
-                nextStmtTok === "let" ||
-                nextStmtTok === "var" ||
-                nextStmtTok === "function" ||
-                nextStmtTok === "class" ||
-                nextStmtTok === "export" ||
-                nextStmtTok === "import" ||
-                nextStmtTok === "exports" ||
-                nextStmtTok === "module");
-            if (
-              !isAssignedBinding &&
-              !isDestructuredObj &&
-              !isPlainDotRead &&
-              !isStandaloneSideEffectRequire
-            ) {
-              escapedLocalModuleSpecifiers.add(spec);
-            }
-          }
           if (isKnownMachineSpecifier(spec)) {
             const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
             const assignedToVar = isLocalBindingBeforeEq(eqLookupIdx);
@@ -883,13 +828,6 @@ export function collectDefineMachineAliases(
             tokens[rhs + 3]?.text === ")"
           ) {
             const reqSpec = tokenStringValue(tokens[rhs + 2]);
-            if (
-              reqSpec.startsWith("./") ||
-              reqSpec.startsWith("../") ||
-              isLikelyPathAliasSpecifier(reqSpec)
-            ) {
-              localRequiredBindingToSpec.set(lhs, reqSpec);
-            }
             if (isKnownMachineSpecifier(reqSpec)) {
               if (!namespaceNames.has(lhs)) {
                 namespaceNames.add(lhs);
@@ -1426,13 +1364,13 @@ export function collectDefineMachineAliases(
         }
         if (tokens[eqIdx]?.text !== "=") continue;
 
-        // Refuse `{ constructor }` / `{ constructor: F }` / `{ __proto__ }` destructuring from ANY value
+        // Refuse `{ constructor }` / `{ prototype }` / `{ __proto__ }` destructuring from ANY value
         for (let k = i + 1; k < closeBrace; k++) {
           const tok = tokens[k];
           const propKey = tokenStringValue(tok);
           if (
             (tok?.kind === "id" || tok?.kind === "str") &&
-            (propKey === "constructor" || propKey === "__proto__")
+            (propKey === "constructor" || propKey === "prototype" || propKey === "__proto__")
           ) {
             pushEvasion(`destructuring "${propKey}" refused in correlation-audited source`);
             break;
@@ -1491,7 +1429,7 @@ export function collectDefineMachineAliases(
             }
             if (tok.kind === "id" || tok.kind === "str") {
               const keyVal = tokenStringValue(tok);
-              if (FORBIDDEN_REFLECTION_STRINGS.has(keyVal)) {
+              if (FORBIDDEN_REFLECTION_STRINGS.has(keyVal) || FORBIDDEN_MODULE_PROPS.has(keyVal)) {
                 pushEvasion(`destructuring "${keyVal}" from global/reflection container refused`);
                 break;
               }
@@ -1702,7 +1640,7 @@ export function collectDefineMachineAliases(
             const propKey = tokenStringValue(tok);
             if (
               (tok.kind === "id" || tok.kind === "str") &&
-              (propKey === "constructor" || propKey === "__proto__")
+              (propKey === "constructor" || propKey === "prototype" || propKey === "__proto__")
             ) {
               pushEvasion(`destructuring "${propKey}" in function parameter pattern refused`);
               break;
@@ -1807,28 +1745,6 @@ export function collectDefineMachineAliases(
     }
   }
 
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (tok?.kind !== "id" || typeIndices.has(i) || declarationIndices.has(i)) continue;
-    const boundLocalSpec = localRequiredBindingToSpec.get(tok.text);
-    if (boundLocalSpec === undefined) continue;
-    if (tokens[i - 1]?.text === "." || tokens[i - 1]?.text === "?.") continue;
-    if (
-      (tokens[i - 1]?.text === "{" || tokens[i - 1]?.text === ",") &&
-      tokens[i + 1]?.text === ":"
-    ) {
-      continue;
-    }
-    const isPlainPropRead =
-      tokens[i + 1]?.text === "." &&
-      tokens[i + 2]?.kind === "id" &&
-      !isAssignmentOrUpdateAfter(tokens, i + 2) &&
-      tokens[i - 1]?.text !== "delete";
-    if (!isPlainPropRead) {
-      escapedLocalModuleSpecifiers.add(boundLocalSpec);
-    }
-  }
-
   return {
     directNames,
     namespaceNames,
@@ -1842,7 +1758,6 @@ export function collectDefineMachineAliases(
     localFunctionNames,
     declarationTokenIndices: declarationIndices,
     localModuleSpecifiers,
-    escapedLocalModuleSpecifiers,
     bareModuleSpecifiers,
     evasionReasons,
   };

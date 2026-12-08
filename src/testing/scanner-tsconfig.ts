@@ -487,6 +487,7 @@ export async function probeModuleFileCandidates(
   baseTarget: string,
   statFn: (p: string) => Promise<{ isFile(): boolean }>,
   realpathFn: (p: string) => Promise<string>,
+  readFileFn?: (p: string, enc: "utf8") => Promise<string>,
 ): Promise<string | null> {
   const candidates: string[] = [];
   if (/\.mjs$/i.test(baseTarget)) {
@@ -502,6 +503,38 @@ export async function probeModuleFileCandidates(
     const stem = baseTarget.slice(0, -3);
     candidates.push(`${stem}.ts`, `${stem}.tsx`, baseTarget, `${stem}.jsx`);
   } else {
+    if (readFileFn !== undefined) {
+      try {
+        const dirPkgRaw = await readFileFn(`${baseTarget}/package.json`, "utf8");
+        const dirPkg = JSON.parse(dirPkgRaw) as {
+          exports?: unknown;
+          main?: unknown;
+          module?: unknown;
+        };
+        if (dirPkg.exports !== undefined) {
+          for (const expTarget of collectPackageExportCandidates(dirPkg.exports)) {
+            const cleanExp = expTarget.replace(/^\.\//, "");
+            for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
+              candidates.push(`${baseTarget}/${cleanExp}${ext}`);
+            }
+          }
+        }
+        if (typeof dirPkg.main === "string" && dirPkg.main.length > 0) {
+          const cleanMain = dirPkg.main.replace(/^\.\//, "");
+          for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
+            candidates.push(`${baseTarget}/${cleanMain}${ext}`);
+          }
+        }
+        if (typeof dirPkg.module === "string" && dirPkg.module.length > 0) {
+          const cleanMod = dirPkg.module.replace(/^\.\//, "");
+          for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
+            candidates.push(`${baseTarget}/${cleanMod}${ext}`);
+          }
+        }
+      } catch {
+        // no readable directory package.json
+      }
+    }
     for (const ext of SOURCE_RESOLVE_EXTENSIONS) {
       candidates.push(`${baseTarget}${ext}`);
     }

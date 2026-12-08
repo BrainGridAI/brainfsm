@@ -154,6 +154,13 @@ export const FORBIDDEN_PROCESS_PROPS: ReadonlySet<string> = new Set([
   "mainModule",
 ]);
 
+export const FORBIDDEN_MODULE_PROPS: ReadonlySet<string> = new Set([
+  "parent",
+  "children",
+  "_load",
+  "_compile",
+]);
+
 export const GLOBAL_CONTAINER_ROOTS: ReadonlySet<string> = new Set([
   "globalThis",
   "global",
@@ -255,9 +262,15 @@ export function isLikelyPathAliasSpecifier(spec: string): boolean {
   );
 }
 
+export function isRelativeModuleSpecifier(spec: string): boolean {
+  const clean = stripModuleQueryAndHash(spec).split("\\").join("/");
+  return clean === "." || clean === ".." || clean.startsWith("./") || clean.startsWith("../");
+}
+
 const KNOWN_MODULE_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
 
 export function isSelfModuleSpecifier(rawSpec: string, filePath: string): boolean {
+  if (isJsonModuleSpecifier(rawSpec) || isStaticAssetSpecifier(rawSpec)) return false;
   const cleanSpec = stripModuleQueryAndHash(rawSpec).split("\\").join("/").replace(/\/+$/, "");
   if (cleanSpec.length === 0) return false;
   if (!cleanSpec.startsWith(".")) return false;
@@ -269,11 +282,8 @@ export function isSelfModuleSpecifier(rawSpec: string, filePath: string): boolea
   const fileBase = fileSegs[fileSegs.length - 1] ?? "";
   const fileBaseNoExt = fileBase.replace(KNOWN_MODULE_EXT_RE, "");
 
-  if (cleanSpec === "." || cleanSpec === "..") {
-    if (cleanSpec === ".") return fileBaseNoExt === "index";
-    const parentName = fileSegs.length >= 2 ? (fileSegs[fileSegs.length - 2] ?? "") : "";
-    return fileBaseNoExt === "index" && (parentName.length === 0 || fileSegs.length < 2);
-  }
+  if (cleanSpec === ".") return fileBaseNoExt === "index";
+  if (cleanSpec === "..") return false;
 
   const dirSegs = fileSegs.slice(0, -1);
   let climbedAboveKnownPrefix = false;
@@ -294,7 +304,17 @@ export function isSelfModuleSpecifier(rawSpec: string, filePath: string): boolea
   if (climbedAboveKnownPrefix) {
     const specBase = resolvedSegs[resolvedSegs.length - 1] ?? "";
     const specBaseNoExt = specBase.replace(KNOWN_MODULE_EXT_RE, "");
-    return specBaseNoExt === fileBaseNoExt || (fileBaseNoExt === "index" && specBase.length > 0);
+    if (fileBaseNoExt === "index") {
+      const parentDirName = dirSegs[dirSegs.length - 1] ?? "";
+      return (
+        (specBaseNoExt === "index" &&
+          resolvedSegs.length >= 2 &&
+          (parentDirName.length === 0 ||
+            resolvedSegs[resolvedSegs.length - 2] === parentDirName)) ||
+        (parentDirName.length > 0 && specBaseNoExt === parentDirName)
+      );
+    }
+    return specBaseNoExt === fileBaseNoExt;
   }
 
   const resolvedPath = resolvedSegs.join("/");

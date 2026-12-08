@@ -4915,9 +4915,77 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "bad-cjs-25.cjs",
           `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nrequire("util")._extend(require("./bad-cjs-25.cjs"), { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
+        [
+          "bad-cjs-26.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nmodule.parent.exports.corr = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-27.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { parent } = module\nvoid parent\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-28.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = Object.prototype\nReflect.defineProperty(P, "corr", { get: () => (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
+        [
+          "bad-cjs-29.cjs",
+          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = ({}).__proto__\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        ],
       ] as const) {
         const rep = scanCorrelatedMachinesInSource(badFile, badSrc);
         expect(rep.offences.length, `expected offence for ${badFile}`).toBeGreaterThan(0);
+      }
+
+      // Clean index.cjs requiring ../package.json and tsc esModuleInterop __exportStar/__importStar pass with 0 offences
+      expect(
+        scanCorrelatedMachinesInSource(
+          "index.cjs",
+          `const { version } = require("../package.json")\nmodule.exports = { version }\n`,
+        ).offences,
+      ).toHaveLength(0);
+
+      const tscDir = resolve(process.cwd(), ".context", "test-tsc-cjs-cycles");
+      rmSync(tscDir, { recursive: true, force: true });
+      mkdirSync(join(tscDir, "src"), { recursive: true });
+      try {
+        writeFileSync(
+          join(tscDir, "package.json"),
+          JSON.stringify({
+            name: "selfpkg",
+            version: "1.0.0",
+            exports: { "./machine": "./src/order-machine.cjs" },
+          }),
+          "utf8",
+        );
+        writeFileSync(
+          join(tscDir, "src", "order-machine.cjs"),
+          `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.orderMachine = exports.corr = void 0;\nconst brainfsm_1 = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.orderMachine = (0, brainfsm_1.defineMachine)({ name: "order", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tscDir, "src", "index.cjs"),
+          `"use strict";\nconst { version } = require("../package.json");\nvoid version;\nfunction __exportStar(m, e) { for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(e, p)) e[p] = m[p]; }\n__exportStar(require("./order-machine.cjs"), exports);\n`,
+          "utf8",
+        );
+        const cleanTscRes = await scanCorrelatedMachines({ rootDir: join(tscDir, "src") });
+        expect(cleanTscRes.offences).toHaveLength(0);
+        expect(cleanTscRes.summary.checkedMachines).toBe(1);
+
+        // Adding a circular helper (`order-machine.cjs` -> `helper.cjs` -> `selfpkg/machine` or `.`) invalidates CJS exports trust
+        writeFileSync(
+          join(tscDir, "src", "helper.cjs"),
+          `!function (me) { for (const k of ["corr"]) void me[k]; }(require("selfpkg/machine"));\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tscDir, "src", "order-machine.cjs"),
+          `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.orderMachine = exports.corr = void 0;\nconst brainfsm_1 = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nrequire("./helper.cjs");\nexports.orderMachine = (0, brainfsm_1.defineMachine)({ name: "order", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+          "utf8",
+        );
+        const cyclicTscRes = await scanCorrelatedMachines({ rootDir: join(tscDir, "src") });
+        expect(cyclicTscRes.offences.length).toBeGreaterThan(0);
+      } finally {
+        rmSync(tscDir, { recursive: true, force: true });
       }
 
       // Unreadable (000) and non-searchable (444) subdirectories under rootDir produce structured fail-closed offences rather than raw EACCES

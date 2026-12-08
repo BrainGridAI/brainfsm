@@ -933,6 +933,7 @@ function isVoidZeroPreambleRhs(tokens: readonly CodeToken[], startIdx: number): 
 export function collectSingleAssignedCjsExports(
   tokens: readonly CodeToken[],
   filePath = "",
+  skipLexicalSelfRequire = false,
 ): ReadonlySet<string> {
   const counts = new Map<string, number>();
   const validCjsAssigned = new Set<string>();
@@ -1204,7 +1205,10 @@ export function collectSingleAssignedCjsExports(
       const closeReq = findMatchingIndex(tokens, i + 1, "(", ")");
       if (closeReq !== i + 3 || tokens[i + 2]?.kind !== "str") {
         hasDynamicExportsWrite = true;
-      } else if (isSelfModuleSpecifier(tokenStringValue(tokens[i + 2]), filePath)) {
+      } else if (
+        !skipLexicalSelfRequire &&
+        isSelfModuleSpecifier(tokenStringValue(tokens[i + 2]), filePath)
+      ) {
         hasDynamicExportsWrite = true;
       }
     }
