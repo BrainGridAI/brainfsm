@@ -736,9 +736,60 @@ const STMT_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
   "debugger",
 ]);
 
+function canContinueTypeAcrossLineBreak(
+  prevTok: CodeToken | undefined,
+  nextTok: CodeToken | undefined,
+): boolean {
+  const prevTxt = prevTok?.text ?? "";
+  const nextTxt = nextTok?.text ?? "";
+  if (
+    prevTxt === "|" ||
+    prevTxt === "&" ||
+    prevTxt === "extends" ||
+    prevTxt === "?" ||
+    prevTxt === ":" ||
+    prevTxt === "!" ||
+    prevTxt === "=>" ||
+    prevTxt === "keyof" ||
+    prevTxt === "typeof" ||
+    prevTxt === "readonly" ||
+    prevTxt === "unique" ||
+    prevTxt === "infer" ||
+    prevTxt === "is" ||
+    prevTxt === "new" ||
+    prevTxt === "abstract" ||
+    prevTxt === "<" ||
+    prevTxt === "(" ||
+    prevTxt === "{" ||
+    prevTxt === "[" ||
+    prevTxt === "," ||
+    prevTxt === "." ||
+    prevTxt === "=" ||
+    prevTxt === "as" ||
+    prevTxt === "satisfies"
+  ) {
+    return true;
+  }
+  return (
+    nextTxt === "|" ||
+    nextTxt === "&" ||
+    nextTxt === "?" ||
+    nextTxt === ":" ||
+    nextTxt === "=>" ||
+    nextTxt === "."
+  );
+}
+
 function isConditionalTypeQuestionAt(tokens: readonly CodeToken[], qIdx: number): boolean {
   const brackets = getBracketLookupTable(tokens);
   for (let j = qIdx - 1; j >= 0; j--) {
+    if (
+      j + 1 <= qIdx - 1 &&
+      tokens[j + 1]?.lineBreakBefore &&
+      !canContinueTypeAcrossLineBreak(tokens[j], tokens[j + 1])
+    ) {
+      return false;
+    }
     const jt = tokens[j]?.text;
     if (jt === "}") {
       const o = brackets.closeBrace[j] ?? -1;
@@ -765,6 +816,16 @@ function isConditionalTypeQuestionAt(tokens: readonly CodeToken[], qIdx: number)
         continue;
       }
     }
+    if (jt === "=>") {
+      if (tokens[j - 1]?.text === ")" && !isRuntimeArrowAtFatArrow(tokens, j)) {
+        const openP = brackets.closeParen[j - 1] ?? -1;
+        if (openP >= 0) {
+          j = openP;
+          continue;
+        }
+      }
+      return false;
+    }
     if (
       jt === ";" ||
       jt === "," ||
@@ -772,7 +833,6 @@ function isConditionalTypeQuestionAt(tokens: readonly CodeToken[], qIdx: number)
       jt === "(" ||
       jt === "[" ||
       jt === "=" ||
-      jt === "=>" ||
       jt === "?" ||
       jt === ":"
     ) {
@@ -780,10 +840,7 @@ function isConditionalTypeQuestionAt(tokens: readonly CodeToken[], qIdx: number)
     }
     const prevTxt = tokens[j - 1]?.text;
     const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
-    if (
-      isUnprefixed &&
-      (STMT_BOUNDARY_KEYWORDS.has(jt ?? "") || jt === "case" || jt === "default")
-    ) {
+    if (isUnprefixed && (isStmtBoundaryKeywordAt(tokens, j) || jt === "case" || jt === "default")) {
       return false;
     }
     if (isUnprefixed && jt === "extends") {
@@ -792,9 +849,15 @@ function isConditionalTypeQuestionAt(tokens: readonly CodeToken[], qIdx: number)
         const oa = stepBackPastAngleBrackets(tokens, cIdx);
         if (oa > 0) cIdx = oa - 1;
       }
-      if (tokens[cIdx]?.kind === "id" && tokens[cIdx]?.text !== "class") cIdx--;
       if (
-        tokens[cIdx]?.text === "class" &&
+        tokens[cIdx]?.kind === "id" &&
+        tokens[cIdx]?.text !== "class" &&
+        tokens[cIdx]?.text !== "interface"
+      ) {
+        cIdx--;
+      }
+      if (
+        (tokens[cIdx]?.text === "class" || tokens[cIdx]?.text === "interface") &&
         tokens[cIdx - 1]?.text !== "." &&
         tokens[cIdx - 1]?.text !== "?." &&
         tokens[cIdx - 1]?.text !== "#"
@@ -962,6 +1025,101 @@ function canPrecedeTypeGroupInReturnType(
   );
 }
 
+function isFunctionKeywordBeforeOpenParen(
+  tokens: readonly CodeToken[],
+  openParen: number,
+): boolean {
+  let cur = openParen - 1;
+  if (tokens[cur]?.text === ">") {
+    const oa = stepBackPastAngleBrackets(tokens, cur);
+    if (oa > 0) cur = oa - 1;
+  }
+  if (
+    tokens[cur]?.kind === "id" &&
+    tokens[cur]?.text !== "function" &&
+    tokens[cur - 1]?.text !== "." &&
+    tokens[cur - 1]?.text !== "?." &&
+    tokens[cur - 1]?.text !== "#"
+  ) {
+    cur--;
+  }
+  if (tokens[cur]?.text === "*") cur--;
+  return (
+    tokens[cur]?.text === "function" &&
+    tokens[cur - 1]?.text !== "." &&
+    tokens[cur - 1]?.text !== "?." &&
+    tokens[cur - 1]?.text !== "#"
+  );
+}
+
+function hasMatchingTernaryColonAfterArrowBody(
+  tokens: readonly CodeToken[],
+  arrowIdx: number,
+): boolean {
+  const brackets = getBracketLookupTable(tokens);
+  let innerTernary = 0;
+  for (let k = arrowIdx + 1; k < tokens.length; k++) {
+    const tok = tokens[k];
+    const kt = tok?.text ?? "";
+    if (kt === ";" || kt === "," || kt === ")" || kt === "]" || kt === "}") return false;
+    if (k > arrowIdx + 1 && isStmtBoundaryKeywordAt(tokens, k)) return false;
+    if (kt === "?") {
+      const adjQ =
+        (tokens[k + 1]?.text === "?" && tokens[k + 1]?.pos === (tok?.pos ?? -2) + 1) ||
+        (tokens[k - 1]?.text === "?" && (tokens[k - 1]?.pos ?? -2) + 1 === tok?.pos) ||
+        tokens[k + 1]?.text === ".";
+      if (!adjQ) innerTernary++;
+      continue;
+    }
+    if (kt === ":") {
+      if (innerTernary === 0) return true;
+      innerTernary--;
+      continue;
+    }
+    if (kt === "(") {
+      const c = brackets.paren[k] ?? -1;
+      if (c < 0) return false;
+      k = c;
+    } else if (kt === "[") {
+      const c = brackets.bracket[k] ?? -1;
+      if (c < 0) return false;
+      k = c;
+    } else if (kt === "{") {
+      const c = brackets.brace[k] ?? -1;
+      if (c < 0) return false;
+      k = c;
+    } else if (kt === "<") {
+      const skipped = isExpressionAngleBracketSpan(tokens, k);
+      if (skipped > k) k = skipped - 1;
+    }
+  }
+  return false;
+}
+
+function canColonAfterParenBeReturnType(
+  tokens: readonly CodeToken[],
+  openParen: number,
+  closeParen: number,
+  endIdx: number,
+): boolean {
+  if (openParen < 0) return false;
+  if (!hasUnmatchedTernaryQuestionBeforeColon(tokens, closeParen + 1)) return true;
+  const afterEnd = tokens[endIdx + 1]?.text;
+  if (afterEnd === "{") return isFunctionKeywordBeforeOpenParen(tokens, openParen);
+  if (afterEnd !== "=>") return false;
+  if (
+    closeParen + 3 === endIdx &&
+    tokens[closeParen + 2]?.text === "async" &&
+    tokens[endIdx]?.kind === "id"
+  ) {
+    return false;
+  }
+  const canRetStartArrow =
+    (closeParen + 2 === endIdx && tokens[endIdx]?.kind === "id") || tokens[endIdx]?.text === ")";
+  if (!canRetStartArrow) return true;
+  return hasMatchingTernaryColonAfterArrowBody(tokens, endIdx + 1);
+}
+
 function findOpenParenAndColonBeforeBodyOrArrow(
   tokens: readonly CodeToken[],
   endIdx: number,
@@ -976,6 +1134,7 @@ function findOpenParenAndColonBeforeBodyOrArrow(
     }
   }
   let retAd = 0;
+  let retColonDebt = 0;
   for (let j = endIdx; j >= 0; j--) {
     const jt = tokens[j]?.text;
     if (jt === "}") {
@@ -990,10 +1149,11 @@ function findOpenParenAndColonBeforeBodyOrArrow(
     if (jt === ")") {
       if (
         retAd === 0 &&
+        retColonDebt === 1 &&
         tokens[j + 1]?.text === ":" &&
-        j + 1 <= endIdx &&
-        !hasUnmatchedTernaryQuestionBeforeColon(tokens, j + 1) &&
-        !isCaseClauseColonAt(tokens, j + 1)
+        j + 1 < endIdx &&
+        !isCaseClauseColonAt(tokens, j + 1) &&
+        canColonAfterParenBeReturnType(tokens, brackets.closeParen[j] ?? -1, j, endIdx)
       ) {
         return { openParen: brackets.closeParen[j] ?? -1, colonAfterParen: j + 1 };
       }
@@ -1011,6 +1171,26 @@ function findOpenParenAndColonBeforeBodyOrArrow(
     if (jt === ">") retAd++;
     else if (jt === "<" && retAd > 0) retAd--;
     else if (retAd === 0) {
+      if (jt === ":") {
+        retColonDebt++;
+        continue;
+      }
+      if (jt === "?") {
+        const adjQ =
+          tokens[j + 1]?.text === "?" ||
+          tokens[j + 1]?.text === "." ||
+          (tokens[j - 1]?.text === "?" && (tokens[j - 1]?.pos ?? -2) + 1 === tokens[j]?.pos);
+        if (!adjQ) {
+          if (retColonDebt > 0 && isConditionalTypeQuestionAt(tokens, j)) {
+            retColonDebt--;
+            continue;
+          }
+          if (tokens[j - 1]?.text === ":" || tokens[j - 1]?.text === "|") {
+            continue;
+          }
+          break;
+        }
+      }
       if (
         jt === ";" ||
         jt === "," ||
@@ -1141,6 +1321,7 @@ function isTypeOrInterfaceBraceAt(
   if (openBraceIdx <= 0 || depth > 16) return false;
   const brackets = getBracketLookupTable(tokens);
   let ad = 0;
+  let sawCommaBeforeExtends = false;
   for (let j = openBraceIdx - 1; j >= 0; j--) {
     const jt = tokens[j]?.text;
     if (jt === "}") {
@@ -1170,6 +1351,10 @@ function isTypeOrInterfaceBraceAt(
       continue;
     }
     if (ad === 0) {
+      if (jt === ",") {
+        sawCommaBeforeExtends = true;
+        continue;
+      }
       if (
         jt === ";" ||
         jt === "{" ||
@@ -1186,8 +1371,16 @@ function isTypeOrInterfaceBraceAt(
       }
       const prevHdr = tokens[j - 1]?.text;
       const isUnprefixed = prevHdr !== "." && prevHdr !== "?." && prevHdr !== "#";
+      if (isUnprefixed && jt === "extends") {
+        sawCommaBeforeExtends = false;
+        continue;
+      }
       if (isUnprefixed && CLASS_HEADER_STOP_KEYWORDS.has(jt ?? "")) break;
-      if (isUnprefixed && jt === "interface") return true;
+      if (isUnprefixed && jt === "interface") {
+        return (
+          !sawCommaBeforeExtends && tokens[j + 1]?.kind === "id" && !tokens[j + 1]?.lineBreakBefore
+        );
+      }
       if (
         isUnprefixed &&
         (jt === "class" || jt === "enum" || jt === "namespace" || jt === "module")
@@ -1197,7 +1390,37 @@ function isTypeOrInterfaceBraceAt(
     }
   }
   for (let p = openBraceIdx - 1; p >= 0; p--) {
+    if (
+      tokens[p + 1]?.lineBreakBefore &&
+      !canContinueTypeAcrossLineBreak(tokens[p], tokens[p + 1])
+    ) {
+      return false;
+    }
     const pt = tokens[p]?.text;
+    const prevTxt = tokens[p - 1]?.text;
+    const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
+    if (p < openBraceIdx - 1) {
+      const rightTok = tokens[p + 1];
+      const rightStartsAtom =
+        rightTok?.kind === "id" ||
+        rightTok?.kind === "num" ||
+        rightTok?.kind === "str" ||
+        rightTok?.text === "{" ||
+        rightTok?.text === "(" ||
+        rightTok?.text === "[";
+      const leftEndsAtom =
+        (tokens[p]?.kind === "id" &&
+          !(
+            isUnprefixed &&
+            (TYPE_ARG_INTERIOR_MODIFIERS.has(pt ?? "") || pt === "as" || pt === "satisfies")
+          )) ||
+        tokens[p]?.kind === "num" ||
+        tokens[p]?.kind === "str" ||
+        pt === "}" ||
+        pt === ")" ||
+        pt === "]";
+      if (rightStartsAtom && leftEndsAtom) return false;
+    }
     if (pt === "}") {
       const o = brackets.closeBrace[p] ?? -1;
       if (o === -1) return false;
@@ -1228,13 +1451,34 @@ function isTypeOrInterfaceBraceAt(
       return skipBalancedAngleBrackets(tokens, p) > openBraceIdx;
     }
     if (pt === "(" || pt === "[") {
+      const beforeGroup = tokens[p - 1];
+      const bgPrev = tokens[p - 2]?.text;
+      const bgUnpref = bgPrev !== "." && bgPrev !== "?." && bgPrev !== "#";
+      if (
+        beforeGroup?.text === ")" ||
+        beforeGroup?.text === "]" ||
+        beforeGroup?.text === "}" ||
+        beforeGroup?.text === "!" ||
+        beforeGroup?.text === "?."
+      ) {
+        return false;
+      }
+      if (
+        beforeGroup?.kind === "id" &&
+        !(
+          bgUnpref &&
+          (TYPE_ARG_INTERIOR_MODIFIERS.has(beforeGroup.text) ||
+            beforeGroup.text === "as" ||
+            beforeGroup.text === "satisfies")
+        )
+      ) {
+        return false;
+      }
       continue;
     }
     if (pt === ":") return !isRuntimeColonBeforeArrow(tokens, p, depth + 1);
     if (pt === "=") return isTypeAliasEqualsAt(tokens, p);
     if (pt === "=>") return !isRuntimeArrowAtFatArrow(tokens, p, depth + 1);
-    const prevTxt = tokens[p - 1]?.text;
-    const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
     if (isUnprefixed && (pt === "as" || pt === "satisfies") && canOpenTypeAssertionAt(tokens, p)) {
       return true;
     }
@@ -1256,7 +1500,7 @@ function isTypeOrInterfaceBraceAt(
     if (
       pt === ";" ||
       pt === "{" ||
-      (isUnprefixed && (STMT_BOUNDARY_KEYWORDS.has(pt ?? "") || pt === "case" || pt === "default"))
+      (isUnprefixed && (isStmtBoundaryKeywordAt(tokens, p) || pt === "case" || pt === "default"))
     ) {
       return false;
     }
@@ -1314,15 +1558,31 @@ function isRuntimeColonBeforeArrow(
     if (isBraceExprPrefixAt(tokens, enclosingBrace - 1, true, false)) return true;
   }
 
-  let scanStart = colonIdx - 1;
+  let bindingIdx = colonIdx - 1;
   if (beforeColon === "]") {
     const ob = brackets.closeBracket[colonIdx - 1] ?? -1;
     if (ob < 0) return false;
-    scanStart = ob - 1;
-  } else {
-    scanStart = colonIdx - 2;
+    bindingIdx = ob;
   }
-  for (let p = scanStart; p >= 0; p--) {
+  const scanStart = bindingIdx - 1;
+  const firstBefore = tokens[scanStart];
+  if (!firstBefore) return true;
+  const firstUnprefixed =
+    tokens[scanStart - 1]?.text !== "." &&
+    tokens[scanStart - 1]?.text !== "?." &&
+    tokens[scanStart - 1]?.text !== "#";
+  if (
+    firstUnprefixed &&
+    (firstBefore.text === "const" || firstBefore.text === "let" || firstBefore.text === "var")
+  ) {
+    return false;
+  }
+  if (firstUnprefixed && firstBefore.text === "using" && !tokens[bindingIdx]?.lineBreakBefore) {
+    return false;
+  }
+  if (firstBefore.text !== ",") return true;
+
+  for (let p = scanStart - 1; p >= 0; p--) {
     const pt = tokens[p]?.text;
     if (pt === "}") {
       const o = brackets.closeBrace[p] ?? -1;
@@ -1331,7 +1591,6 @@ function isRuntimeColonBeforeArrow(
       continue;
     }
     if (pt === ")") {
-      if (p === scanStart) return true;
       const o = brackets.closeParen[p] ?? -1;
       if (o === -1) break;
       p = o;
@@ -1356,7 +1615,7 @@ function isRuntimeColonBeforeArrow(
     if (isUnprefixed && (pt === "const" || pt === "let" || pt === "var" || pt === "using")) {
       return false;
     }
-    if (isUnprefixed && STMT_BOUNDARY_KEYWORDS.has(pt ?? "")) {
+    if (isUnprefixed && isStmtBoundaryKeywordAt(tokens, p)) {
       return true;
     }
   }
@@ -1389,7 +1648,9 @@ function isRuntimeArrowAtFatArrow(
     ) {
       return false;
     }
-    return prev !== "|" && prev !== "&" && !(isUnprefixed && prev === "type");
+    return (
+      prev !== "|" && prev !== "&" && !(isUnprefixed && (prev === "type" || prev === "extends"))
+    );
   }
   if (tokens[arrowIdx - 1]?.kind === "id") {
     const prev = tokens[arrowIdx - 2]?.text;
@@ -1400,6 +1661,7 @@ function isRuntimeArrowAtFatArrow(
       prev !== "|" &&
       prev !== "&" &&
       prev !== "type" &&
+      prev !== "extends" &&
       prev !== "." &&
       prev !== "?." &&
       prev !== "#"
@@ -1408,8 +1670,8 @@ function isRuntimeArrowAtFatArrow(
   return false;
 }
 
-function isClassBodyBraceAt(tokens: readonly CodeToken[], openBrace: number): boolean {
-  if (openBrace <= 0) return false;
+function findClassHeaderStartAt(tokens: readonly CodeToken[], openBrace: number): number {
+  if (openBrace <= 0) return -1;
   const brackets = getBracketLookupTable(tokens);
   let ad = 0;
   for (let j = openBrace - 1; j >= 0; j--) {
@@ -1499,10 +1761,14 @@ function isClassBodyBraceAt(tokens: readonly CodeToken[], openBrace: number): bo
       const prevHdr = tokens[j - 1]?.text;
       const isUnprefixed = prevHdr !== "." && prevHdr !== "?." && prevHdr !== "#";
       if (isUnprefixed && CLASS_HEADER_STOP_KEYWORDS.has(jt ?? "")) break;
-      if (isUnprefixed && jt === "class") return true;
+      if (isUnprefixed && jt === "class") return j;
     }
   }
-  return false;
+  return -1;
+}
+
+function isClassBodyBraceAt(tokens: readonly CodeToken[], openBrace: number): boolean {
+  return findClassHeaderStartAt(tokens, openBrace) >= 0;
 }
 
 function findEnclosingOpenBraceAt(tokens: readonly CodeToken[], idx: number): number {
@@ -1563,6 +1829,415 @@ function isPostfixIncDecAt(tokens: readonly CodeToken[], idx: number): boolean {
   return !isPrefixBefore;
 }
 
+function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boolean {
+  const tok = tokens[idx];
+  if (tok?.kind !== "id") return false;
+  const prevTxt = tokens[idx - 1]?.text;
+  if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return false;
+  if (
+    tok.text === "const" &&
+    !tok.lineBreakBefore &&
+    prevTxt === "as" &&
+    canOpenTypeAssertionAt(tokens, idx - 1)
+  ) {
+    return false;
+  }
+  if (tok.text === "let") {
+    const next = tokens[idx + 1];
+    if (next?.kind !== "id" && next?.text !== "{" && next?.text !== "[") {
+      return false;
+    }
+    const prev = tokens[idx - 1];
+    if (!prev) return true;
+    if (!tok.lineBreakBefore) {
+      return (
+        prev.text === ";" ||
+        prev.text === "{" ||
+        prev.text === "}" ||
+        prev.text === ":" ||
+        prev.text === ")" ||
+        prev.text === "else" ||
+        prev.text === "do"
+      );
+    }
+    return prev.text !== "=>";
+  }
+  return STMT_BOUNDARY_KEYWORDS.has(tok.text);
+}
+
+function findFunctionHeaderStartAt(tokens: readonly CodeToken[], openBrace: number): number {
+  const openParen = findOpenParenBeforeBodyOrArrow(tokens, openBrace - 1);
+  if (openParen < 0) return -1;
+  let cur = openParen - 1;
+  if (tokens[cur]?.text === ">") {
+    const oa = stepBackPastAngleBrackets(tokens, cur);
+    if (oa > 0) cur = oa - 1;
+  }
+  if (
+    tokens[cur]?.kind === "id" &&
+    tokens[cur]?.text !== "function" &&
+    tokens[cur - 1]?.text !== "." &&
+    tokens[cur - 1]?.text !== "?." &&
+    tokens[cur - 1]?.text !== "#"
+  ) {
+    cur--;
+  }
+  if (tokens[cur]?.text === "*") cur--;
+  return tokens[cur]?.text === "function" &&
+    tokens[cur - 1]?.text !== "." &&
+    tokens[cur - 1]?.text !== "?." &&
+    tokens[cur - 1]?.text !== "#"
+    ? cur
+    : -1;
+}
+
+function isClassOrFunctionBodyBraceAt(tokens: readonly CodeToken[], openBrace: number): boolean {
+  return isClassBodyBraceAt(tokens, openBrace) || findFunctionHeaderStartAt(tokens, openBrace) >= 0;
+}
+
+function findFunctionBodyCloseBraceFromKeyword(
+  tokens: readonly CodeToken[],
+  fnIdx: number,
+): number {
+  const brackets = getBracketLookupTable(tokens);
+  for (let b = fnIdx + 1; b < tokens.length; b++) {
+    const bt = tokens[b]?.text;
+    if (bt === ";") return -1;
+    if (bt === "(") {
+      const c = brackets.paren[b] ?? -1;
+      if (c < 0) return -1;
+      b = c;
+      continue;
+    }
+    if (bt === "[") {
+      const c = brackets.bracket[b] ?? -1;
+      if (c < 0) return -1;
+      b = c;
+      continue;
+    }
+    if (bt === "{") {
+      const c = brackets.brace[b] ?? -1;
+      if (c < 0) return -1;
+      if (findFunctionHeaderStartAt(tokens, b) === fnIdx) return c;
+      b = c;
+    }
+  }
+  return -1;
+}
+
+function findClassBodyCloseBraceFromKeyword(
+  tokens: readonly CodeToken[],
+  classIdx: number,
+): number {
+  const brackets = getBracketLookupTable(tokens);
+  for (let b = classIdx + 1; b < tokens.length; b++) {
+    const bt = tokens[b]?.text;
+    if (bt === ";") return -1;
+    if (bt === "(") {
+      const c = brackets.paren[b] ?? -1;
+      if (c < 0) return -1;
+      b = c;
+      continue;
+    }
+    if (bt === "[") {
+      const c = brackets.bracket[b] ?? -1;
+      if (c < 0) return -1;
+      b = c;
+      continue;
+    }
+    if (bt === "{") {
+      const c = brackets.brace[b] ?? -1;
+      if (c < 0) return -1;
+      if (findClassHeaderStartAt(tokens, b) === classIdx) return c;
+      b = c;
+    }
+  }
+  return -1;
+}
+
+function findArrowFatArrowFromOpenParen(tokens: readonly CodeToken[], openParen: number): number {
+  const brackets = getBracketLookupTable(tokens);
+  const closeParen = brackets.paren[openParen] ?? -1;
+  if (closeParen < 0 || tokens[closeParen + 1]?.text !== ":") return -1;
+  for (let a = closeParen + 2; a < tokens.length; a++) {
+    const at = tokens[a]?.text;
+    if (at === ";" || at === ",") return -1;
+    if (at === "{" || at === "(" || at === "[") {
+      const c =
+        at === "{"
+          ? (brackets.brace[a] ?? -1)
+          : at === "("
+            ? (brackets.paren[a] ?? -1)
+            : (brackets.bracket[a] ?? -1);
+      if (c < 0) return -1;
+      a = c;
+      continue;
+    }
+    if (at === "<") {
+      const skipped = skipBalancedAngleBrackets(tokens, a);
+      if (skipped > a) {
+        a = skipped - 1;
+        continue;
+      }
+    }
+    if (at === "=>") {
+      if (
+        findOpenParenBeforeBodyOrArrow(tokens, a - 1) === openParen &&
+        isRuntimeArrowAtFatArrow(tokens, a)
+      ) {
+        return a;
+      }
+    }
+  }
+  return -1;
+}
+
+const NON_GENERIC_TYPE_KW_SET: ReadonlySet<string> = new Set([
+  "any",
+  "unknown",
+  "never",
+  "void",
+  "undefined",
+  "null",
+  "boolean",
+  "number",
+  "string",
+  "bigint",
+  "symbol",
+  "object",
+  "true",
+  "false",
+]);
+
+const TYPE_MODIFIER_KW_SET: ReadonlySet<string> = new Set([
+  "typeof",
+  "keyof",
+  "readonly",
+  "unique",
+  "infer",
+  "extends",
+  "in",
+  "out",
+  "is",
+  "asserts",
+]);
+
+const TYPE_ASSERT_PREV_CONT_SET: ReadonlySet<string> = new Set([
+  "|",
+  "&",
+  "extends",
+  "?",
+  ":",
+  "=>",
+  "keyof",
+  "typeof",
+  "readonly",
+  "infer",
+  "unique",
+  "new",
+  ".",
+]);
+
+function findTypeAssertionEndIndex(tokens: readonly CodeToken[], asIdx: number): number {
+  if (tokens[asIdx + 1]?.text === "const") return asIdx + 1;
+  let bd = 0;
+  let pd = 0;
+  let kd = 0;
+  let ad = 0;
+  let condHasUnmatchedExtends = false;
+  let condColonDebt = 0;
+  let endIdx = asIdx;
+
+  const isPrevTypePredIs = (prevIdx: number): boolean =>
+    tokens[prevIdx]?.text === "is" &&
+    (tokens[prevIdx - 2]?.text === "=>" ||
+      (tokens[prevIdx - 3]?.text === "=>" && tokens[prevIdx - 2]?.text === "asserts"));
+
+  const doesPrevContinue = (prevIdx: number, nextIdx: number): boolean => {
+    const prevTxt = tokens[prevIdx]?.text ?? "";
+    const nextTxt = tokens[nextIdx]?.text ?? "";
+    const beforePrevTxt = tokens[prevIdx - 1]?.text ?? "";
+    const afterTypeofKw =
+      beforePrevTxt === "typeof" &&
+      tokens[prevIdx - 2]?.text !== "." &&
+      tokens[prevIdx - 2]?.text !== "?." &&
+      tokens[prevIdx - 2]?.text !== "#";
+    if (afterTypeofKw && tokens[prevIdx]?.kind === "id" && prevTxt !== "import") return false;
+    if (prevTxt === "as" || prevTxt === "satisfies") return canOpenTypeAssertionAt(tokens, prevIdx);
+    if (prevTxt === "abstract") return nextTxt === "new";
+    if (prevTxt === "import") return nextTxt === "(";
+    if (prevTxt === ")" && nextTxt === "=>") return true;
+    if (prevTxt === ">" && nextTxt === "(" && closesGenericTypeParameters(tokens, prevIdx)) {
+      return true;
+    }
+    if (prevTxt === "-" && tokens[nextIdx]?.kind === "num") return true;
+    if (
+      nextTxt === "is" &&
+      (prevTxt === "this" || tokens[prevIdx]?.kind === "id") &&
+      beforePrevTxt === "asserts" &&
+      tokens[prevIdx - 2]?.text === "=>"
+    ) {
+      return true;
+    }
+    return TYPE_ASSERT_PREV_CONT_SET.has(prevTxt) || isPrevTypePredIs(prevIdx);
+  };
+
+  const canOpenAngles = (angleIdx: number): boolean => {
+    if (skipBalancedAngleBrackets(tokens, angleIdx) <= angleIdx) return false;
+    if (angleIdx === asIdx + 1) return true;
+    const prevTok = tokens[angleIdx - 1];
+    const prevTxt = prevTok?.text ?? "";
+    if (
+      prevTxt === "|" ||
+      prevTxt === "&" ||
+      prevTxt === "=>" ||
+      prevTxt === ":" ||
+      prevTxt === "=" ||
+      prevTxt === "new"
+    ) {
+      return true;
+    }
+    return prevTok?.kind === "id" && !NON_GENERIC_TYPE_KW_SET.has(prevTxt);
+  };
+
+  for (let k = asIdx + 1; k < tokens.length; k++) {
+    const kt = tokens[k]?.text ?? "";
+    if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
+      const prevInTypeTok = tokens[k - 1];
+      const prevInType = prevInTypeTok?.text ?? "";
+      const nextInType = tokens[k + 1]?.text ?? "";
+      const isNullishInType =
+        kt === "?" &&
+        (nextInType === "?" ||
+          (prevInTypeTok?.text === "?" && prevInTypeTok.pos + 1 === (tokens[k]?.pos ?? 0)));
+      const prevInTypeWasProp =
+        prevInTypeTok?.kind === "id" &&
+        (tokens[k - 2]?.text === "." ||
+          tokens[k - 2]?.text === "?." ||
+          tokens[k - 2]?.text === "#");
+      if (
+        k > asIdx + 1 &&
+        condColonDebt === 0 &&
+        tokens[k]?.lineBreakBefore &&
+        (prevInTypeWasProp || !doesPrevContinue(k - 1, k)) &&
+        kt !== "|" &&
+        kt !== "&" &&
+        kt !== "." &&
+        !(kt === "?" && !isNullishInType && nextInType !== "." && condHasUnmatchedExtends)
+      ) {
+        break;
+      }
+      if (kt === "extends") {
+        condHasUnmatchedExtends = true;
+      } else if (kt === "?") {
+        if (!isNullishInType && nextInType !== "." && condHasUnmatchedExtends) {
+          condHasUnmatchedExtends = false;
+          condColonDebt++;
+        } else {
+          break;
+        }
+      } else if (kt === ":") {
+        if (condColonDebt > 0) {
+          condColonDebt--;
+        } else {
+          break;
+        }
+      } else {
+        const isUnaryNegLiteralType =
+          kt === "-" &&
+          tokens[k + 1]?.kind === "num" &&
+          (k === asIdx + 1 ||
+            prevInType === "|" ||
+            prevInType === "&" ||
+            prevInType === "extends" ||
+            prevInType === "=" ||
+            prevInType === "?" ||
+            prevInType === ":" ||
+            prevInType === "=>");
+        const canOpenParenInType =
+          k === asIdx + 1 ||
+          prevInType === "|" ||
+          prevInType === "&" ||
+          prevInType === "?" ||
+          prevInType === ":" ||
+          prevInType === "extends" ||
+          prevInType === "=>" ||
+          isPrevTypePredIs(k - 1) ||
+          (!prevInTypeWasProp &&
+            (prevInType === "import" ||
+              prevInType === "new" ||
+              prevInType === "keyof" ||
+              prevInType === "readonly" ||
+              prevInType === "unique")) ||
+          (prevInType === ">" && closesGenericTypeParameters(tokens, k - 1));
+        const canOpenBraceInType =
+          k === asIdx + 1 ||
+          prevInType === "|" ||
+          prevInType === "&" ||
+          prevInType === "?" ||
+          prevInType === ":" ||
+          prevInType === "extends" ||
+          prevInType === "=>" ||
+          (!prevInTypeWasProp &&
+            (prevInType === "keyof" || prevInType === "readonly" || prevInType === "unique")) ||
+          isPrevTypePredIs(k - 1);
+        if (
+          kt === "," ||
+          kt === ";" ||
+          kt === ")" ||
+          kt === "]" ||
+          kt === "}" ||
+          kt === "=" ||
+          kt === "+" ||
+          (kt === "-" && !isUnaryNegLiteralType) ||
+          kt === "*" ||
+          kt === "/" ||
+          kt === "%" ||
+          kt === "!" ||
+          kt === "~" ||
+          kt === "^" ||
+          kt === ">" ||
+          kt === "in" ||
+          kt === "of" ||
+          kt === "instanceof" ||
+          (kt === "(" && !canOpenParenInType) ||
+          (kt === "{" && !canOpenBraceInType) ||
+          (kt === "<" && !canOpenAngles(k)) ||
+          (kt === "|" && nextInType === "|") ||
+          (kt === "&" && nextInType === "&")
+        ) {
+          break;
+        }
+        if (
+          tokens[k]?.kind === "id" &&
+          TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
+          !(kt === "import" && nextInType === "(") &&
+          !TYPE_MODIFIER_KW_SET.has(kt) &&
+          prevInType !== "."
+        ) {
+          break;
+        }
+      }
+    }
+    if (kt === "{") bd++;
+    else if (kt === "}") {
+      if (bd === 0) break;
+      bd--;
+    } else if (kt === "(") pd++;
+    else if (kt === ")") {
+      if (pd === 0) break;
+      pd--;
+    } else if (kt === "[") kd++;
+    else if (kt === "]") {
+      if (kd === 0) break;
+      kd--;
+    } else if (kt === "<" && skipBalancedAngleBrackets(tokens, k) > k) ad++;
+    else if (kt === ">" && ad > 0) ad--;
+    endIdx = k;
+  }
+  return endIdx;
+}
+
 function conciseArrowReachesIndex(
   tokens: readonly CodeToken[],
   arrowIdx: number,
@@ -1571,6 +2246,7 @@ function conciseArrowReachesIndex(
 ): boolean {
   const brackets = getBracketLookupTable(tokens);
   let ternaryDepth = 0;
+  let lastTypeEndIdx = -2;
   for (let k = arrowIdx + 1; k <= targetIdx; k++) {
     const tok = tokens[k];
     const kt = tok?.text ?? "";
@@ -1585,13 +2261,7 @@ function conciseArrowReachesIndex(
     }
     if (k > arrowIdx + 1) {
       if (kt === ";" || kt === ",") return false;
-      if (
-        tok?.kind === "id" &&
-        STMT_BOUNDARY_KEYWORDS.has(kt) &&
-        tokens[k - 1]?.text !== "." &&
-        tokens[k - 1]?.text !== "?." &&
-        tokens[k - 1]?.text !== "#"
-      ) {
+      if (isStmtBoundaryKeywordAt(tokens, k)) {
         return false;
       }
       if (tok?.lineBreakBefore) {
@@ -1604,37 +2274,42 @@ function conciseArrowReachesIndex(
             tokens[prevIdx - 1]?.text === "?." ||
             tokens[prevIdx - 1]?.text === "#");
         const prevForces =
-          prevIdx === arrowIdx ||
-          (!prevWasProp &&
-            (prevTxt === "!"
-              ? isUnaryBangRunAt(tokens, prevIdx)
-              : prevTxt === ">"
-                ? !isClosingNonCastGenericAnglesAt(tokens, prevIdx)
-                : prevTxt === "+" || prevTxt === "-"
-                  ? !isPostfixIncDecAt(tokens, prevIdx)
-                  : prevTxt === "as" || prevTxt === "satisfies"
-                    ? canOpenTypeAssertionAt(tokens, prevIdx)
-                    : (prevTxt === "await" && arrowIsAsync) ||
-                      prevTxt === "*" ||
-                      prevTxt === "/" ||
-                      prevTxt === "%" ||
-                      prevTxt === "|" ||
-                      prevTxt === "&" ||
-                      prevTxt === "^" ||
-                      prevTxt === "~" ||
-                      prevTxt === "<" ||
-                      prevTxt === "?" ||
-                      prevTxt === ":" ||
-                      prevTxt === "=" ||
-                      prevTxt === "." ||
-                      prevTxt === "?." ||
-                      prevTxt === "=>" ||
-                      prevTxt === "typeof" ||
-                      prevTxt === "void" ||
-                      prevTxt === "delete" ||
-                      prevTxt === "new" ||
-                      prevTxt === "in" ||
-                      prevTxt === "instanceof"));
+          prevIdx !== lastTypeEndIdx &&
+          (prevIdx === arrowIdx ||
+            (!prevWasProp &&
+              (prevTxt === "!"
+                ? isUnaryBangRunAt(tokens, prevIdx)
+                : prevTxt === ">"
+                  ? !isClosingNonCastGenericAnglesAt(tokens, prevIdx)
+                  : prevTxt === "+" || prevTxt === "-"
+                    ? !isPostfixIncDecAt(tokens, prevIdx)
+                    : prevTxt === "as" || prevTxt === "satisfies"
+                      ? canOpenTypeAssertionAt(tokens, prevIdx)
+                      : (prevTxt === "await" && arrowIsAsync) ||
+                        prevTxt === "*" ||
+                        prevTxt === "/" ||
+                        prevTxt === "%" ||
+                        prevTxt === "|" ||
+                        prevTxt === "&" ||
+                        prevTxt === "^" ||
+                        prevTxt === "~" ||
+                        prevTxt === "<" ||
+                        prevTxt === "?" ||
+                        prevTxt === ":" ||
+                        prevTxt === "=" ||
+                        prevTxt === "." ||
+                        prevTxt === "?." ||
+                        prevTxt === "=>" ||
+                        prevTxt === "function" ||
+                        prevTxt === "class" ||
+                        prevTxt === "extends" ||
+                        prevTxt === "implements" ||
+                        prevTxt === "typeof" ||
+                        prevTxt === "void" ||
+                        prevTxt === "delete" ||
+                        prevTxt === "new" ||
+                        prevTxt === "in" ||
+                        prevTxt === "instanceof")));
         const nextEqAdj =
           (kt === "=" || kt === "!") &&
           tokens[k + 1]?.text === "=" &&
@@ -1647,6 +2322,7 @@ function conciseArrowReachesIndex(
           nextEqAdj ||
           kt === "(" ||
           kt === "[" ||
+          (kt === "{" && isClassOrFunctionBodyBraceAt(tokens, k)) ||
           tok?.isTemplate === true ||
           kt === "." ||
           kt === "?." ||
@@ -1661,16 +2337,54 @@ function conciseArrowReachesIndex(
           kt === ":" ||
           kt === "<" ||
           kt === ">" ||
+          kt === "extends" ||
+          kt === "implements" ||
           kt === "in" ||
           kt === "instanceof";
         if (!prevForces && !currContinues) return false;
       }
     }
     if (k === targetIdx) return true;
+    const isUnprefixedKw =
+      tokens[k - 1]?.text !== "." && tokens[k - 1]?.text !== "?." && tokens[k - 1]?.text !== "#";
+    if (isUnprefixedKw && kt === "function") {
+      const closeFn = findFunctionBodyCloseBraceFromKeyword(tokens, k);
+      if (closeFn >= targetIdx) return true;
+      if (closeFn > k) {
+        k = closeFn;
+        continue;
+      }
+    }
+    if (isUnprefixedKw && kt === "class") {
+      const closeCls = findClassBodyCloseBraceFromKeyword(tokens, k);
+      if (closeCls >= targetIdx) return true;
+      if (closeCls > k) {
+        k = closeCls;
+        continue;
+      }
+    }
+    if (
+      isUnprefixedKw &&
+      !tok?.lineBreakBefore &&
+      (kt === "as" || kt === "satisfies") &&
+      canOpenTypeAssertionAt(tokens, k)
+    ) {
+      const endTypeIdx = findTypeAssertionEndIndex(tokens, k);
+      if (endTypeIdx >= targetIdx) return true;
+      if (endTypeIdx > k) {
+        lastTypeEndIdx = endTypeIdx;
+        k = endTypeIdx;
+        continue;
+      }
+    }
     if (kt === "(") {
       const c = brackets.paren[k] ?? -1;
       if (c >= targetIdx) return true;
-      if (c > k) k = c;
+      if (c > k) {
+        const fatArrow = findArrowFatArrowFromOpenParen(tokens, k);
+        if (fatArrow >= targetIdx) return true;
+        k = fatArrow > c ? fatArrow : c;
+      }
     } else if (kt === "[") {
       const c = brackets.bracket[k] ?? -1;
       if (c >= targetIdx) return true;
@@ -1740,37 +2454,191 @@ function isExpressionAngleBracketSpan(tokens: readonly CodeToken[], openAngleIdx
     isGenericArrowTypeParams = afterP === "=>" || afterP === ":";
   }
 
+  let pd = 0;
+  let kd = 0;
+  let ad = 0;
+  const fnParenStack: boolean[] = [];
+  const importParenStack: boolean[] = [];
+  const condExtendsStack: boolean[] = [false];
+  const condColonStack: number[] = [0];
+
   for (let m = openAngleIdx + 1; m < skipped - 1; m++) {
     const mt = tokens[m];
     if (!mt) return -1;
     if (mt.text === "{") {
       const c = brackets.brace[m] ?? -1;
-      if (c === -1) return -1;
+      if (c === -1 || c >= skipped - 1) return -1;
       m = c;
       continue;
     }
     if (mt.text === "(") {
-      const c = brackets.paren[m] ?? -1;
-      if (c === -1) return -1;
-      m = c;
+      const closeP = brackets.paren[m] ?? -1;
+      if (closeP === -1 || closeP >= skipped - 1) return -1;
+      const isFnP = tokens[closeP + 1]?.text === "=>";
+      const isImportP =
+        tokens[m - 1]?.text === "import" &&
+        tokens[m - 2]?.text === "typeof" &&
+        tokens[m - 3]?.text !== ".";
+      if (!isFnP && !isImportP) {
+        const bp = tokens[m - 1];
+        const bpUnpref =
+          tokens[m - 2]?.text !== "." &&
+          tokens[m - 2]?.text !== "?." &&
+          tokens[m - 2]?.text !== "#";
+        if (
+          bp?.text === ")" ||
+          bp?.text === "]" ||
+          bp?.text === "}" ||
+          bp?.text === "!" ||
+          bp?.text === "?."
+        ) {
+          return -1;
+        }
+        if (bp?.kind === "id" && !(bpUnpref && TYPE_ARG_INTERIOR_MODIFIERS.has(bp.text))) {
+          return -1;
+        }
+      }
+      pd++;
+      fnParenStack.push(isFnP);
+      importParenStack.push(isImportP);
+      condExtendsStack.push(false);
+      condColonStack.push(0);
+      continue;
+    }
+    if (mt.text === ")") {
+      if (pd === 0) return -1;
+      pd--;
+      fnParenStack.pop();
+      importParenStack.pop();
+      condExtendsStack.pop();
+      condColonStack.pop();
       continue;
     }
     if (mt.text === "[") {
-      const c = brackets.bracket[m] ?? -1;
-      if (c === -1) return -1;
-      m = c;
+      kd++;
+      condExtendsStack.push(false);
+      condColonStack.push(0);
       continue;
     }
-    if (mt.kind === "punc" && mt.text === "=" && !isGenericArrowTypeParams) {
-      return -1;
+    if (mt.text === "]") {
+      if (kd === 0) return -1;
+      kd--;
+      condExtendsStack.pop();
+      condColonStack.pop();
+      continue;
     }
+    if (mt.text === "<") {
+      ad++;
+      condExtendsStack.push(false);
+      condColonStack.push(0);
+      continue;
+    }
+    if (mt.text === ">") {
+      if (ad === 0) return -1;
+      ad--;
+      condExtendsStack.pop();
+      condColonStack.pop();
+      continue;
+    }
+
+    const inFnParen = fnParenStack[fnParenStack.length - 1] === true;
+    const inImportParen = importParenStack[importParenStack.length - 1] === true;
+    if (inImportParen) continue;
+
     const prevTok = tokens[m - 1];
+    const nextAdjInAngle =
+      tokens[m + 1]?.kind === "punc" && tokens[m + 1]?.pos === mt.pos + 1
+        ? tokens[m + 1]?.text
+        : undefined;
+    if (mt.kind === "punc") {
+      if (
+        mt.text === "+" ||
+        mt.text === "*" ||
+        mt.text === "/" ||
+        mt.text === "%" ||
+        mt.text === "^" ||
+        mt.text === "~" ||
+        mt.text === "?." ||
+        (mt.text === "!" && tokens[m + 1]?.text !== "(" && tokens[m + 1]?.text !== "{") ||
+        (mt.text === "&" && nextAdjInAngle === "&") ||
+        (mt.text === "|" && nextAdjInAngle === "|") ||
+        (mt.text === "?" && nextAdjInAngle === "?") ||
+        (mt.text === "=" && nextAdjInAngle === "=") ||
+        (mt.text === "<" && nextAdjInAngle === "=")
+      ) {
+        return -1;
+      }
+      if (mt.text === "-") {
+        const prevT = prevTok?.text;
+        const validNegType =
+          tokens[m + 1]?.kind === "num" &&
+          (prevT === "<" ||
+            prevT === "," ||
+            prevT === "(" ||
+            prevT === "[" ||
+            prevT === "|" ||
+            prevT === "&" ||
+            prevT === "=" ||
+            prevT === ":" ||
+            prevT === "?" ||
+            prevT === "extends" ||
+            prevT === "=>");
+        if (!validNegType) return -1;
+      }
+      if (mt.text === "=") {
+        const allowTypeParamDefault =
+          (pd === 0 && kd === 0 && (ad > 0 || isGenericArrowTypeParams)) || (inFnParen && kd === 0);
+        if (!allowTypeParamDefault) return -1;
+      }
+      if (mt.text === "," && pd > 0 && !inFnParen && kd === 0 && ad === 0) {
+        return -1;
+      }
+      const stackTop = condExtendsStack.length - 1;
+      if (mt.text === "?") {
+        if (inFnParen || kd > 0) {
+          continue;
+        }
+        if (condExtendsStack[stackTop]) {
+          condExtendsStack[stackTop] = false;
+          condColonStack[stackTop] = (condColonStack[stackTop] ?? 0) + 1;
+        } else {
+          const prevT = prevTok?.text;
+          const isJsdocNullable =
+            prevT === "<" ||
+            prevT === "," ||
+            prevT === "(" ||
+            prevT === "[" ||
+            prevT === "|" ||
+            prevT === "&" ||
+            prevT === "=" ||
+            prevT === ":" ||
+            prevT === "?" ||
+            prevT === "extends" ||
+            prevT === "=>";
+          if (!isJsdocNullable) return -1;
+        }
+      } else if (mt.text === ":") {
+        if (inFnParen || kd > 0) {
+          continue;
+        }
+        if ((condColonStack[stackTop] ?? 0) > 0) {
+          condColonStack[stackTop] = (condColonStack[stackTop] ?? 0) - 1;
+        } else {
+          return -1;
+        }
+      }
+      continue;
+    }
+
     const isUnprefixedId =
       mt.kind === "id" && prevTok?.text !== "." && prevTok?.text !== "?." && prevTok?.text !== "#";
     if (isUnprefixedId) {
+      if (mt.text === "extends") {
+        condExtendsStack[condExtendsStack.length - 1] = true;
+      }
       const allowConstTypeParam =
         mt.text === "const" &&
-        isGenericArrowTypeParams &&
+        (ad > 0 || isGenericArrowTypeParams) &&
         (prevTok?.text === "<" || prevTok?.text === ",");
       if (
         !allowConstTypeParam &&
@@ -1784,22 +2652,27 @@ function isExpressionAngleBracketSpan(tokens: readonly CodeToken[], openAngleIdx
         return -1;
       }
     }
-    if (
-      m > openAngleIdx + 1 &&
-      mt.kind !== "punc" &&
-      prevTok !== undefined &&
-      prevTok.kind !== "punc"
-    ) {
+    if (m > openAngleIdx + 1 && prevTok !== undefined && prevTok.kind !== "punc") {
       const prevIsConstParamMod =
         prevTok.text === "const" &&
-        isGenericArrowTypeParams &&
+        (ad > 0 || isGenericArrowTypeParams) &&
         (tokens[m - 2]?.text === "<" || tokens[m - 2]?.text === ",");
+      const prevAllowsNewlineOperand =
+        prevTok.text === "typeof" ||
+        prevTok.text === "keyof" ||
+        prevTok.text === "readonly" ||
+        prevTok.text === "unique" ||
+        prevTok.text === "infer" ||
+        prevTok.text === "extends" ||
+        prevTok.text === "is" ||
+        (prevTok.text === "abstract" && mt.text === "new");
       const validModifierPair =
-        !mt.lineBreakBefore &&
-        (prevIsConstParamMod ||
-          TYPE_ARG_INTERIOR_MODIFIERS.has(prevTok.text) ||
-          mt.text === "extends" ||
-          mt.text === "is");
+        (!mt.lineBreakBefore &&
+          (prevIsConstParamMod ||
+            TYPE_ARG_INTERIOR_MODIFIERS.has(prevTok.text) ||
+            mt.text === "extends" ||
+            mt.text === "is")) ||
+        (Boolean(mt.lineBreakBefore) && prevAllowsNewlineOperand);
       if (!validModifierPair) return -1;
     }
   }
@@ -1821,6 +2694,7 @@ function isExpressionAngleBracketSpan(tokens: readonly CodeToken[], openAngleIdx
     nt === "}" ||
     nt === ":" ||
     ((nt === "=" || nt === "!") && nextAdj === "=") ||
+    (nt === "<" && (nextAdj === "=" || nextAdj === "<")) ||
     (nt === "&" && nextAdj === "&") ||
     (nt === "|" && nextAdj === "|") ||
     (nt === "?" && nextAdj === "?") ||
@@ -1867,13 +2741,7 @@ function enclosingCallableFlags(
       sawStmtBoundary = true;
       continue;
     }
-    if (
-      tokens[j]?.kind === "id" &&
-      STMT_BOUNDARY_KEYWORDS.has(jt ?? "") &&
-      tokens[j - 1]?.text !== "." &&
-      tokens[j - 1]?.text !== "?." &&
-      tokens[j - 1]?.text !== "#"
-    ) {
+    if (isStmtBoundaryKeywordAt(tokens, j)) {
       sawStmtBoundary = true;
     }
     if (jt === "=>") {
@@ -3258,145 +4126,8 @@ export function collectTypeTokenIndices(
     }
 
     if (canOpenTypeAssertionAt(tokens, i) && tokens[i + 1]?.text !== "const") {
-      let bd = 0;
-      let pd = 0;
-      let kd = 0;
-      let ad = 0;
-      let condHasUnmatchedExtends = false;
-      let condColonDebt = 0;
-      for (let k = i + 1; k < n; k++) {
-        const kt = tokens[k]?.text ?? "";
-        if (bd === 0 && pd === 0 && kd === 0 && ad === 0) {
-          const prevInTypeTok = tokens[k - 1];
-          const prevInType = prevInTypeTok?.text ?? "";
-          const nextInType = tokens[k + 1]?.text ?? "";
-          const isNullishInType =
-            kt === "?" &&
-            (nextInType === "?" ||
-              (prevInTypeTok?.text === "?" && prevInTypeTok.pos + 1 === (tokens[k]?.pos ?? 0)));
-          const prevInTypeWasProp =
-            prevInTypeTok?.kind === "id" &&
-            (tokens[k - 2]?.text === "." ||
-              tokens[k - 2]?.text === "?." ||
-              tokens[k - 2]?.text === "#");
-          if (
-            k > i + 1 &&
-            condColonDebt === 0 &&
-            hasNewlineBetween(prevInTypeTok, tokens[k]) &&
-            (prevInTypeWasProp || !doesPrevContinueTypeAssert(k - 1, k)) &&
-            kt !== "|" &&
-            kt !== "&" &&
-            kt !== "." &&
-            !(kt === "?" && !isNullishInType && nextInType !== "." && condHasUnmatchedExtends)
-          ) {
-            break;
-          }
-          if (kt === "extends") {
-            condHasUnmatchedExtends = true;
-          } else if (kt === "?") {
-            if (!isNullishInType && nextInType !== "." && condHasUnmatchedExtends) {
-              condHasUnmatchedExtends = false;
-              condColonDebt++;
-            } else {
-              break;
-            }
-          } else if (kt === ":") {
-            if (condColonDebt > 0) {
-              condColonDebt--;
-            } else {
-              break;
-            }
-          } else {
-            const isUnaryNegLiteralType =
-              kt === "-" &&
-              tokens[k + 1]?.kind === "num" &&
-              (k === i + 1 ||
-                prevInType === "|" ||
-                prevInType === "&" ||
-                prevInType === "extends" ||
-                prevInType === "=" ||
-                prevInType === "?" ||
-                prevInType === ":" ||
-                prevInType === "=>");
-            const canOpenParenInType =
-              k === i + 1 ||
-              prevInType === "|" ||
-              prevInType === "&" ||
-              prevInType === "?" ||
-              prevInType === ":" ||
-              prevInType === "extends" ||
-              prevInType === "=>" ||
-              isPrevTypePredicateIs(k - 1) ||
-              (!prevInTypeWasProp &&
-                (prevInType === "import" ||
-                  prevInType === "new" ||
-                  prevInType === "keyof" ||
-                  prevInType === "readonly" ||
-                  prevInType === "unique")) ||
-              (prevInType === ">" && closesGenericTypeParameters(tokens, k - 1));
-            const canOpenBraceInType =
-              k === i + 1 ||
-              prevInType === "|" ||
-              prevInType === "&" ||
-              prevInType === "?" ||
-              prevInType === ":" ||
-              prevInType === "extends" ||
-              prevInType === "=>" ||
-              (!prevInTypeWasProp &&
-                (prevInType === "keyof" || prevInType === "readonly" || prevInType === "unique")) ||
-              isPrevTypePredicateIs(k - 1);
-            if (
-              kt === "," ||
-              kt === ";" ||
-              kt === ")" ||
-              kt === "]" ||
-              kt === "}" ||
-              kt === "=" ||
-              kt === "+" ||
-              (kt === "-" && !isUnaryNegLiteralType) ||
-              kt === "*" ||
-              kt === "/" ||
-              kt === "%" ||
-              kt === "!" ||
-              kt === "~" ||
-              kt === "^" ||
-              kt === ">" ||
-              kt === "in" ||
-              kt === "of" ||
-              kt === "instanceof" ||
-              (kt === "(" && !canOpenParenInType) ||
-              (kt === "{" && !canOpenBraceInType) ||
-              (kt === "<" && !canOpenTypeAnglesAt(k, i + 1)) ||
-              (kt === "|" && nextInType === "|") ||
-              (kt === "&" && nextInType === "&")
-            ) {
-              break;
-            }
-            if (
-              tokens[k]?.kind === "id" &&
-              TOP_LEVEL_BOUNDARY_KEYWORDS.has(kt) &&
-              !(kt === "import" && nextInType === "(") &&
-              !TYPE_MODIFIER_KEYWORDS.has(kt) &&
-              prevInType !== "."
-            ) {
-              break;
-            }
-          }
-        }
-        if (kt === "{") bd++;
-        else if (kt === "}") {
-          if (bd === 0) break;
-          bd--;
-        } else if (kt === "(") pd++;
-        else if (kt === ")") {
-          if (pd === 0) break;
-          pd--;
-        } else if (kt === "[") kd++;
-        else if (kt === "]") {
-          if (kd === 0) break;
-          kd--;
-        } else if (kt === "<" && skipBalancedAngleBrackets(tokens, k) > k) ad++;
-        else if (kt === ">" && ad > 0) ad--;
+      const endTypeIdx = findTypeAssertionEndIndex(tokens, i);
+      for (let k = i + 1; k <= endTypeIdx; k++) {
         typeIndices.add(k);
       }
     }
