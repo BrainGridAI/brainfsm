@@ -186,7 +186,10 @@ export function tokenizeCleanCode(
       pushTok("id", code.slice(start, i), start, i);
       continue;
     }
-    if (ch >= "0" && ch <= "9") {
+    if (
+      (ch >= "0" && ch <= "9") ||
+      (ch === "." && (code[i + 1] ?? "") >= "0" && (code[i + 1] ?? "") <= "9")
+    ) {
       const start = i;
       i++;
       while (i < n && (isIdentPart(code[i] ?? "") || code[i] === ".")) {
@@ -205,7 +208,11 @@ export function tokenizeCleanCode(
       i += 2;
       continue;
     }
-    if (ch === "?" && code[i + 1] === ".") {
+    if (
+      ch === "?" &&
+      code[i + 1] === "." &&
+      !((code[i + 2] ?? "") >= "0" && (code[i + 2] ?? "") <= "9")
+    ) {
       pushTok("punc", "?.", i, i + 2);
       i += 2;
       continue;
@@ -387,8 +394,7 @@ export function skipBalancedAngleBrackets(tokens: readonly CodeToken[], startIdx
         (t === "|" && nextAdj === "|") ||
         (t === "?" && nextAdj === "?") ||
         (t === "=" && nextAdj === "=") ||
-        (t === "<" && nextAdj === "=") ||
-        (t === ">" && nextAdj === "="))
+        (t === "<" && nextAdj === "="))
     ) {
       memo[startIdx] = startIdx;
       return startIdx;
@@ -782,7 +788,7 @@ function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: nu
   const brackets = getBracketLookupTable(tokens);
   if (tokens[endIdx]?.text === ")") return brackets.closeParen[endIdx] ?? -1;
   let retAd = 0;
-  for (let j = endIdx; j >= 0 && endIdx - j < 64; j--) {
+  for (let j = endIdx; j >= 0; j--) {
     const jt = tokens[j]?.text;
     if (jt === "}") {
       const o = brackets.closeBrace[j] ?? -1;
@@ -821,36 +827,49 @@ function findOpenParenBeforeBodyOrArrow(tokens: readonly CodeToken[], endIdx: nu
     }
     if (jt === ">") retAd++;
     else if (jt === "<" && retAd > 0) retAd--;
-    else if (retAd === 0 && (jt === ";" || jt === "{" || jt === "(" || jt === "=")) break;
+    else if (
+      retAd === 0 &&
+      (jt === ";" ||
+        jt === "{" ||
+        jt === "(" ||
+        jt === "=" ||
+        jt === "return" ||
+        jt === "throw" ||
+        jt === "await" ||
+        jt === "yield" ||
+        (jt === "=>" && tokens[j - 1]?.text !== ")"))
+    ) {
+      break;
+    }
   }
   return -1;
 }
 
 function isArrowAsyncBeforeFatArrow(tokens: readonly CodeToken[], arrowIdx: number): boolean {
   if (arrowIdx <= 0) return false;
-  if (
+  const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
+  if (openParen >= 0) {
+    if (openParen === 0) return false;
+    let cur = openParen - 1;
+    if (tokens[cur]?.text === ">") {
+      const oa = stepBackPastAngleBrackets(tokens, cur);
+      if (oa > 0) cur = oa - 1;
+    }
+    return (
+      tokens[cur]?.text === "async" &&
+      !tokens[cur + 1]?.lineBreakBefore &&
+      tokens[cur - 1]?.text !== "." &&
+      tokens[cur - 1]?.text !== "?." &&
+      tokens[cur - 1]?.text !== "#"
+    );
+  }
+  return (
     tokens[arrowIdx - 1]?.kind === "id" &&
     !tokens[arrowIdx - 1]?.lineBreakBefore &&
     tokens[arrowIdx - 2]?.text === "async" &&
     tokens[arrowIdx - 3]?.text !== "." &&
     tokens[arrowIdx - 3]?.text !== "?." &&
     tokens[arrowIdx - 3]?.text !== "#"
-  ) {
-    return true;
-  }
-  const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
-  if (openParen <= 0) return false;
-  let cur = openParen - 1;
-  if (tokens[cur]?.text === ">") {
-    const oa = stepBackPastAngleBrackets(tokens, cur);
-    if (oa > 0) cur = oa - 1;
-  }
-  return (
-    tokens[cur]?.text === "async" &&
-    !tokens[cur + 1]?.lineBreakBefore &&
-    tokens[cur - 1]?.text !== "." &&
-    tokens[cur - 1]?.text !== "?." &&
-    tokens[cur - 1]?.text !== "#"
   );
 }
 
@@ -895,11 +914,14 @@ function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
       i = c;
       continue;
     }
-    if (
-      (t === "import" && tokens[i + 1]?.text !== "(" && tokens[i + 1]?.text !== ".") ||
-      t === "export"
-    ) {
-      return true;
+    const prevTxt = tokens[i - 1]?.text;
+    if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") continue;
+    if (t === "export" && tokens[i + 1]?.text !== "=") return true;
+    if (t === "import") {
+      const next = tokens[i + 1];
+      if (!next) continue;
+      if (next.kind === "str" || next.text === "*" || next.text === "{") return true;
+      if (next.kind === "id" && tokens[i + 2]?.text !== "=") return true;
     }
   }
   return false;
@@ -907,26 +929,269 @@ function hasTopLevelModuleSyntax(tokens: readonly CodeToken[]): boolean {
 
 function isRuntimeArrowAtFatArrow(tokens: readonly CodeToken[], arrowIdx: number): boolean {
   if (arrowIdx <= 0) return false;
+  const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
+  if (openParen >= 0) {
+    let cur = openParen - 1;
+    if (tokens[cur]?.text === ">") {
+      const oa = stepBackPastAngleBrackets(tokens, cur);
+      if (oa >= 0) cur = oa - 1;
+    }
+    const prev = tokens[cur]?.text;
+    return (
+      prev !== ":" &&
+      prev !== "|" &&
+      prev !== "&" &&
+      prev !== "=>" &&
+      prev !== "type" &&
+      !(prev === "=" && tokens[cur - 2]?.text === "type")
+    );
+  }
   if (tokens[arrowIdx - 1]?.kind === "id") {
     const prev = tokens[arrowIdx - 2]?.text;
-    return prev !== ":" && prev !== "|" && prev !== "&" && prev !== "?" && prev !== "type";
+    return (
+      prev !== ":" &&
+      prev !== "|" &&
+      prev !== "&" &&
+      prev !== "?" &&
+      prev !== "type" &&
+      prev !== "." &&
+      prev !== "?." &&
+      prev !== "#"
+    );
   }
-  const openParen = findOpenParenBeforeBodyOrArrow(tokens, arrowIdx - 1);
-  if (openParen < 0) return false;
-  let cur = openParen - 1;
-  if (tokens[cur]?.text === ">") {
-    const oa = stepBackPastAngleBrackets(tokens, cur);
-    if (oa >= 0) cur = oa - 1;
+  return false;
+}
+
+function isClassBodyBraceAt(tokens: readonly CodeToken[], openBrace: number): boolean {
+  if (openBrace <= 0) return false;
+  const brackets = getBracketLookupTable(tokens);
+  let ad = 0;
+  for (let j = openBrace - 1; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) break;
+      if (ad === 0) {
+        let afterHeritage = j + 1;
+        while (afterHeritage < openBrace) {
+          if (tokens[afterHeritage]?.text === "<") {
+            const skipped = skipBalancedAngleBrackets(tokens, afterHeritage);
+            if (skipped > afterHeritage) {
+              afterHeritage = skipped;
+              continue;
+            }
+          }
+          if (tokens[afterHeritage]?.text === "!") {
+            afterHeritage++;
+            continue;
+          }
+          break;
+        }
+        if (afterHeritage !== openBrace && tokens[afterHeritage]?.text !== "implements") break;
+        let inner = o - 1;
+        if (tokens[inner]?.text === ">") {
+          const oa = stepBackPastAngleBrackets(tokens, inner);
+          if (oa > 0) inner = oa - 1;
+        }
+        if (tokens[inner]?.kind === "id" && tokens[inner]?.text !== "class") inner--;
+        if (tokens[inner]?.text !== "class") break;
+        let extIdx = inner - 1;
+        while (extIdx >= 0) {
+          const decAt = findDecoratorAtSignEndingAt(tokens, extIdx);
+          if (decAt === -1) break;
+          extIdx = decAt - 1;
+        }
+        if (tokens[extIdx]?.text !== "extends") break;
+        j = extIdx;
+        continue;
+      }
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) break;
+      j = o;
+      continue;
+    }
+    if (jt === ">") {
+      ad++;
+      continue;
+    }
+    if (jt === "<" && ad > 0) {
+      ad--;
+      continue;
+    }
+    if (ad === 0) {
+      if (
+        jt === ";" ||
+        jt === "{" ||
+        jt === "(" ||
+        jt === "[" ||
+        jt === "=" ||
+        jt === "=>" ||
+        jt === "?" ||
+        jt === ":" ||
+        jt === "+" ||
+        jt === "-" ||
+        jt === "*" ||
+        jt === "/" ||
+        jt === "%" ||
+        jt === "~" ||
+        jt === "|" ||
+        jt === "&" ||
+        jt === "^"
+      ) {
+        break;
+      }
+      const prevHdr = tokens[j - 1]?.text;
+      const isUnprefixed = prevHdr !== "." && prevHdr !== "?." && prevHdr !== "#";
+      if (isUnprefixed && CLASS_HEADER_STOP_KEYWORDS.has(jt ?? "")) break;
+      if (isUnprefixed && jt === "class") return true;
+    }
   }
-  const prev = tokens[cur]?.text;
-  return (
-    prev !== ":" &&
-    prev !== "|" &&
-    prev !== "&" &&
-    prev !== "=>" &&
-    prev !== "type" &&
-    !(prev === "=" && tokens[cur - 2]?.text === "type")
-  );
+  return false;
+}
+
+function findEnclosingOpenBraceAt(tokens: readonly CodeToken[], idx: number): number {
+  const brackets = getBracketLookupTable(tokens);
+  for (let j = idx; j >= 0; j--) {
+    const jt = tokens[j]?.text;
+    if (jt === "}") {
+      const o = brackets.closeBrace[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === ")") {
+      const o = brackets.closeParen[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === "]") {
+      const o = brackets.closeBracket[j] ?? -1;
+      if (o === -1) return -1;
+      j = o;
+      continue;
+    }
+    if (jt === "{") return j;
+  }
+  return -1;
+}
+
+function conciseArrowReachesIndex(
+  tokens: readonly CodeToken[],
+  arrowIdx: number,
+  targetIdx: number,
+  arrowIsAsync: boolean,
+): boolean {
+  const brackets = getBracketLookupTable(tokens);
+  for (let k = arrowIdx + 1; k <= targetIdx; k++) {
+    const tok = tokens[k];
+    const kt = tok?.text ?? "";
+    if (k > arrowIdx + 1) {
+      if (kt === ";" || kt === ",") return false;
+      if (
+        tok?.kind === "id" &&
+        STMT_BOUNDARY_KEYWORDS.has(kt) &&
+        tokens[k - 1]?.text !== "." &&
+        tokens[k - 1]?.text !== "?." &&
+        tokens[k - 1]?.text !== "#"
+      ) {
+        return false;
+      }
+      if (tok?.lineBreakBefore) {
+        const prevIdx = k - 1;
+        const prevTok = tokens[prevIdx];
+        const prevTxt = prevTok?.text ?? "";
+        const prevWasProp =
+          prevTok?.kind === "id" &&
+          (tokens[prevIdx - 1]?.text === "." ||
+            tokens[prevIdx - 1]?.text === "?." ||
+            tokens[prevIdx - 1]?.text === "#");
+        const prevForces =
+          prevIdx === arrowIdx ||
+          (!prevWasProp &&
+            (prevTxt === "!"
+              ? isUnaryBangRunAt(tokens, prevIdx)
+              : prevTxt === ">"
+                ? !isClosingNonCastGenericAnglesAt(tokens, prevIdx)
+                : prevTxt === "as" || prevTxt === "satisfies"
+                  ? canOpenTypeAssertionAt(tokens, prevIdx)
+                  : (prevTxt === "await" && arrowIsAsync) ||
+                    prevTxt === "+" ||
+                    prevTxt === "-" ||
+                    prevTxt === "*" ||
+                    prevTxt === "/" ||
+                    prevTxt === "%" ||
+                    prevTxt === "|" ||
+                    prevTxt === "&" ||
+                    prevTxt === "^" ||
+                    prevTxt === "~" ||
+                    prevTxt === "<" ||
+                    prevTxt === "?" ||
+                    prevTxt === ":" ||
+                    prevTxt === "=" ||
+                    prevTxt === "." ||
+                    prevTxt === "?." ||
+                    prevTxt === "=>" ||
+                    prevTxt === "typeof" ||
+                    prevTxt === "void" ||
+                    prevTxt === "delete" ||
+                    prevTxt === "new" ||
+                    prevTxt === "in" ||
+                    prevTxt === "instanceof"));
+        const nextEqAdj =
+          (kt === "=" || kt === "!") &&
+          tokens[k + 1]?.text === "=" &&
+          tokens[k + 1]?.pos === (tok?.pos ?? -2) + 1;
+        const currContinues =
+          nextEqAdj ||
+          kt === "(" ||
+          kt === "[" ||
+          tok?.isTemplate === true ||
+          kt === "." ||
+          kt === "?." ||
+          kt === "+" ||
+          kt === "-" ||
+          kt === "*" ||
+          kt === "/" ||
+          kt === "%" ||
+          kt === "|" ||
+          kt === "&" ||
+          kt === "^" ||
+          kt === "?" ||
+          kt === ":" ||
+          kt === "<" ||
+          kt === ">" ||
+          kt === "in" ||
+          kt === "instanceof";
+        if (!prevForces && !currContinues) return false;
+      }
+    }
+    if (k === targetIdx) return true;
+    if (kt === "(") {
+      const c = brackets.paren[k] ?? -1;
+      if (c >= targetIdx) return true;
+      if (c > k) k = c;
+    } else if (kt === "[") {
+      const c = brackets.bracket[k] ?? -1;
+      if (c >= targetIdx) return true;
+      if (c > k) k = c;
+    } else if (kt === "{") {
+      const c = brackets.brace[k] ?? -1;
+      if (c >= targetIdx) return true;
+      if (c > k) k = c;
+    }
+  }
+  return true;
 }
 
 function enclosingCallableFlags(
@@ -970,7 +1235,10 @@ function enclosingCallableFlags(
     }
     if (jt === "=>") {
       if (!sawStmtBoundary && tokens[j + 1]?.text !== "{" && isRuntimeArrowAtFatArrow(tokens, j)) {
-        return { isAsync: isArrowAsyncBeforeFatArrow(tokens, j), isGenerator: false };
+        const arrowAsync = isArrowAsyncBeforeFatArrow(tokens, j);
+        if (conciseArrowReachesIndex(tokens, j, idx, arrowAsync)) {
+          return { isAsync: arrowAsync, isGenerator: false };
+        }
       }
       continue;
     }
@@ -994,50 +1262,109 @@ function enclosingCallableFlags(
         ) {
           continue;
         }
-        let hasStar = false;
+        let fCur = cur;
+        if (
+          tokens[fCur]?.kind === "id" &&
+          tokens[fCur]?.text !== "function" &&
+          tokens[fCur - 1]?.text !== "." &&
+          tokens[fCur - 1]?.text !== "?." &&
+          tokens[fCur - 1]?.text !== "#"
+        ) {
+          fCur--;
+        }
+        let fnStar = false;
+        if (tokens[fCur]?.text === "*") {
+          fnStar = true;
+          fCur--;
+        }
+        if (
+          tokens[fCur]?.text === "function" &&
+          tokens[fCur - 1]?.text !== "." &&
+          tokens[fCur - 1]?.text !== "?." &&
+          tokens[fCur - 1]?.text !== "#"
+        ) {
+          fCur--;
+          const fnAsync =
+            tokens[fCur]?.text === "async" &&
+            !tokens[fCur + 1]?.lineBreakBefore &&
+            tokens[fCur - 1]?.text !== "." &&
+            tokens[fCur - 1]?.text !== "?." &&
+            tokens[fCur - 1]?.text !== "#";
+          return { isAsync: fnAsync, isGenerator: fnStar };
+        }
+
+        let mCur = -2;
         if (tokens[cur]?.text === "]") {
           const ob = brackets.closeBracket[cur] ?? -1;
-          if (ob >= 0) cur = ob - 1;
+          if (ob >= 0) mCur = ob - 1;
         } else if (
-          (tokens[cur]?.kind === "id" && tokens[cur]?.text !== "function") ||
+          (tokens[cur]?.kind === "id" && !CONTROL_FLOW_HEADER_PAREN_KEYWORDS.has(kw)) ||
           tokens[cur]?.kind === "str" ||
           tokens[cur]?.kind === "num"
         ) {
-          cur--;
-          if (tokens[cur]?.text === "#") cur--;
+          mCur = cur - 1;
+          if (tokens[mCur]?.text === "#") mCur--;
+          if (tokens[mCur]?.text === "." || tokens[mCur]?.text === "?.") mCur = -2;
         }
-        if (tokens[cur]?.text === "*") {
-          hasStar = true;
-          cur--;
-        }
-        if (
-          tokens[cur]?.text === "function" &&
-          tokens[cur - 1]?.text !== "." &&
-          tokens[cur - 1]?.text !== "?." &&
-          tokens[cur - 1]?.text !== "#"
-        ) {
-          cur--;
-        }
-        const hasAsync =
-          tokens[cur]?.text === "async" &&
-          !tokens[cur + 1]?.lineBreakBefore &&
-          tokens[cur - 1]?.text !== "." &&
-          tokens[cur - 1]?.text !== "?." &&
-          tokens[cur - 1]?.text !== "#";
-        return { isAsync: hasAsync, isGenerator: hasStar };
-      }
-      let clsScan = j - 1;
-      let clsAd = 0;
-      for (; clsScan >= 0 && j - clsScan < 32; clsScan--) {
-        const ct = tokens[clsScan]?.text;
-        if (ct === ">") clsAd++;
-        else if (ct === "<" && clsAd > 0) clsAd--;
-        else if (clsAd === 0) {
-          if (ct === ";" || ct === "{" || ct === "}" || ct === "=") break;
-          if (ct === "class" && tokens[clsScan - 1]?.text !== ".") {
-            return { isAsync: false, isGenerator: false };
+        if (mCur >= -1) {
+          let mStar = false;
+          let mAsync = false;
+          if (tokens[mCur]?.text === "*") {
+            mStar = true;
+            mCur--;
+          }
+          if (
+            tokens[mCur]?.text === "async" &&
+            !tokens[mCur + 1]?.lineBreakBefore &&
+            tokens[mCur - 1]?.text !== "." &&
+            tokens[mCur - 1]?.text !== "?." &&
+            tokens[mCur - 1]?.text !== "#"
+          ) {
+            mAsync = true;
+            mCur--;
+          }
+          while (mCur >= 0) {
+            const decAt = findDecoratorAtSignEndingAt(tokens, mCur);
+            if (decAt !== -1) {
+              mCur = decAt - 1;
+              continue;
+            }
+            if (
+              tokens[mCur]?.kind === "id" &&
+              MEMBER_MODIFIER_CHAIN_WORDS.has(tokens[mCur]?.text ?? "") &&
+              tokens[mCur - 1]?.text !== "." &&
+              tokens[mCur - 1]?.text !== "?." &&
+              tokens[mCur - 1]?.text !== "#"
+            ) {
+              mCur--;
+              continue;
+            }
+            break;
+          }
+          const containerBrace = findEnclosingOpenBraceAt(tokens, mCur);
+          if (containerBrace >= 0) {
+            const beforeMember = tokens[mCur]?.text;
+            if (isClassBodyBraceAt(tokens, containerBrace)) {
+              const validClassMemberStart =
+                mCur === containerBrace ||
+                beforeMember === ";" ||
+                beforeMember === "}" ||
+                (Boolean(tokens[mCur + 1]?.lineBreakBefore) &&
+                  !OPERAND_PREFIX_TOKENS.has(beforeMember ?? ""));
+              if (validClassMemberStart) {
+                return { isAsync: mAsync, isGenerator: mStar };
+              }
+            } else if (
+              (mCur === containerBrace || beforeMember === ",") &&
+              isBraceExprPrefixAt(tokens, containerBrace - 1, true, false)
+            ) {
+              return { isAsync: mAsync, isGenerator: mStar };
+            }
           }
         }
+      }
+      if (isClassBodyBraceAt(tokens, j)) {
+        return { isAsync: false, isGenerator: false };
       }
     }
   }
@@ -1151,7 +1478,11 @@ function isBraceExprPrefixAt(
   if (pt === "!" && !isUnaryBangRunAt(tokens, prefixIdx)) return false;
   if (
     tokens[prefixIdx + 1]?.lineBreakBefore &&
-    (pt === "<" || pt === "yield" || pt === "return" || pt === "throw")
+    (pt === "<" ||
+      pt === "yield" ||
+      pt === "return" ||
+      pt === "throw" ||
+      (pt === "await" && !isContextualAwaitOrYieldKeywordAt(tokens, prefixIdx)))
   ) {
     return false;
   }
@@ -1214,7 +1545,7 @@ function canEndBraceExprBeforeTypeAssertion(
 
   // 1. Class / interface / enum / namespace / module header before `{`
   let ad = 0;
-  for (let j = openBrace - 1; j >= 0 && openBrace - j < 64; j--) {
+  for (let j = openBrace - 1; j >= 0; j--) {
     const jt = tokens[j]?.text;
     if (jt === "}") {
       const o = brackets.closeBrace[j] ?? -1;
@@ -1330,7 +1661,7 @@ function canEndBraceExprBeforeTypeAssertion(
     openParen = brackets.closeParen[fnCur] ?? -1;
   } else {
     let retAd = 0;
-    for (let j = fnCur; j >= 0 && fnCur - j < 64; j--) {
+    for (let j = fnCur; j >= 0; j--) {
       const jt = tokens[j]?.text;
       if (jt === "}") {
         const o = brackets.closeBrace[j] ?? -1;
@@ -1371,7 +1702,20 @@ function canEndBraceExprBeforeTypeAssertion(
       }
       if (jt === ">") retAd++;
       else if (jt === "<" && retAd > 0) retAd--;
-      else if (retAd === 0 && (jt === ";" || jt === "{" || jt === "(" || jt === "=")) break;
+      else if (
+        retAd === 0 &&
+        (jt === ";" ||
+          jt === "{" ||
+          jt === "(" ||
+          jt === "=" ||
+          jt === "return" ||
+          jt === "throw" ||
+          jt === "await" ||
+          jt === "yield" ||
+          (jt === "=>" && tokens[j - 1]?.text !== ")"))
+      ) {
+        break;
+      }
     }
   }
   if (

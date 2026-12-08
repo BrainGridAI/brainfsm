@@ -5662,31 +5662,81 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./yield-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "yield-blk.cts": `const as = (v: unknown) => v\nfunction* gen() {\n  yield\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\ngen().next(); gen().next()\n`,
           },
-          "r60-class-expr-before-fn-decl-or-block-and-callee-named-as": {
-            "machine.cjs": `require("./cls-fn.cts")\nrequire("./cls-blk.cts")\nrequire("./fn-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
-            "cls-fn.cts": `const as = (v: unknown) => v\nconst C = class {}\nfunction f() {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C; void f\n`,
-            "cls-blk.cts": `const as = (v: unknown) => v\nconst C = class {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
-            "fn-blk.cts": `const as = (v: unknown) => v\nconst fn = function (): void {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid fn\n`,
+          "r60-cls-expr-before-fn-decl": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nconst C = class {}\nfunction f() {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C; void f\n`,
           },
-          "r60-double-nonnull-and-contextual-nonnull-before-block-as": {
-            "machine.cjs": `require("./bang2.cts")\nrequire("./type-bang.cts")\nrequire("./cls-ext-cls.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
-            "bang2.cts": `const as = (v: unknown) => v\nlet y: number | undefined = 0\ny!!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
-            "type-bang.cts": `const as = (v: unknown) => v\nlet type: number | undefined = 0\ntype!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
-            "cls-ext-cls.cts": `const as = (v: unknown) => v\nclass A extends class {} {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
+          "r60-cls-expr-before-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nconst C = class {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
           },
-          "r61-brace-or-literal-instantiation-and-heritage-type-args-before-as": {
-            "machine.cjs": `require("./fn-inst.cts")\nrequire("./cls-inst.cts")\nrequire("./her-targs.cts")\nrequire("./sloppy-yield.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
-            "fn-inst.cts": `const as = (v: unknown) => v\nconst F = function <T>(v?: T) { return v }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid F\n`,
-            "cls-inst.cts": `const as = (v: unknown) => v\nconst C = class <T> { v?: T }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
-            "her-targs.cts": `const as = (v: unknown) => v\nclass A extends class <T> { v?: T }<number> {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
-            "sloppy-yield.ts": `const as = (v: unknown) => v\nvar yield = <T,>(v?: T) => v\nyield<number>\n{} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          "r60-fn-expr-before-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nconst fn = function (): void {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid fn\n`,
           },
-          "r62-class-field-line-end-and-line-start-operator-ternary-evasions": {
-            "machine.cjs": `require("./fld-gt.cts")\nrequire("./fld-bang.cts")\nrequire("./fld-neq.cts")\nrequire("./fld-await-cast.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
-            "fld-gt.cts": `var s: unknown, a = 1, b = 2\nclass K1 {\n  x = a >\n    b ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K1()\n`,
-            "fld-bang.cts": `var s: unknown, a = 0\nclass K2 {\n  x = !\n    a ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K2()\n`,
-            "fld-neq.cts": `var s: unknown, a = 1, b = 1\nclass K3 {\n  x = a\n    !== b ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K3()\n`,
-            "fld-await-cast.cts": `// @ts-nocheck\nvar await = 0, any = 0, s\nclass K4 {\n  x = await <any>{} as\n    unknown ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K4()\n`,
+          "r60-double-nonnull-before-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nlet y: number | undefined = 0\ny!!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r60-contextual-type-nonnull-before-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nlet type: number | undefined = 0\ntype!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r60-cls-decl-extends-cls-expr": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nclass A extends class {} {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
+          },
+          "r61-fn-expr-instantiation-before-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nconst F = function <T>(v?: T) { return v }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid F\n`,
+          },
+          "r61-cls-expr-instantiation-before-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nconst C = class <T> { v?: T }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
+          },
+          "r61-heritage-cls-type-args": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nclass A extends class <T> { v?: T }<number> {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
+          },
+          "r61-sloppy-yield-instantiation": {
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.ts": `const as = (v: unknown) => v\nvar yield = <T,>(v?: T) => v\nyield<number>\n{} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r62-field-gt-newline-ternary": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `var s: unknown, a = 1, b = 2\nclass K1 {\n  x = a >\n    b ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K1()\n`,
+          },
+          "r62-field-bang-newline-ternary": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `var s: unknown, a = 0\nclass K2 {\n  x = !\n    a ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K2()\n`,
+          },
+          "r62-field-neq-line-start-ternary": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `var s: unknown, a = 1, b = 1\nclass K3 {\n  x = a\n    !== b ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K3()\n`,
+          },
+          "r62-field-sloppy-await-angle-cast": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `// @ts-nocheck\nvar await = 0, any = 0, s\nclass K4 {\n  x = await <any>{} as\n    unknown ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K4()\n`,
+          },
+          "r63-mul-call-newline-block-fake-generator": {
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.ts": `const as = (v: unknown) => v\nvar yield = <T,>(v?: T) => v\nvar a = 1, f = (v: unknown) => 1, x = 0\na * f(x)\n{\n  yield<number>\n  {} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\n`,
+          },
+          "r63-concise-async-arrow-asi-sibling-await-bang": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  const g = async () => 0\n  await!\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return g\n}\nrun(1)\n`,
+          },
+          "r63-prop-export-not-module-syntax": {
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.ts": `const as = (v: unknown) => v\nconst o: any = {}\no.export = 1\nvar await = <T,>(v?: T) => v\nawait<number>\n{} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r63-ternary-question-decimal-in-type-args": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nconst g = <T,>(v?: T) => v\ng<1 extends 1 ?.5 : 2>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
+          },
+          "r63-sloppy-await-param-newline-block": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\nrun(0)\n`,
           },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
@@ -5699,6 +5749,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           expect(r49Res.offences.length, `expected offence for ${r49Case}`).toBeGreaterThan(0);
         }
 
+        const wideUnion = Array(35).fill("any").join(" | ");
         for (const [cleanName, cleanBody] of Object.entries({
           "r52-clean-qualified-as-computed": `namespace Types { export type Value = number }\nconst key = "f" as const\nconst key2 = "g" as const\nexport class BoxA {\n  x = 0 as Types.Value\n  [key]: Function = () => {}\n  y = 0 as Types.Value\n  [key2]() { return arguments[0] }\n}\n`,
           "r52-clean-union-tuple-member-class": `type Foo = number\nconst a: unknown = 1\nexport class BoxB {\n  x = a as Foo |\n    [string] || class {\n      m() { return arguments[0] }\n    }\n}\n`,
@@ -5707,7 +5758,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "r53-clean-abstract-new-ctor": `export class BoxE {\n  z = 0 as abstract\n    new () => object\n}\n`,
           "r54-clean-typeof-unique": `const unique = 1\nconst key = "f" as const\nexport class BoxF {\n  x = 0 as typeof unique\n  [key]: Function = () => {}\n}\n`,
           "r56-clean-numeric-literal-type-before-computed": `export class BoxG {\n  x = 0 as 1 | 0\n  [Symbol.iterator]() { return [][Symbol.iterator]() }\n}\n`,
-          "r57-clean-contextual-get-var-and-prop-as": `const get = 1\nget as number\nconst holder = { static: 2, get: 3 }\nexport const castGet = get as number\nexport const castMultiline =\n  get as number\nexport const castProp = holder.static as number\nexport const fnExpr = function () { return 1 } as () => number\nexport const clsExpr = class {} as new () => object\nexport const clsExtClsExpr = class extends class {} {} as new () => object\nexport const objExpr = { k: { a: 1 } as { a: number } }\nexport const promCatch = Promise.resolve(1).catch(() => 0) as Promise<number>\nexport function angleCastExpr() { return <any>{} as typeof globalThis["Number"] }\nexport async function awaitAngleCastExpr() { return await <any>{} as typeof globalThis["Number"] }\nexport async function awaitBangNewlineExpr() { const noop: () => void = () => {}; noop(); return await !\n{} as boolean | typeof globalThis["Number"] }\nexport function* yieldAngleCastExpr() { yield <any>{} as typeof globalThis["Number"] }\nexport function* yieldBangNewlineExpr() { yield !\n{} as boolean | typeof globalThis["Number"] }\nlet lineBangY = 1\nlineBangY\n!{} as boolean\n`,
+          "r57-clean-contextual-get-var-and-prop-as": `const get = 1\nget as number\nconst holder = { static: 2, get: 3 }\nexport const castGet = get as number\nexport const castMultiline =\n  get as number\nexport const castProp = holder.static as number\nexport const fnExpr = function () { return 1 } as () => number\nexport const clsExpr = class {} as new () => object\nexport const clsExtClsExpr = class extends class {} {} as new () => object\nexport const objExpr = { k: { a: 1 } as { a: number } }\nexport const promCatch = Promise.resolve(1).catch(() => 0) as Promise<number>\nexport function angleCastExpr() { return <any>{} as typeof globalThis["Number"] }\nexport async function awaitAngleCastExpr() { return await <any>{} as typeof globalThis["Number"] }\nexport async function awaitAngleCastNewlineExpr() { return await <any>\n{} as typeof globalThis["Number"] }\nexport async function awaitBangNewlineExpr() { const noop: () => void = () => {}; noop(); return await !\n{} as boolean | typeof globalThis["Number"] }\nexport function* yieldAngleCastExpr() { yield <any>{} as typeof globalThis["Number"] }\nexport function* yieldAngleCastNewlineExpr() { yield <any>\n{} as typeof globalThis["Number"] }\nexport function* yieldBangNewlineExpr() { yield !\n{} as boolean | typeof globalThis["Number"] }\ntype AsyncRet = Promise<any>\nexport const typedAsyncArrow = async (): AsyncRet => await <any>\n{} as typeof globalThis["Number"]\nexport async function wideAsyncRet(): Promise<${wideUnion}> { return await <any>\n{} as typeof globalThis["Number"] }\nexport const unspacedGenericInit: Array<number>= []\nlet lineBangY = 1\nlineBangY\n!{} as boolean\n`,
         })) {
           const cleanDir = join(multiCycleRoot, cleanName);
           mkdirSync(join(cleanDir, "node_modules"), { recursive: true });
