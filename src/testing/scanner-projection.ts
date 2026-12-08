@@ -4,6 +4,7 @@ import {
   findMatchingIndex,
   isArrowStatementEndToken,
   skipBalancedAngleBrackets,
+  tokenStringValue,
 } from "./scanner-tokens.js";
 
 const OBJECT_PROTO_KEY_SET: ReadonlySet<string> = new Set(
@@ -703,7 +704,7 @@ function validateProjectionObjectTokens(
       return "projection property key must be a static identifier or string literal";
     }
 
-    const keyName = first.text;
+    const keyName = tokenStringValue(first);
     if (keyName.length === 0 || /[^\x20-\x7e]/.test(keyName) || keyName.trim() !== keyName) {
       return `non-ASCII, control-character, or whitespace-padded key "${keyName}" is refused in correlation projection`;
     }
@@ -826,7 +827,7 @@ function extractBlockReturnedObjectRange(
   if (tokens[returnIdx + 1]?.lineBreakBefore) return null;
 
   let exprEnd = blockEnd;
-  if (tokens[blockEnd - 1]?.text === ";") {
+  if (tokens[blockEnd - 1]?.kind === "punc" && tokens[blockEnd - 1]?.text === ";") {
     exprEnd = blockEnd - 1;
   }
 
@@ -1012,7 +1013,7 @@ export function collectSingleAssignedCjsExports(tokens: readonly CodeToken[]): R
       const commaTok = tokens[i + 3];
       const keyTok = tokens[i + 4];
       if (targetTok?.text === "exports" && commaTok?.text === "," && keyTok?.kind === "str") {
-        const propName = keyTok.text;
+        const propName = tokenStringValue(keyTok);
         if (propName !== "__esModule") {
           counts.set(propName, (counts.get(propName) ?? 0) + 2);
         }
@@ -1123,6 +1124,49 @@ function collectShorthandExportObjectNames(
   }
 }
 
+function scanFunctionReturnTypeEnd(tokens: readonly CodeToken[], colonIdx: number): number {
+  let cursor = colonIdx + 1;
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  while (cursor < tokens.length) {
+    const tok = tokens[cursor];
+    const t = tok?.kind === "punc" ? tok.text : "";
+    if (angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      if (t === ";") {
+        break;
+      }
+      if (t === "{") {
+        const typeBraceClose = findMatchingIndex(tokens, cursor, "{", "}");
+        const prevTok = tokens[cursor - 1];
+        const prevPunc = prevTok?.kind === "punc" ? prevTok.text : "";
+        const prevId = prevTok?.kind === "id" ? prevTok.text : "";
+        const isTypeBrace =
+          prevPunc === ":" ||
+          prevPunc === "|" ||
+          prevPunc === "&" ||
+          prevPunc === "?" ||
+          prevPunc === "=>" ||
+          prevId === "extends" ||
+          prevId === "keyof";
+        if (isTypeBrace && typeBraceClose !== -1) {
+          cursor = typeBraceClose + 1;
+          continue;
+        }
+        break;
+      }
+    }
+    if (t === "<") angleDepth++;
+    else if (t === ">" && angleDepth > 0) angleDepth--;
+    else if (t === "(") parenDepth++;
+    else if (t === ")" && parenDepth > 0) parenDepth--;
+    else if (t === "[") bracketDepth++;
+    else if (t === "]" && bracketDepth > 0) bracketDepth--;
+    cursor++;
+  }
+  return cursor;
+}
+
 function parseFunctionExprProjectionFromRhs(
   tokens: readonly CodeToken[],
   varName: string,
@@ -1153,42 +1197,7 @@ function parseFunctionExprProjectionFromRhs(
 
   cursor = closeParen + 1;
   if (tokens[cursor]?.text === ":") {
-    cursor++;
-    let angleDepth = 0;
-    let parenDepth = 0;
-    let bracketDepth = 0;
-    while (cursor < tokens.length) {
-      const t = tokens[cursor]?.text ?? "";
-      if (t === "{" && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-        const typeBraceClose = findMatchingIndex(tokens, cursor, "{", "}");
-        const prevText = tokens[cursor - 1]?.text ?? "";
-        const afterCloseText =
-          typeBraceClose !== -1 ? (tokens[typeBraceClose + 1]?.text ?? "") : "";
-        const isTypeBrace =
-          prevText === ":" ||
-          prevText === "|" ||
-          prevText === "&" ||
-          prevText === "?" ||
-          afterCloseText === "{" ||
-          afterCloseText === "|" ||
-          afterCloseText === "&" ||
-          afterCloseText === "[" ||
-          afterCloseText === "?" ||
-          afterCloseText === ":";
-        if (isTypeBrace && typeBraceClose !== -1) {
-          cursor = typeBraceClose + 1;
-          continue;
-        }
-        break;
-      }
-      if (t === "<") angleDepth++;
-      else if (t === ">" && angleDepth > 0) angleDepth--;
-      else if (t === "(") parenDepth++;
-      else if (t === ")" && parenDepth > 0) parenDepth--;
-      else if (t === "[") bracketDepth++;
-      else if (t === "]" && bracketDepth > 0) bracketDepth--;
-      cursor++;
-    }
+    cursor = scanFunctionReturnTypeEnd(tokens, cursor);
   }
 
   if (tokens[cursor]?.text !== "{") {
@@ -1476,7 +1485,10 @@ export function parseExportedProjections(
             if (item.kind === "id") {
               if (tokens[m + 1]?.text === "as") {
                 const aliasTok = tokens[m + 2];
-                if (aliasTok?.kind === "id" && aliasTok.text === item.text) {
+                if (
+                  (aliasTok?.kind === "id" || aliasTok?.kind === "str") &&
+                  tokenStringValue(aliasTok) === item.text
+                ) {
                   locallyExportedNames.add(item.text);
                 }
                 m += 3;
@@ -1632,6 +1644,22 @@ export function parseExportedProjections(
     }
     if (!kwTok) continue;
 
+    if (
+      kwTok.text === "function" &&
+      tokens[kwIdx + 1]?.text === "*" &&
+      tokens[kwIdx + 2]?.kind === "id"
+    ) {
+      const declIdx = kwIdx + 2;
+      const fnName = tokens[declIdx]?.text ?? "";
+      projections.set(fnName, {
+        declIdx,
+        bodySpan: null,
+        valid: false,
+        reason: `generator function "${fnName}" refused as correlation projection`,
+      });
+      continue;
+    }
+
     if (kwTok.text === "function" && tokens[kwIdx + 1]?.kind === "id") {
       const declIdx = kwIdx + 1;
       const fnName = tokens[declIdx]?.text ?? "";
@@ -1651,42 +1679,7 @@ export function parseExportedProjections(
       }
       cursor = closeParen + 1;
       if (tokens[cursor]?.text === ":") {
-        cursor++;
-        let angleDepth = 0;
-        let parenDepth = 0;
-        let bracketDepth = 0;
-        while (cursor < tokens.length) {
-          const t = tokens[cursor]?.text ?? "";
-          if (t === "{" && angleDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-            const typeBraceClose = findMatchingIndex(tokens, cursor, "{", "}");
-            const prevText = tokens[cursor - 1]?.text ?? "";
-            const afterCloseText =
-              typeBraceClose !== -1 ? (tokens[typeBraceClose + 1]?.text ?? "") : "";
-            const isTypeBrace =
-              prevText === ":" ||
-              prevText === "|" ||
-              prevText === "&" ||
-              prevText === "?" ||
-              afterCloseText === "{" ||
-              afterCloseText === "|" ||
-              afterCloseText === "&" ||
-              afterCloseText === "[" ||
-              afterCloseText === "?" ||
-              afterCloseText === ":";
-            if (isTypeBrace && typeBraceClose !== -1) {
-              cursor = typeBraceClose + 1;
-              continue;
-            }
-            break;
-          }
-          if (t === "<") angleDepth++;
-          else if (t === ">" && angleDepth > 0) angleDepth--;
-          else if (t === "(") parenDepth++;
-          else if (t === ")" && parenDepth > 0) parenDepth--;
-          else if (t === "[") bracketDepth++;
-          else if (t === "]" && bracketDepth > 0) bracketDepth--;
-          cursor++;
-        }
+        cursor = scanFunctionReturnTypeEnd(tokens, cursor);
       }
       if (tokens[cursor]?.text === ";") {
         continue;
@@ -1885,7 +1878,7 @@ function isClassOrObjectMethodHeader(
       k--;
     }
   } else if (tokens[k]?.kind === "id" || tokens[k]?.kind === "str" || tokens[k]?.kind === "num") {
-    const nameTok = tokens[k]?.text ?? "";
+    const nameTok = tokens[k]?.kind === "id" ? (tokens[k]?.text ?? "") : "";
     const isPrivateHash = tokens[k - 1]?.text === "#";
     if (
       !isPrivateHash &&
@@ -2376,39 +2369,7 @@ function isBodylessSignatureParamSpan(
 ): boolean {
   let after = closeP + 1;
   if (tokens[after]?.text === ":") {
-    let angle = 0;
-    let paren = 0;
-    let brace = 0;
-    let bracket = 0;
-    after++;
-    while (after < tokens.length) {
-      const t = tokens[after]?.text;
-      if (t === "<") angle++;
-      else if (t === ">" && angle > 0) angle--;
-      else if (t === "(") paren++;
-      else if (t === ")" && paren > 0) paren--;
-      else if (t === "{") {
-        if (angle === 0 && paren === 0 && brace === 0 && bracket === 0) {
-          const prevRet = tokens[after - 1]?.text;
-          if (prevRet !== ":" && prevRet !== "|" && prevRet !== "&" && prevRet !== "=") {
-            break;
-          }
-        }
-        brace++;
-      } else if (t === "}" && brace > 0) brace--;
-      else if (t === "[") bracket++;
-      else if (t === "]" && bracket > 0) bracket--;
-      else if (
-        angle === 0 &&
-        paren === 0 &&
-        brace === 0 &&
-        bracket === 0 &&
-        (t === ";" || t === "=>")
-      ) {
-        break;
-      }
-      after++;
-    }
+    after = scanFunctionReturnTypeEnd(tokens, after);
   }
   return tokens[after]?.text === ";";
 }

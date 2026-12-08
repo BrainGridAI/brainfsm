@@ -33,6 +33,7 @@ import {
   findMatchingIndex,
   skipBalancedAngleBrackets,
   tokenizeCleanCode,
+  tokenStringValue,
 } from "./scanner-tokens.js";
 import {
   type EnclosingSelfPackage,
@@ -140,7 +141,7 @@ function inspectConfigObjectTokens(
         correlateRef = null;
         continue;
       }
-      const maybeKey = maybeKeyTok?.text ?? "";
+      const maybeKey = tokenStringValue(maybeKeyTok);
       if (maybeKey === "correlate") {
         correlateCount++;
         correlateRef = null;
@@ -155,10 +156,11 @@ function inspectConfigObjectTokens(
     }
 
     if ((first.kind === "id" || first.kind === "str") && entry[1]?.text === ":") {
-      if (first.text === "name" && entry[2]?.kind === "str") {
-        machineName = entry[2].text;
+      const firstKey = tokenStringValue(first);
+      if (firstKey === "name" && entry[2]?.kind === "str") {
+        machineName = tokenStringValue(entry[2]);
       }
-      if (first.text === "correlate") {
+      if (firstKey === "correlate") {
         correlateCount++;
         if (correlateCount > 1) {
           correlateRef = null;
@@ -191,7 +193,7 @@ function inspectConfigObjectTokens(
     }
 
     if (first.kind === "id" || first.kind === "str") {
-      if (first.text === "correlate") {
+      if (tokenStringValue(first) === "correlate") {
         correlateCount++;
         if (correlateCount > 1) {
           correlateRef = null;
@@ -242,7 +244,7 @@ function isSimpleSymbolKey(
     tokens[openB + 3]?.text === "for" &&
     tokens[openB + 4]?.text === "(" &&
     tokens[openB + 5]?.kind === "str" &&
-    tokens[openB + 5]?.text !== "brainfsm.internal" &&
+    tokenStringValue(tokens[openB + 5]) !== "brainfsm.internal" &&
     tokens[openB + 6]?.text === ")"
   ) {
     return true;
@@ -278,11 +280,11 @@ function bracketContainsSuspiciousKeyExpr(
     ) {
       return true;
     }
-    if (
-      kt.kind === "str" &&
-      (kt.text === "defineMachine" || FORBIDDEN_REFLECTION_STRINGS.has(kt.text))
-    ) {
-      return true;
+    if (kt.kind === "str") {
+      const sv = tokenStringValue(kt);
+      if (sv === "defineMachine" || FORBIDDEN_REFLECTION_STRINGS.has(sv)) {
+        return true;
+      }
     }
     if (
       kt.kind === "id" &&
@@ -791,7 +793,8 @@ function scanLexedCorrelatedMachines(
     tokens.some(
       (tok) =>
         (tok.kind === "id" && tok.text === "defineMachine") ||
-        (tok.kind === "str" && (tok.text === "brainfsm" || tok.text.startsWith("brainfsm/"))),
+        (tok.kind === "str" &&
+          (tokenStringValue(tok) === "brainfsm" || tokenStringValue(tok).startsWith("brainfsm/"))),
     );
 
   // Lexer/tokenizer parity check:
@@ -935,7 +938,7 @@ function scanLexedCorrelatedMachines(
             tokens[eqIdx + 3]?.text === "for" &&
             tokens[eqIdx + 4]?.text === "(" &&
             tokens[eqIdx + 5]?.kind === "str" &&
-            tokens[eqIdx + 5]?.text !== "brainfsm.internal" &&
+            tokenStringValue(tokens[eqIdx + 5]) !== "brainfsm.internal" &&
             tokens[eqIdx + 6]?.text === ")"
           ) {
             symCandidates.add(tok.text);
@@ -1141,7 +1144,7 @@ function scanLexedCorrelatedMachines(
                   aliases.starNamespaceNames.has(kt.text) ||
                   GLOBAL_CONTAINER_ROOTS.has(kt.text) ||
                   aliases.globalContainerAliases.has(kt.text))) ||
-              (kt?.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(kt.text))
+              (kt?.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(tokenStringValue(kt)))
             ) {
               offences.push({
                 file,
@@ -1324,7 +1327,7 @@ function scanLexedCorrelatedMachines(
                       aliases.namespaceNames.has(kt.text) ||
                       aliases.starNamespaceNames.has(kt.text) ||
                       aliases.directNames.has(kt.text))) ||
-                  (kt.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(kt.text)) ||
+                  (kt.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(tokenStringValue(kt))) ||
                   (kt.text === "+" &&
                     (tokens[k - 1]?.kind === "str" || tokens[k + 1]?.kind === "str"))
                 ) {
@@ -1384,7 +1387,7 @@ function scanLexedCorrelatedMachines(
             if (
               closeFor === i + 5 &&
               argTok?.kind === "str" &&
-              argTok.text !== "brainfsm.internal"
+              tokenStringValue(argTok) !== "brainfsm.internal"
             ) {
               isSafeSymbolForLiteral = true;
             }
@@ -1711,7 +1714,7 @@ function scanLexedCorrelatedMachines(
                   aliases.directNames.has(kt.text))) ||
               (kt.text === "+" &&
                 (tokens[k - 1]?.kind === "str" || tokens[k + 1]?.kind === "str")) ||
-              (kt.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(kt.text))
+              (kt.kind === "str" && FORBIDDEN_REFLECTION_STRINGS.has(tokenStringValue(kt)))
             ) {
               suspiciousRefl = true;
               break;
@@ -2168,19 +2171,21 @@ function scanLexedCorrelatedMachines(
         continue;
       }
       if (atPropStart && (kt.kind === "id" || kt.kind === "str")) {
+        const keyName = tokenStringValue(kt);
         const afterKey = tokens[k + 1]?.text;
         if (afterKey === ":") {
           const valTok = tokens[k + 2];
-          if (kt.text === "name") {
+          if (keyName === "name") {
             hasNameKey = true;
-            if (valTok?.kind === "str" && valTok.text.length > 0) {
-              wrappedName = valTok.text;
+            const valStr = tokenStringValue(valTok);
+            if (valTok?.kind === "str" && valStr.length > 0) {
+              wrappedName = valStr;
             }
-          } else if (kt.text === "initial") {
+          } else if (keyName === "initial") {
             hasInitialKey = true;
-          } else if (kt.text === "events" && valTok?.text === "{") {
+          } else if (keyName === "events" && valTok?.text === "{") {
             hasEventsObj = true;
-          } else if (kt.text === "transitions" && valTok?.text === "{") {
+          } else if (keyName === "transitions" && valTok?.text === "{") {
             hasTransitionsObj = true;
           }
           atPropStart = false;
@@ -2188,8 +2193,8 @@ function scanLexedCorrelatedMachines(
           continue;
         }
         if (afterKey === "," || afterKey === "}") {
-          if (kt.text === "name") hasNameKey = true;
-          else if (kt.text === "initial") hasInitialKey = true;
+          if (keyName === "name") hasNameKey = true;
+          else if (keyName === "initial") hasInitialKey = true;
           atPropStart = false;
           k++;
           continue;
@@ -2332,7 +2337,7 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
     for (let idx = 0; idx < modTokens.length; idx++) {
       const t = modTokens[idx];
       if (!t) continue;
-      if (t.kind === "str" && /(?:brain|fsm|\bimport\s*\()/i.test(t.text)) {
+      if (t.kind === "str" && /(?:brain|fsm|\bimport\s*\()/i.test(tokenStringValue(t))) {
         hasNmObfuscatedBrainfsmHint = true;
         break;
       }
@@ -2455,7 +2460,7 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
             modTokens[closeModBr + 1]?.text === "(" &&
             directSpecTok?.kind === "str" &&
             modTokens[closeModBr + 3]?.text === ")" &&
-            isSafeNmNonLoaderBuiltin(directSpecTok.text)
+            isSafeNmNonLoaderBuiltin(tokenStringValue(directSpecTok))
           ) {
             continue;
           }
@@ -2470,7 +2475,7 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
             modTokens[afterChain + 4]?.text === "," &&
             callSpecTok?.kind === "str" &&
             modTokens[afterChain + 6]?.text === ")" &&
-            isSafeNmNonLoaderBuiltin(callSpecTok.text)
+            isSafeNmNonLoaderBuiltin(tokenStringValue(callSpecTok))
           ) {
             continue;
           }
@@ -2587,8 +2592,8 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
           nextText === "(" &&
           modTokens[i + 2]?.kind === "str" &&
           modTokens[i + 3]?.text === ")" &&
-          modTokens[i + 2]?.text !== "brainfsm" &&
-          !modTokens[i + 2]?.text.startsWith("brainfsm/")
+          tokenStringValue(modTokens[i + 2]) !== "brainfsm" &&
+          !tokenStringValue(modTokens[i + 2]).startsWith("brainfsm/")
         ) {
           continue;
         }
@@ -4246,7 +4251,7 @@ export async function scanCorrelatedMachines(
       const tk = modTokens[i];
       if (!tk || modTypeIndices.has(i)) continue;
       if (tk.kind === "str") {
-        const cleanTk = stripModuleQueryAndHash(tk.text);
+        const cleanTk = stripModuleQueryAndHash(tokenStringValue(tk));
         if (cleanTk === "brainfsm" || cleanTk.startsWith("brainfsm/")) {
           // Ignore `import type ... from "brainfsm"` and `export type ... from "brainfsm"`
           let back = i - 1;

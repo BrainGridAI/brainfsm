@@ -5,8 +5,15 @@ export interface CodeToken {
   readonly kind: "id" | "str" | "num" | "punc";
   readonly text: string;
   readonly pos: number;
+  readonly endPos: number;
+  readonly strValue?: string;
   readonly lineBreakBefore?: boolean;
   readonly isTemplate?: boolean;
+}
+
+export function tokenStringValue(tok: CodeToken | undefined): string {
+  if (!tok) return "";
+  return tok.kind === "str" ? (tok.strValue ?? "") : tok.text;
 }
 
 export const TOP_LEVEL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
@@ -84,18 +91,25 @@ export function tokenizeCleanCode(
   const n = code.length;
   let i = 0;
   let sawLineBreak = false;
-  const pushTok = (kind: CodeToken["kind"], text: string, pos: number): void => {
+  const pushTok = (
+    kind: CodeToken["kind"],
+    text: string,
+    pos: number,
+    endPos: number,
+    strValue?: string,
+  ): void => {
     const isTmpl = templateStarts.has(pos);
-    if (sawLineBreak) {
-      tokens.push(
-        isTmpl
-          ? { kind, text, pos, lineBreakBefore: true, isTemplate: true }
-          : { kind, text, pos, lineBreakBefore: true },
-      );
-      sawLineBreak = false;
-    } else {
-      tokens.push(isTmpl ? { kind, text, pos, isTemplate: true } : { kind, text, pos });
-    }
+    const tok: CodeToken = {
+      kind,
+      text,
+      pos,
+      endPos,
+      ...(strValue !== undefined ? { strValue } : {}),
+      ...(sawLineBreak ? { lineBreakBefore: true } : {}),
+      ...(isTmpl ? { isTemplate: true } : {}),
+    };
+    tokens.push(tok);
+    sawLineBreak = false;
   };
 
   while (i < n) {
@@ -126,7 +140,7 @@ export function tokenizeCleanCode(
         i++;
       }
       i++;
-      pushTok("str", stringLiterals.get(start) ?? "", start);
+      pushTok("str", '""', start, i, stringLiterals.get(start) ?? "");
       continue;
     }
     const cpStr = readCodePoint(code, i);
@@ -138,7 +152,7 @@ export function tokenizeCleanCode(
         if (!isIdentPart(nextCp)) break;
         i += nextCp.length;
       }
-      pushTok("id", code.slice(start, i), start);
+      pushTok("id", code.slice(start, i), start, i);
       continue;
     }
     if (ch >= "0" && ch <= "9") {
@@ -147,25 +161,25 @@ export function tokenizeCleanCode(
       while (i < n && (isIdentPart(code[i] ?? "") || code[i] === ".")) {
         i++;
       }
-      pushTok("num", code.slice(start, i), start);
+      pushTok("num", code.slice(start, i), start, i);
       continue;
     }
     if (ch === "." && code[i + 1] === "." && code[i + 2] === ".") {
-      pushTok("punc", "...", i);
+      pushTok("punc", "...", i, i + 3);
       i += 3;
       continue;
     }
     if (ch === "=" && code[i + 1] === ">") {
-      pushTok("punc", "=>", i);
+      pushTok("punc", "=>", i, i + 2);
       i += 2;
       continue;
     }
     if (ch === "?" && code[i + 1] === ".") {
-      pushTok("punc", "?.", i);
+      pushTok("punc", "?.", i, i + 2);
       i += 2;
       continue;
     }
-    pushTok("punc", ch, i);
+    pushTok("punc", ch, i, i + 1);
     i++;
   }
 
@@ -330,7 +344,7 @@ export function collectTypeTokenIndices(
 
   const hasNewlineBetween = (a: CodeToken | undefined, b: CodeToken | undefined): boolean => {
     if (!a || !b) return false;
-    const slice = code.slice(a.pos + a.text.length, b.pos);
+    const slice = code.slice(a.endPos, b.pos);
     return slice.includes("\n") || slice.includes("\r");
   };
 

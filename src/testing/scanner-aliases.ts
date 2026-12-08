@@ -10,7 +10,12 @@ import {
   isStaticAssetSpecifier,
   stripModuleQueryAndHash,
 } from "./scanner-rules.js";
-import { type CodeToken, findMatchingIndex, skipBalancedAngleBrackets } from "./scanner-tokens.js";
+import {
+  type CodeToken,
+  findMatchingIndex,
+  skipBalancedAngleBrackets,
+  tokenStringValue,
+} from "./scanner-tokens.js";
 
 export interface AliasScanOptions {
   readonly knownMachineSpecifiers?: ReadonlySet<string> | undefined;
@@ -48,10 +53,11 @@ function skipImportAttributesAfterSpecifier(
       let isJson = false;
       for (let k = afterSpecIdx + 2; k < closeAttr; k++) {
         if (
-          (tokens[k]?.text === "type" || tokens[k]?.kind === "str") &&
+          (tokens[k]?.kind === "id" || tokens[k]?.kind === "str") &&
+          tokenStringValue(tokens[k]) === "type" &&
           tokens[k + 1]?.text === ":" &&
           tokens[k + 2]?.kind === "str" &&
-          tokens[k + 2]?.text === "json"
+          tokenStringValue(tokens[k + 2]) === "json"
         ) {
           isJson = true;
         }
@@ -264,7 +270,7 @@ export function collectDefineMachineAliases(
             afterStr === "satisfies" ||
             typeIndices.has(eqIdx + 2)
           ) {
-            constStringCandidates.set(tok.text, tokens[eqIdx + 1]?.text ?? "");
+            constStringCandidates.set(tok.text, tokenStringValue(tokens[eqIdx + 1]));
           }
         }
       }
@@ -343,7 +349,7 @@ export function collectDefineMachineAliases(
           idx += 2;
         }
         if (tokens[idx]?.text === "from" && tokens[idx + 1]?.kind === "str") {
-          const spec = tokens[idx + 1]?.text ?? "";
+          const spec = tokenStringValue(tokens[idx + 1]);
           recordSpecifier(spec, "export *");
           if (isKnownMachineSpecifier(spec)) {
             evasionReasons.push(
@@ -375,13 +381,14 @@ export function collectDefineMachineAliases(
             }
             if (tok.kind === "id" || tok.kind === "str") {
               hasValueSpecifier = true;
-              if (directNames.has(tok.text) || namespaceNames.has(tok.text)) {
+              const specName = tokenStringValue(tok);
+              if (directNames.has(specName) || namespaceNames.has(specName)) {
                 reExportsDm = true;
               }
             }
           }
           if (tokens[closeBrace + 1]?.text === "from" && tokens[closeBrace + 2]?.kind === "str") {
-            const spec = tokens[closeBrace + 2]?.text ?? "";
+            const spec = tokenStringValue(tokens[closeBrace + 2]);
             recordSpecifier(spec, "named export from");
             if (hasValueSpecifier && isKnownMachineSpecifier(spec)) {
               reExportsDm = true;
@@ -448,7 +455,7 @@ export function collectDefineMachineAliases(
         continue;
       }
       if (tokens[idx]?.kind === "str") {
-        const sideEffectSpec = tokens[idx]?.text ?? "";
+        const sideEffectSpec = tokenStringValue(tokens[idx]);
         recordSpecifier(sideEffectSpec, "side-effect import");
         continue;
       }
@@ -464,7 +471,7 @@ export function collectDefineMachineAliases(
           if (tokens[openReq]?.text === "(") {
             const closeReq = findMatchingIndex(tokens, openReq, "(", ")");
             if (closeReq === openReq + 2 && tokens[openReq + 1]?.kind === "str") {
-              const reqSpec = tokens[openReq + 1]?.text ?? "";
+              const reqSpec = tokenStringValue(tokens[openReq + 1]);
               recordSpecifier(reqSpec, "import = require(...)", true);
               if (isKnownMachineSpecifier(reqSpec)) {
                 const targetName = tokens[idx]?.text ?? "";
@@ -508,7 +515,7 @@ export function collectDefineMachineAliases(
       let spec = "";
       let isJsonImport = false;
       if (tokens[idx]?.text === "from" && tokens[idx + 1]?.kind === "str") {
-        spec = tokens[idx + 1]?.text ?? "";
+        spec = tokenStringValue(tokens[idx + 1]);
         const attrInfo = skipImportAttributesAfterSpecifier(tokens, idx + 2);
         isJsonImport = attrInfo.isJsonAttribute || isStaticAssetSpecifier(spec);
         if (!isJsonImport) {
@@ -559,7 +566,10 @@ export function collectDefineMachineAliases(
             }
             continue;
           }
-          if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
+          if (
+            (tok.kind === "id" || tok.kind === "str") &&
+            tokenStringValue(tok) === "defineMachine"
+          ) {
             if (tokens[k + 1]?.text === "as" && tokens[k + 2]?.kind === "id") {
               const aliasTarget = tokens[k + 2]?.text ?? "";
               if (aliasTarget.length > 0) directNames.add(aliasTarget);
@@ -625,7 +635,7 @@ export function collectDefineMachineAliases(
         if (closeP === -1 || closeP !== i + 3 || tokens[i + 2]?.kind !== "str") {
           evasionReasons.push("dynamic or concatenated require(...) specifier refused");
         } else {
-          const spec = tokens[i + 2]?.text ?? "";
+          const spec = tokenStringValue(tokens[i + 2]);
           recordSpecifier(spec, "require(...)", true);
           if (isKnownMachineSpecifier(spec)) {
             const eqLookupIdx = isModuleDotRequire ? i - 3 : i - 1;
@@ -665,7 +675,7 @@ export function collectDefineMachineAliases(
         const afterArg = tokens[i + 3]?.text;
         const resolvedSpec =
           argTok?.kind === "str"
-            ? argTok.text
+            ? tokenStringValue(argTok)
             : argTok?.kind === "id"
               ? constStringLiterals.get(argTok.text)
               : undefined;
@@ -701,15 +711,15 @@ export function collectDefineMachineAliases(
             const jsonVal = tokens[p + 6];
             if (
               tokens[p]?.text === "{" &&
-              ((withKey?.kind === "id" && withKey.text === "with") ||
-                (withKey?.kind === "str" && withKey.text === "with")) &&
+              (withKey?.kind === "id" || withKey?.kind === "str") &&
+              tokenStringValue(withKey) === "with" &&
               tokens[p + 2]?.text === ":" &&
               tokens[p + 3]?.text === "{" &&
-              ((typeKey?.kind === "id" && typeKey.text === "type") ||
-                (typeKey?.kind === "str" && typeKey.text === "type")) &&
+              (typeKey?.kind === "id" || typeKey?.kind === "str") &&
+              tokenStringValue(typeKey) === "type" &&
               tokens[p + 5]?.text === ":" &&
               jsonVal?.kind === "str" &&
-              jsonVal.text === "json"
+              tokenStringValue(jsonVal) === "json"
             ) {
               let cursor = p + 7;
               if (tokens[cursor]?.text === ",") cursor++;
@@ -803,7 +813,7 @@ export function collectDefineMachineAliases(
             tokens[rhs + 2]?.kind === "str" &&
             tokens[rhs + 3]?.text === ")"
           ) {
-            const reqSpec = tokens[rhs + 2]?.text ?? "";
+            const reqSpec = tokenStringValue(tokens[rhs + 2]);
             if (isKnownMachineSpecifier(reqSpec)) {
               if (!namespaceNames.has(lhs)) {
                 namespaceNames.add(lhs);
@@ -828,7 +838,7 @@ export function collectDefineMachineAliases(
             tokens[rhs + 2]?.kind === "str" &&
             tokens[rhs + 3]?.text === ")"
           ) {
-            const impSpec = tokens[rhs + 2]?.text ?? "";
+            const impSpec = tokenStringValue(tokens[rhs + 2]);
             if (isKnownMachineSpecifier(impSpec)) {
               if (!namespaceNames.has(lhs)) {
                 namespaceNames.add(lhs);
@@ -1343,11 +1353,12 @@ export function collectDefineMachineAliases(
         // Refuse `{ constructor }` / `{ constructor: F }` / `{ __proto__ }` destructuring from ANY value
         for (let k = i + 1; k < closeBrace; k++) {
           const tok = tokens[k];
+          const propKey = tokenStringValue(tok);
           if (
             (tok?.kind === "id" || tok?.kind === "str") &&
-            (tok.text === "constructor" || tok.text === "__proto__")
+            (propKey === "constructor" || propKey === "__proto__")
           ) {
-            pushEvasion(`destructuring "${tok.text}" refused in correlation-audited source`);
+            pushEvasion(`destructuring "${propKey}" refused in correlation-audited source`);
             break;
           }
         }
@@ -1385,7 +1396,7 @@ export function collectDefineMachineAliases(
           const argTok = tokens[rhs + 2];
           const resolvedRhsSpec =
             argTok?.kind === "str"
-              ? argTok.text
+              ? tokenStringValue(argTok)
               : argTok?.kind === "id"
                 ? constStringLiterals.get(argTok.text)
                 : undefined;
@@ -1403,11 +1414,12 @@ export function collectDefineMachineAliases(
               break;
             }
             if (tok.kind === "id" || tok.kind === "str") {
-              if (FORBIDDEN_REFLECTION_STRINGS.has(tok.text)) {
-                pushEvasion(`destructuring "${tok.text}" from global/reflection container refused`);
+              const keyVal = tokenStringValue(tok);
+              if (FORBIDDEN_REFLECTION_STRINGS.has(keyVal)) {
+                pushEvasion(`destructuring "${keyVal}" from global/reflection container refused`);
                 break;
               }
-              if (GLOBAL_CONTAINER_ROOTS.has(tok.text) || tok.text === "process") {
+              if (GLOBAL_CONTAINER_ROOTS.has(keyVal) || keyVal === "process") {
                 const target =
                   tokens[k + 1]?.text === ":" && tokens[k + 2]?.kind === "id"
                     ? (tokens[k + 2]?.text ?? "")
@@ -1416,7 +1428,7 @@ export function collectDefineMachineAliases(
                       : "";
                 if (target.length > 0 && !globalContainerAliases.has(target)) {
                   globalContainerAliases.add(target);
-                  if (pureGlobalRootAliases.has(tok.text)) {
+                  if (pureGlobalRootAliases.has(keyVal)) {
                     pureGlobalRootAliases.add(target);
                   }
                   changed = true;
@@ -1434,7 +1446,10 @@ export function collectDefineMachineAliases(
           for (let k = i + 1; k < closeBrace; k++) {
             const tok = tokens[k];
             if (!tok || typeIndices.has(k) || tok.text === ",") continue;
-            if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
+            if (
+              (tok.kind === "id" || tok.kind === "str") &&
+              tokenStringValue(tok) === "defineMachine"
+            ) {
               const nextText = tokens[k + 1]?.text;
               if (isDeclDestruct && tokens[i - 2]?.text === "export") {
                 pushEvasion("exporting destructured defineMachine alias refused");
@@ -1500,7 +1515,7 @@ export function collectDefineMachineAliases(
             validNsDestruct = false;
             break;
           }
-          if ((tok.kind === "id" || tok.kind === "str") && tok.text === "default") {
+          if ((tok.kind === "id" || tok.kind === "str") && tokenStringValue(tok) === "default") {
             const nextText = tokens[k + 1]?.text;
             if (
               nextText === ":" &&
@@ -1527,7 +1542,10 @@ export function collectDefineMachineAliases(
             validNsDestruct = false;
             break;
           }
-          if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
+          if (
+            (tok.kind === "id" || tok.kind === "str") &&
+            tokenStringValue(tok) === "defineMachine"
+          ) {
             const nextText = tokens[k + 1]?.text;
             if (
               nextText === ":" &&
@@ -1605,14 +1623,15 @@ export function collectDefineMachineAliases(
           for (let k = p + 1; k < pClose; k++) {
             const tok = tokens[k];
             if (!tok || typeIndices.has(k) || tok.text === ",") continue;
+            const propKey = tokenStringValue(tok);
             if (
               (tok.kind === "id" || tok.kind === "str") &&
-              (tok.text === "constructor" || tok.text === "__proto__")
+              (propKey === "constructor" || propKey === "__proto__")
             ) {
-              pushEvasion(`destructuring "${tok.text}" in function parameter pattern refused`);
+              pushEvasion(`destructuring "${propKey}" in function parameter pattern refused`);
               break;
             }
-            if ((tok.kind === "id" || tok.kind === "str") && tok.text === "defineMachine") {
+            if ((tok.kind === "id" || tok.kind === "str") && propKey === "defineMachine") {
               if (
                 tokens[k + 1]?.text === ":" &&
                 tokens[k + 2]?.kind === "id" &&
