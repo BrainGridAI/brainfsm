@@ -909,7 +909,10 @@ function isCaseClauseColonAt(tokens: readonly CodeToken[], colonIdx: number): bo
     }
     const prevTxt = tokens[j - 1]?.text;
     const isUnprefixed = prevTxt !== "." && prevTxt !== "?." && prevTxt !== "#";
-    if (isUnprefixed && (STMT_BOUNDARY_KEYWORDS.has(jt ?? "") || jt === "default")) {
+    if (j === colonIdx - 1 && isUnprefixed && jt === "default") {
+      return true;
+    }
+    if (isUnprefixed && (isStmtBoundaryKeywordAt(tokens, j) || jt === "default")) {
       return false;
     }
     if (isUnprefixed && jt === "case" && colonDebt === 0) {
@@ -1701,7 +1704,10 @@ function doesExprContinueBeforeDeclKeyword(tokens: readonly CodeToken[], prevIdx
     pt === "(" ||
     pt === "[" ||
     (isUnprefixed &&
-      (pt === "typeof" ||
+      (pt === "case" ||
+        pt === "else" ||
+        pt === "do" ||
+        pt === "typeof" ||
         pt === "void" ||
         pt === "delete" ||
         pt === "new" ||
@@ -1748,6 +1754,17 @@ function isUsingDeclarationAt(tokens: readonly CodeToken[], idx: number): boolea
   }
   const before = tokens[checkIdx - 1];
   if (!before) return true;
+  const beforePre = tokens[checkIdx - 2]?.text;
+  const beforeUnprefixed = beforePre !== "." && beforePre !== "?." && beforePre !== "#";
+  if (
+    beforeUnprefixed &&
+    (before.text === "case" || before.text === "else" || before.text === "do")
+  ) {
+    return false;
+  }
+  if (before.text === ")" && isSingleStatementControlParenAt(tokens, checkIdx - 1)) {
+    return false;
+  }
   if (!tokens[checkIdx]?.lineBreakBefore) {
     const isForParen =
       before.text === "(" &&
@@ -1775,6 +1792,19 @@ function doesDeclaratorContinueAcrossNewline(
   const nt = nextTok.text;
   const pre = tokens[prevIdx - 1]?.text;
   const isUnprefixed = pre !== "." && pre !== "?." && pre !== "#";
+  const isTypePrefixBeforeOp =
+    pre === ":" ||
+    pre === "|" ||
+    pre === "&" ||
+    pre === "?" ||
+    pre === "<" ||
+    pre === "(" ||
+    pre === "[" ||
+    pre === "," ||
+    pre === "=>" ||
+    pre === "extends" ||
+    pre === "keyof" ||
+    pre === "readonly";
   if (
     (isUnprefixed &&
       (pt === "const" ||
@@ -1786,7 +1816,10 @@ function doesDeclaratorContinueAcrossNewline(
         pt === "new" ||
         pt === "await" ||
         pt === "in" ||
-        pt === "instanceof")) ||
+        pt === "instanceof" ||
+        pt === "extends")) ||
+    (isTypePrefixBeforeOp &&
+      (pt === "keyof" || pt === "readonly" || pt === "unique" || pt === "infer")) ||
     isUsingDeclarationAt(tokens, prevIdx) ||
     ((pt === "as" || pt === "satisfies") && canOpenTypeAssertionAt(tokens, prevIdx)) ||
     pt === "," ||
@@ -2211,6 +2244,90 @@ function isPostfixIncDecAt(tokens: readonly CodeToken[], idx: number): boolean {
   return !isPrefixBefore;
 }
 
+function isDoWhileKeywordAt(tokens: readonly CodeToken[], whileIdx: number): boolean {
+  const prevBeforeWhile = tokens[whileIdx - 1];
+  if (
+    !prevBeforeWhile ||
+    prevBeforeWhile.text === "do" ||
+    prevBeforeWhile.text === "else" ||
+    prevBeforeWhile.text === ":" ||
+    prevBeforeWhile.text === "{" ||
+    prevBeforeWhile.text === "(" ||
+    prevBeforeWhile.text === "["
+  ) {
+    return false;
+  }
+  const brackets = getBracketLookupTable(tokens);
+  if (prevBeforeWhile.text === "}") {
+    const ob = brackets.closeBrace[whileIdx - 1] ?? -1;
+    if (
+      ob > 0 &&
+      tokens[ob - 1]?.text === "do" &&
+      tokens[ob - 2]?.text !== "." &&
+      tokens[ob - 2]?.text !== "?." &&
+      tokens[ob - 2]?.text !== "#"
+    ) {
+      return true;
+    }
+  }
+  let whileDebt = 0;
+  for (let d = whileIdx - 1; d >= 0; d--) {
+    const dt = tokens[d]?.text;
+    if (dt === ")") {
+      const o = brackets.closeParen[d] ?? -1;
+      if (o < 0) return false;
+      d = o;
+      continue;
+    }
+    if (dt === "]") {
+      const o = brackets.closeBracket[d] ?? -1;
+      if (o < 0) return false;
+      d = o;
+      continue;
+    }
+    if (dt === "}") {
+      const o = brackets.closeBrace[d] ?? -1;
+      if (o < 0) return false;
+      d = o;
+      continue;
+    }
+    if (dt === "{" || dt === "(" || dt === "[") return false;
+    const pre = tokens[d - 1]?.text;
+    if (pre === "." || pre === "?." || pre === "#") continue;
+    if (dt === "while") {
+      if (pre !== "do" && pre !== "else" && pre !== ":" && pre !== "{") {
+        whileDebt++;
+      }
+    } else if (dt === "do") {
+      if (whileDebt === 0) return true;
+      whileDebt--;
+    }
+  }
+  return false;
+}
+
+function isSingleStatementControlParenAt(
+  tokens: readonly CodeToken[],
+  closeParenIdx: number,
+): boolean {
+  const op = getBracketLookupTable(tokens).closeParen[closeParenIdx] ?? -1;
+  if (op <= 0) return false;
+  const kw = tokens[op - 1]?.text;
+  const kwPre = op > 1 ? tokens[op - 2]?.text : undefined;
+  const kwUnpref = kwPre !== "." && kwPre !== "?." && kwPre !== "#";
+  if (
+    (kwUnpref && (kw === "if" || kw === "with" || kw === "for")) ||
+    (kw === "await" &&
+      kwPre === "for" &&
+      tokens[op - 3]?.text !== "." &&
+      tokens[op - 3]?.text !== "?." &&
+      tokens[op - 3]?.text !== "#")
+  ) {
+    return true;
+  }
+  return kwUnpref && kw === "while" && !isDoWhileKeywordAt(tokens, op - 1);
+}
+
 function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boolean {
   const tok = tokens[idx];
   if (tok?.kind !== "id") return false;
@@ -2232,22 +2349,42 @@ function isStmtBoundaryKeywordAt(tokens: readonly CodeToken[], idx: number): boo
     }
     const prev = tokens[idx - 1];
     if (!prev) return true;
+    const beforePrev = tokens[idx - 2]?.text;
+    const prevUnprefixed = beforePrev !== "." && beforePrev !== "?." && beforePrev !== "#";
+    if (prevUnprefixed && (prev.text === "case" || prev.text === "else" || prev.text === "do")) {
+      return false;
+    }
+    if (prev.text === ")" && isSingleStatementControlParenAt(tokens, idx - 1)) {
+      return false;
+    }
     if (!tok.lineBreakBefore) {
       const isForHeaderParen =
         prev.text === "(" &&
         (tokens[idx - 2]?.text === "for" ||
           (tokens[idx - 2]?.text === "await" && tokens[idx - 3]?.text === "for"));
+      const isDoWhileParen =
+        prev.text === ")" &&
+        (() => {
+          const op = getBracketLookupTable(tokens).closeParen[idx - 1] ?? -1;
+          const kwPre = op > 1 ? tokens[op - 2]?.text : undefined;
+          return (
+            op > 0 &&
+            tokens[op - 1]?.text === "while" &&
+            kwPre !== "." &&
+            kwPre !== "?." &&
+            kwPre !== "#" &&
+            isDoWhileKeywordAt(tokens, op - 1)
+          );
+        })();
       return (
         prev.text === ";" ||
         prev.text === "{" ||
         prev.text === "}" ||
         (prev.text === ":" && isCaseClauseColonAt(tokens, idx - 1)) ||
-        prev.text === ")" ||
-        prev.text === "else" ||
-        prev.text === "do" ||
         prev.text === "export" ||
         prev.text === "declare" ||
-        isForHeaderParen
+        isForHeaderParen ||
+        isDoWhileParen
       );
     }
     return !doesExprContinueBeforeDeclKeyword(tokens, idx - 1);
