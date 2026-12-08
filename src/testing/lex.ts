@@ -1230,6 +1230,8 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
   let inColonTypeDepth: number | null = null;
   let inTypeAliasDepth: number | null = null;
   let inImportEqualsDepth: number | null = null;
+  let importEqualsSeenEq = false;
+  let exportAsNamespaceStage: 0 | 1 | 2 | 3 = 0;
   let typeAliasSeenEq = false;
   let typeAliasAngleDepth = 0;
   let ternaryQuestionDepth = 0;
@@ -1633,6 +1635,29 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
 
       if (
+        inImportEqualsDepth !== null &&
+        curAsiDepth === inImportEqualsDepth &&
+        importEqualsSeenEq &&
+        prevSigToken !== "=" &&
+        prevSigToken !== "."
+      ) {
+        const continuesImportEquals =
+          (ch === "." && nextAtAsi !== "." && !(nextAtAsi >= "0" && nextAtAsi <= "9")) ||
+          (prevSigToken === "require" && ch === "(") ||
+          ch === ";";
+        if (!continuesImportEquals) {
+          inImportEqualsDepth = null;
+          importEqualsSeenEq = false;
+          prevSigToken = ";";
+        }
+      }
+
+      if (exportAsNamespaceStage === 3 && ch !== ";") {
+        exportAsNamespaceStage = 0;
+        prevSigToken = ";";
+      }
+
+      if (
         inTypeAssertionDepth !== null &&
         curAsiDepth === inTypeAssertionDepth &&
         typeArgCloseIndices.size === 0 &&
@@ -1656,6 +1681,10 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
           }
         }
       }
+    }
+
+    if (!isIdentStart(readCodePoint(source, i))) {
+      exportAsNamespaceStage = 0;
     }
 
     // String literal '...' or "..."
@@ -1885,6 +1914,7 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         inImportEqualsDepth !== null && depthAfterParen === inImportEqualsDepth;
       if (inImportEqualsDepth !== null && depthAfterParen <= inImportEqualsDepth) {
         inImportEqualsDepth = null;
+        importEqualsSeenEq = false;
       }
       prevSigToken = regexAfter || closesImportEquals ? "()regex" : ")";
       identAtStmtStart = false;
@@ -2195,6 +2225,10 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         typeAliasSeenEq = false;
         typeAliasAngleDepth = 0;
       }
+      if (inImportEqualsDepth !== null && depthAfterBrace < inImportEqualsDepth) {
+        inImportEqualsDepth = null;
+        importEqualsSeenEq = false;
+      }
       prevSigToken = regexAfterBrace ? "{}regex" : "}";
       i++;
       continue;
@@ -2469,18 +2503,52 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
         if (
           tsEnabled &&
           word === "import" &&
-          (atStmtStart || prevSigToken === "export") &&
-          peekSameLineIdentAfterKeyword(source, i)
+          (atStmtStart || prevSigToken === "export" || prevSigToken === "declare")
         ) {
           let scanImpEq = skipWsAndCommentsInSource(source, i);
           if (scanImpEq >= 0 && isIdentStart(readCodePoint(source, scanImpEq))) {
+            const id1Start = scanImpEq;
             while (scanImpEq < n && isIdentPart(readCodePoint(source, scanImpEq))) {
               scanImpEq += readCodePoint(source, scanImpEq).length;
             }
-            const eqPos = skipWsAndCommentsInSource(source, scanImpEq);
-            if (eqPos >= 0 && source[eqPos] === "=" && source[eqPos + 1] !== "=") {
-              inImportEqualsDepth = curDepthAtWord;
+            const id1 = source.slice(id1Start, scanImpEq);
+            let eqPos = skipWsAndCommentsInSource(source, scanImpEq);
+            if (
+              eqPos >= 0 &&
+              source[eqPos] !== "=" &&
+              id1 === "type" &&
+              isIdentStart(readCodePoint(source, eqPos))
+            ) {
+              let scanId2 = eqPos;
+              while (scanId2 < n && isIdentPart(readCodePoint(source, scanId2))) {
+                scanId2 += readCodePoint(source, scanId2).length;
+              }
+              eqPos = skipWsAndCommentsInSource(source, scanId2);
             }
+            if (
+              eqPos >= 0 &&
+              source[eqPos] === "=" &&
+              source[eqPos + 1] !== "=" &&
+              source[eqPos + 1] !== ">"
+            ) {
+              inImportEqualsDepth = curDepthAtWord;
+              importEqualsSeenEq = false;
+            }
+          }
+        }
+        if (tsEnabled) {
+          if (word === "as" && prevSigToken === "export" && !sawNewlineSinceToken) {
+            exportAsNamespaceStage = 1;
+          } else if (
+            word === "namespace" &&
+            exportAsNamespaceStage === 1 &&
+            !sawNewlineSinceToken
+          ) {
+            exportAsNamespaceStage = 2;
+          } else if (exportAsNamespaceStage === 2 && !sawNewlineSinceToken) {
+            exportAsNamespaceStage = 3;
+          } else {
+            exportAsNamespaceStage = 0;
           }
         }
         if (
@@ -2768,7 +2836,17 @@ export function lexTypeScriptNonCode(source: string, options?: LexOptions): LexR
       }
       if (ch === ";" && inImportEqualsDepth === curDepth) {
         inImportEqualsDepth = null;
+        importEqualsSeenEq = false;
       }
+    }
+    if (
+      inImportEqualsDepth !== null &&
+      curDepth === inImportEqualsDepth &&
+      ch === "=" &&
+      next !== "=" &&
+      next !== ">"
+    ) {
+      importEqualsSeenEq = true;
     }
     const topBraceForPunct = braceKindStack[braceKindStack.length - 1];
     const topMhForPunct = memberHeaderStack[memberHeaderStack.length - 1];

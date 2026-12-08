@@ -71,7 +71,7 @@ function escapeMermaidQuotedLabel(value: string): string {
   const needsColonEntity = /^\s*:|style|classdef/i.test(value);
   const escaped = value.replace(
     // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL/C1 control-character stripping for Mermaid syntax safety
-    /%%|[&"`#\\:;<>[\]{}]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
+    /%%|[&"`#\\:;<>[\]{}\u00b6\ufb02]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
     (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "&") return "#38;";
@@ -87,6 +87,8 @@ function escapeMermaidQuotedLabel(value: string): string {
       if (match === "]") return "#93;";
       if (match === "{") return "#123;";
       if (match === "}") return "#125;";
+      if (match === "\u00b6") return "#182;";
+      if (match === "\ufb02") return "#64258;";
       return " ";
     },
   );
@@ -96,7 +98,7 @@ function escapeMermaidQuotedLabel(value: string): string {
 function sanitizeInlineSegment(value: string): string {
   const escaped = value.replace(
     // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional C0/DEL/C1 control-character stripping for Mermaid syntax safety
-    /%%|-->|[&"`#\\:;<>[\]{}/]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
+    /%%|-->|[&"`#\\:;<>[\]{}/\u00b6\ufb02]|[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+/g,
     (match) => {
       if (match === "%%") return "#37;#37;";
       if (match === "-->") return "--#62;";
@@ -114,6 +116,8 @@ function sanitizeInlineSegment(value: string): string {
       if (match === ";") return "#59;";
       if (match === "<") return "#60;";
       if (match === ">") return "#62;";
+      if (match === "\u00b6") return "#182;";
+      if (match === "\ufb02") return "#64258;";
       return " ";
     },
   );
@@ -163,7 +167,7 @@ export function toMermaid<M extends AnyMachine>(machine: M, options?: MermaidOpt
   const graph = inspectGraph(machine);
   let dir: "TB" | "LR" | undefined;
   if (options !== undefined) {
-    if (options === null || typeof options !== "object") {
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
       throw new InvalidMachineDefinitionError(graph.name, "toMermaid options must be an object");
     }
     const rawDir: unknown = options.direction;

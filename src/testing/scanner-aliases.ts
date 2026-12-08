@@ -14,6 +14,7 @@ import { type CodeToken, findMatchingIndex, skipBalancedAngleBrackets } from "./
 
 export interface AliasScanOptions {
   readonly knownMachineSpecifiers?: ReadonlySet<string> | undefined;
+  readonly directBrainfsmSpecifiers?: ReadonlySet<string> | undefined;
 }
 
 export interface AliasCollection {
@@ -139,9 +140,15 @@ export function collectDefineMachineAliases(
   const bareModuleSpecifiers = new Set<string>();
   const evasionReasons: string[] = [];
   const knownMachineSpecs = options?.knownMachineSpecifiers;
+  const directBrainfsmSpecs = options?.directBrainfsmSpecifiers;
+
+  const isDirectSpec = (spec: string): boolean =>
+    isDirectBrainfsmModuleSpecifier(spec) ||
+    (directBrainfsmSpecs?.has(spec) ?? false) ||
+    (directBrainfsmSpecs?.has(stripModuleQueryAndHash(spec)) ?? false);
 
   const isKnownMachineSpecifier = (spec: string): boolean =>
-    isDirectBrainfsmModuleSpecifier(spec) || (knownMachineSpecs?.has(spec) ?? false);
+    isDirectSpec(spec) || (knownMachineSpecs?.has(spec) ?? false);
 
   const recordSpecifier = (
     spec: string,
@@ -462,7 +469,7 @@ export function collectDefineMachineAliases(
               if (isKnownMachineSpecifier(reqSpec)) {
                 const targetName = tokens[idx]?.text ?? "";
                 namespaceNames.add(targetName);
-                if (isDirectBrainfsmModuleSpecifier(reqSpec)) {
+                if (isDirectSpec(reqSpec)) {
                   directBrainfsmNamespaceNames.add(targetName);
                 }
               } else if (!isJsonModuleSpecifier(reqSpec)) {
@@ -509,7 +516,7 @@ export function collectDefineMachineAliases(
         }
       }
 
-      const isDirectBrainfsm = !isJsonImport && isDirectBrainfsmModuleSpecifier(spec);
+      const isDirectBrainfsm = !isJsonImport && isDirectSpec(spec);
       const isWrapperMachineMod =
         !isJsonImport && !isDirectBrainfsm && (knownMachineSpecs?.has(spec) ?? false);
       const isMachineMod = isDirectBrainfsm || isWrapperMachineMod;
@@ -802,10 +809,7 @@ export function collectDefineMachineAliases(
                 namespaceNames.add(lhs);
                 changed = true;
               }
-              if (
-                isDirectBrainfsmModuleSpecifier(reqSpec) &&
-                !directBrainfsmNamespaceNames.has(lhs)
-              ) {
+              if (isDirectSpec(reqSpec) && !directBrainfsmNamespaceNames.has(lhs)) {
                 directBrainfsmNamespaceNames.add(lhs);
                 changed = true;
               }
@@ -830,10 +834,7 @@ export function collectDefineMachineAliases(
                 namespaceNames.add(lhs);
                 changed = true;
               }
-              if (
-                isDirectBrainfsmModuleSpecifier(impSpec) &&
-                !directBrainfsmNamespaceNames.has(lhs)
-              ) {
+              if (isDirectSpec(impSpec) && !directBrainfsmNamespaceNames.has(lhs)) {
                 directBrainfsmNamespaceNames.add(lhs);
                 changed = true;
               }
@@ -1390,7 +1391,7 @@ export function collectDefineMachineAliases(
                 : undefined;
           if (resolvedRhsSpec !== undefined && isKnownMachineSpecifier(resolvedRhsSpec)) {
             isNsSource = true;
-            isDirectBrainfsmDestructSource = isDirectBrainfsmModuleSpecifier(resolvedRhsSpec);
+            isDirectBrainfsmDestructSource = isDirectSpec(resolvedRhsSpec);
           }
         }
         if (isGlobalSource) {

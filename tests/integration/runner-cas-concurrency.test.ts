@@ -2825,6 +2825,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         row: { v: 3 },
         attempts: 1,
       });
+
+      // Non-object dispatch options reject with machine-prefixed InvalidRunnerConfigError before touching adapter
+      for (const badOpts of [5, null, []]) {
+        await expect(
+          deferPostCasRunner.dispatch("k101", "GO", badOpts as never),
+        ).rejects.toThrowError(/\[corrCasErr\] dispatch options must be an object/);
+      }
     });
   });
 });

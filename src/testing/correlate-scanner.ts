@@ -516,6 +516,7 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
   source: string,
   cjs: boolean,
   knownMachineSpecifiers?: ReadonlySet<string>,
+  directBrainfsmSpecifiers?: ReadonlySet<string>,
 ): InternalCorrelatedMachinesScanReport {
   const isJsOnlyFile = !/\.(?:[cm]?ts|tsx)$/i.test(file);
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
@@ -536,27 +537,71 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
       cjs,
     });
     if (!lexNoJsx.ok && !lexWithJsx.ok) {
-      return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers);
+      return scanLexedCorrelatedMachines(
+        file,
+        source,
+        lexNoJsx,
+        knownMachineSpecifiers,
+        false,
+        directBrainfsmSpecifiers,
+      );
     }
     if (!lexNoJsx.ok && lexWithJsx.ok) {
-      return scanLexedCorrelatedMachines(file, source, lexWithJsx, knownMachineSpecifiers);
+      return scanLexedCorrelatedMachines(
+        file,
+        source,
+        lexWithJsx,
+        knownMachineSpecifiers,
+        false,
+        directBrainfsmSpecifiers,
+      );
     }
     if (lexNoJsx.ok && !lexWithJsx.ok) {
       const withJsxErr = lexWithJsx.error ?? "";
       if (!withJsxErr.includes("JSX")) {
-        return scanLexedCorrelatedMachines(file, source, lexWithJsx, knownMachineSpecifiers);
+        return scanLexedCorrelatedMachines(
+          file,
+          source,
+          lexWithJsx,
+          knownMachineSpecifiers,
+          false,
+          directBrainfsmSpecifiers,
+        );
       }
-      return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers, true);
+      return scanLexedCorrelatedMachines(
+        file,
+        source,
+        lexNoJsx,
+        knownMachineSpecifiers,
+        true,
+        directBrainfsmSpecifiers,
+      );
     }
     if (lexNoJsx.code === lexWithJsx.code) {
-      return scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers);
+      return scanLexedCorrelatedMachines(
+        file,
+        source,
+        lexNoJsx,
+        knownMachineSpecifiers,
+        false,
+        directBrainfsmSpecifiers,
+      );
     }
-    const resNoJsx = scanLexedCorrelatedMachines(file, source, lexNoJsx, knownMachineSpecifiers);
+    const resNoJsx = scanLexedCorrelatedMachines(
+      file,
+      source,
+      lexNoJsx,
+      knownMachineSpecifiers,
+      false,
+      directBrainfsmSpecifiers,
+    );
     const resWithJsx = scanLexedCorrelatedMachines(
       file,
       source,
       lexWithJsx,
       knownMachineSpecifiers,
+      false,
+      directBrainfsmSpecifiers,
     );
     return mergeDualScanReports(
       file,
@@ -572,13 +617,21 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
     ts: !isJsOnlyFile,
     cjs,
   });
-  return scanLexedCorrelatedMachines(file, source, lexed, knownMachineSpecifiers);
+  return scanLexedCorrelatedMachines(
+    file,
+    source,
+    lexed,
+    knownMachineSpecifiers,
+    false,
+    directBrainfsmSpecifiers,
+  );
 }
 
 function scanCorrelatedMachinesInSourceInternal(
   file: string,
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
+  directBrainfsmSpecifiers?: ReadonlySet<string>,
 ): InternalCorrelatedMachinesScanReport {
   const isNonStandardExt = !/\.(?:[cm]?[jt]sx?)$/i.test(file);
   const cjs = /\.(?:cjs|cts)$/i.test(file) || isNonStandardExt;
@@ -587,6 +640,7 @@ function scanCorrelatedMachinesInSourceInternal(
     source,
     cjs,
     knownMachineSpecifiers,
+    directBrainfsmSpecifiers,
   );
 
   // `.ts`, `.tsx`, `.js`, and `.jsx` files without explicit `.mjs`/`.mts` extension can execute under
@@ -614,6 +668,7 @@ function scanCorrelatedMachinesInSourceInternal(
         source,
         true,
         knownMachineSpecifiers,
+        directBrainfsmSpecifiers,
       );
       return mergeDualScanReports(
         file,
@@ -644,17 +699,18 @@ function getCompiledParityPatterns(directAlt: string, nsAlt: string): CompiledPa
   const wsCommentAtom = "(?:\\s+|\\/\\*(?:[^*]|\\*(?!\\/))*\\*\\/|\\/\\/[^\\r\\n]*)";
   const wsOrComment = `(?:${wsCommentAtom})*`;
   const wsOrCloseParens = `(?:${wsCommentAtom}|\\))*`;
+  const wsOrOpenParens = `(?:${wsCommentAtom}|\\()*`;
 
   const suspiciousSpanRegexParts = [
     `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(`,
   ];
   const stringMachineConfigParts = [
-    `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
+    `(?:${directAlt})${wsOrCloseParens}(?:<[^>]*>${wsOrComment})?\\(${wsOrOpenParens}\\{`,
   ];
   if (nsAlt.length > 0) {
     suspiciousSpanRegexParts.push(`(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)`);
     stringMachineConfigParts.push(
-      `(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrComment}\\{`,
+      `(?:${nsAlt})${wsOrCloseParens}(?:\\.|\\?\\.|\\[)[\\s\\S]{0,64}?defineMachine${wsOrComment}(?:<[^>]*>${wsOrComment})?\\(${wsOrOpenParens}\\{`,
     );
   }
   const suspiciousRegexParts = [
@@ -691,6 +747,7 @@ function scanLexedCorrelatedMachines(
   lexed: LexResult,
   knownMachineSpecifiers?: ReadonlySet<string>,
   checkCommentsForHiddenMachine = false,
+  directBrainfsmSpecifiers?: ReadonlySet<string>,
 ): InternalCorrelatedMachinesScanReport {
   const offences: CorrelationOffenceRecord[] = [];
   let checkedMachines = 0;
@@ -716,6 +773,7 @@ function scanLexedCorrelatedMachines(
     : collectTypeTokenIndices(tokens, lexed.code, paramSpans);
   const aliases = collectDefineMachineAliases(tokens, typeIndices, {
     knownMachineSpecifiers,
+    directBrainfsmSpecifiers,
   });
 
   for (const reason of aliases.evasionReasons) {
@@ -2980,14 +3038,133 @@ export async function scanCorrelatedMachines(
 
   await walk(rootReal);
 
-  // Discover `package.json#imports` (`#shim`), package self-references, and local workspace dependencies up from `rootReal`
-  const subpathImports = new Map<string, readonly string[]>();
-  let foundSubpathImports = false;
-  const enclosingSelfPackages: EnclosingSelfPackage[] = [];
-  const seenSelfPkgNames = new Set<string>();
+  // Discover per-directory `package.json#imports`, package self-references, and local workspace dependencies
+  const extractSubpathImportsMap = (
+    pkgDir: string,
+    rawImports: Record<string, unknown>,
+  ): Map<string, string[]> => {
+    const map = new Map<string, string[]>();
+    const extractTargets = (val: unknown): string[] => {
+      const out: string[] = [];
+      const visit = (cur: unknown): void => {
+        if (typeof cur === "string") {
+          if (!isDeclarationFile(cur)) out.push(cur);
+        } else if (Array.isArray(cur)) {
+          for (const item of cur) visit(item);
+        } else if (cur !== null && typeof cur === "object") {
+          const rec = cur as Record<string, unknown>;
+          for (const preferred of ["import", "require", "node", "browser", "default"]) {
+            if (preferred in rec) visit(rec[preferred]);
+          }
+          for (const [condKey, sub] of Object.entries(rec)) {
+            if (condKey === "types") continue;
+            visit(sub);
+          }
+        }
+      };
+      visit(val);
+      return Array.from(new Set(out));
+    };
+    for (const [k, v] of Object.entries(rawImports)) {
+      const targets: string[] = [];
+      for (const t of extractTargets(v)) {
+        if (t.startsWith("./") || t.startsWith("../") || t.startsWith("/")) {
+          targets.push(resolve(pkgDir, t));
+        } else if (t.length > 0 && !t.startsWith("#")) {
+          targets.push(`bare:${t}`);
+        }
+      }
+      if (targets.length > 0) {
+        map.set(k, targets);
+      }
+    }
+    return map;
+  };
+
+  interface DirPackageScope {
+    readonly subpathImports: ReadonlyMap<string, readonly string[]>;
+    readonly selfPackages: readonly EnclosingSelfPackage[];
+  }
+  const packageScopeCache = new Map<string, DirPackageScope>();
+
   const localWorkspaceDepNames = new Set<string>();
   const isScratchInsideOwnPkg =
     ownPkgRootReal !== null && rootReal.startsWith(`${ownPkgRootReal}${sep}.context`);
+
+  const getPackageScopeForDir = async (startDir: string): Promise<DirPackageScope> => {
+    const cached = packageScopeCache.get(startDir);
+    if (cached !== undefined) return cached;
+    let nearestSubpathImports: Map<string, string[]> = new Map();
+    let seenNearestPackageJson = false;
+    const dirSelfPackages: EnclosingSelfPackage[] = [];
+    const seenPkgNames = new Set<string>();
+    let curDir = startDir;
+    for (let hop = 0; hop < 32; hop++) {
+      if (isScratchInsideOwnPkg && curDir === ownPkgRootReal) break;
+      let pkgRaw: string | null = null;
+      try {
+        pkgRaw = await readFile(join(curDir, "package.json"), "utf8");
+      } catch {
+        pkgRaw = null;
+      }
+      if (pkgRaw !== null) {
+        try {
+          const pkgJson = JSON.parse(pkgRaw) as {
+            name?: unknown;
+            main?: unknown;
+            module?: unknown;
+            browser?: unknown;
+            exports?: unknown;
+            imports?: Record<string, unknown>;
+          };
+          if (!seenNearestPackageJson) {
+            seenNearestPackageJson = true;
+            if (pkgJson.imports && typeof pkgJson.imports === "object") {
+              nearestSubpathImports = extractSubpathImportsMap(curDir, pkgJson.imports);
+            }
+          }
+          if (
+            typeof pkgJson.name === "string" &&
+            pkgJson.name.length > 0 &&
+            pkgJson.name !== "brainfsm" &&
+            !seenPkgNames.has(pkgJson.name)
+          ) {
+            seenPkgNames.add(pkgJson.name);
+            const pkgDirReal = await realpath(curDir).catch(() => curDir);
+            dirSelfPackages.push({
+              name: pkgJson.name,
+              dirReal: pkgDirReal,
+              hasExports: Object.hasOwn(pkgJson, "exports") && pkgJson.exports !== undefined,
+              exportsField: pkgJson.exports,
+              main: pkgJson.main,
+              module: pkgJson.module,
+              browser: pkgJson.browser,
+            });
+          }
+        } catch {
+          if (!seenNearestPackageJson) {
+            seenNearestPackageJson = true;
+          }
+          const badPkgRel = relative(rootReal, join(curDir, "package.json")).split(sep).join("/");
+          allOffences.push({
+            file: badPkgRel,
+            machineName: "<tsconfig>",
+            reason: "malformed package.json encountered during correlation scan",
+          });
+        }
+      }
+      const parent = dirname(curDir);
+      if (parent === curDir || dirname(parent) === parent) break;
+      curDir = parent;
+    }
+    const scope: DirPackageScope = {
+      subpathImports: nearestSubpathImports,
+      selfPackages: dirSelfPackages,
+    };
+    packageScopeCache.set(startDir, scope);
+    return scope;
+  };
+
   {
     let pkgSearchDir = rootReal;
     for (let hop = 0; hop < 32; hop++) {
@@ -3047,10 +3224,6 @@ export async function scanCorrelatedMachines(
         const pkgText = await readFile(join(pkgSearchDir, "package.json"), "utf8");
         const pkgJson = JSON.parse(pkgText) as {
           name?: unknown;
-          main?: unknown;
-          module?: unknown;
-          browser?: unknown;
-          exports?: unknown;
           workspaces?: unknown;
           imports?: Record<string, unknown>;
           dependencies?: Record<string, unknown>;
@@ -3069,24 +3242,6 @@ export async function scanCorrelatedMachines(
             addWsPattern(w);
           }
         }
-        if (
-          typeof pkgJson.name === "string" &&
-          pkgJson.name.length > 0 &&
-          pkgJson.name !== "brainfsm" &&
-          !seenSelfPkgNames.has(pkgJson.name)
-        ) {
-          seenSelfPkgNames.add(pkgJson.name);
-          const pkgDirReal = await realpath(pkgSearchDir).catch(() => pkgSearchDir);
-          enclosingSelfPackages.push({
-            name: pkgJson.name,
-            dirReal: pkgDirReal,
-            hasExports: Object.hasOwn(pkgJson, "exports") && pkgJson.exports !== undefined,
-            exportsField: pkgJson.exports,
-            main: pkgJson.main,
-            module: pkgJson.module,
-            browser: pkgJson.browser,
-          });
-        }
         for (const depGroup of [
           pkgJson.dependencies,
           pkgJson.devDependencies,
@@ -3103,36 +3258,6 @@ export async function scanCorrelatedMachines(
               }
             }
           }
-        }
-        if (!foundSubpathImports && pkgJson.imports && typeof pkgJson.imports === "object") {
-          const extractTargets = (val: unknown): string[] => {
-            const out: string[] = [];
-            const visit = (cur: unknown): void => {
-              if (typeof cur === "string") {
-                if (!isDeclarationFile(cur)) out.push(cur);
-              } else if (Array.isArray(cur)) {
-                for (const item of cur) visit(item);
-              } else if (cur !== null && typeof cur === "object") {
-                const rec = cur as Record<string, unknown>;
-                for (const preferred of ["import", "require", "node", "browser", "default"]) {
-                  if (preferred in rec) visit(rec[preferred]);
-                }
-                for (const [condKey, sub] of Object.entries(rec)) {
-                  if (condKey === "types") continue;
-                  visit(sub);
-                }
-              }
-            };
-            visit(val);
-            return Array.from(new Set(out));
-          };
-          for (const [k, v] of Object.entries(pkgJson.imports)) {
-            const targets = extractTargets(v).map((t) => resolve(pkgSearchDir, t));
-            if (targets.length > 0) {
-              subpathImports.set(k, targets);
-            }
-          }
-          foundSubpathImports = true;
         }
       } catch {
         // continue walking up
@@ -3217,11 +3342,15 @@ export async function scanCorrelatedMachines(
 
   interface BarePackageCheckResult {
     readonly canExportWrapper: boolean;
+    readonly isDirectBrainfsmAlias?: boolean | undefined;
     readonly foundInNodeModules: boolean;
   }
 
   const MAX_BARE_PACKAGE_DEPTH = 32;
-  const bareSpecResultCache = new Map<string, boolean>();
+  const bareSpecResultCache = new Map<
+    string,
+    { readonly canExportWrapper: boolean; readonly isDirectBrainfsmAlias: boolean }
+  >();
   const inProgressBareSpecs = new Set<string>();
   let ownBuiltIndexCache: string | null | undefined;
   const WRAPPER_CAPABLE_OFFENCE_NAMES = new Set([
@@ -3303,7 +3432,13 @@ export async function scanCorrelatedMachines(
     }
     const pkgName = parsePackageName(cleanSpec);
     if (pkgName === "brainfsm") {
-      return { canExportWrapper: true, foundInNodeModules: true };
+      const sub = cleanSpec.slice(pkgName.length);
+      const isCoreSubpath = sub !== "/testing" && sub !== "/mermaid";
+      return {
+        canExportWrapper: isCoreSubpath,
+        isDirectBrainfsmAlias: isCoreSubpath,
+        foundInNodeModules: true,
+      };
     }
 
     if (depth > MAX_BARE_PACKAGE_DEPTH) {
@@ -3363,7 +3498,11 @@ export async function scanCorrelatedMachines(
       const cacheKey = `${candidatePkgReal}\0${subpath}`;
       const cached = bareSpecResultCache.get(cacheKey);
       if (cached !== undefined) {
-        return { canExportWrapper: cached, foundInNodeModules: true };
+        return {
+          canExportWrapper: cached.canExportWrapper,
+          isDirectBrainfsmAlias: cached.isDirectBrainfsmAlias,
+          foundInNodeModules: true,
+        };
       }
       if (inProgressBareSpecs.has(cacheKey)) {
         return { canExportWrapper: false, foundInNodeModules: true };
@@ -3392,7 +3531,10 @@ export async function scanCorrelatedMachines(
             machineName: "<module-evasion>",
             reason: `malformed or unreadable package.json in node_modules/${pkgName} encountered during correlation scan`,
           });
-          bareSpecResultCache.set(cacheKey, false);
+          bareSpecResultCache.set(cacheKey, {
+            canExportWrapper: false,
+            isDirectBrainfsmAlias: false,
+          });
           return { canExportWrapper: false, foundInNodeModules: true };
         }
 
@@ -3400,10 +3542,20 @@ export async function scanCorrelatedMachines(
         // recognize the alias as a direct `brainfsm` specifier without scanning our own compiled `dist/`.
         if (await isGenuineBrainfsmAliasDir(candidatePkgReal, pkgJson.name, subpath)) {
           if (subpath !== "/testing" && subpath !== "/mermaid") {
-            bareSpecResultCache.set(cacheKey, true);
-            return { canExportWrapper: true, foundInNodeModules: true };
+            bareSpecResultCache.set(cacheKey, {
+              canExportWrapper: true,
+              isDirectBrainfsmAlias: true,
+            });
+            return {
+              canExportWrapper: true,
+              isDirectBrainfsmAlias: true,
+              foundInNodeModules: true,
+            };
           }
-          bareSpecResultCache.set(cacheKey, false);
+          bareSpecResultCache.set(cacheKey, {
+            canExportWrapper: false,
+            isDirectBrainfsmAlias: false,
+          });
           return { canExportWrapper: false, foundInNodeModules: true };
         }
 
@@ -3473,19 +3625,38 @@ export async function scanCorrelatedMachines(
             const expObj = pkgJson.exports as Record<string, unknown>;
             if (dotSubpath in expObj) {
               collectExportStrings(expObj[dotSubpath]);
-            }
-            for (const [expKey, expVal] of Object.entries(expObj)) {
-              if (!expKey.startsWith(".") || !expKey.includes("*")) continue;
-              const starIdx = expKey.indexOf("*");
-              const prefix = expKey.slice(0, starIdx);
-              const suffix = expKey.slice(starIdx + 1);
-              if (
-                dotSubpath.startsWith(prefix) &&
-                dotSubpath.endsWith(suffix) &&
-                dotSubpath.length >= prefix.length + suffix.length
-              ) {
-                const captured = dotSubpath.slice(prefix.length, dotSubpath.length - suffix.length);
-                collectExportStrings(expVal, captured);
+            } else {
+              const matchingNmExports: Array<{
+                readonly expKey: string;
+                readonly captured: string;
+                readonly expVal: unknown;
+              }> = [];
+              for (const [expKey, expVal] of Object.entries(expObj)) {
+                if (!expKey.startsWith(".") || !expKey.includes("*")) continue;
+                const starIdx = expKey.indexOf("*");
+                const prefix = expKey.slice(0, starIdx);
+                const suffix = expKey.slice(starIdx + 1);
+                if (
+                  dotSubpath.startsWith(prefix) &&
+                  dotSubpath.endsWith(suffix) &&
+                  dotSubpath.length >= prefix.length + suffix.length
+                ) {
+                  matchingNmExports.push({
+                    expKey,
+                    captured: dotSubpath.slice(prefix.length, dotSubpath.length - suffix.length),
+                    expVal,
+                  });
+                }
+              }
+              matchingNmExports.sort((a, b) => {
+                const aStar = a.expKey.indexOf("*");
+                const bStar = b.expKey.indexOf("*");
+                if (aStar !== bStar) return bStar - aStar;
+                return b.expKey.length - a.expKey.length;
+              });
+              const bestNmExp = matchingNmExports[0];
+              if (bestNmExp !== undefined) {
+                collectExportStrings(bestNmExp.expVal, bestNmExp.captured);
               }
             }
           }
@@ -3649,23 +3820,7 @@ export async function scanCorrelatedMachines(
               pkgJson.imports &&
               typeof pkgJson.imports === "object"
             ) {
-              const nmSubpathMap = new Map<string, string[]>();
-              for (const [ik, iv] of Object.entries(pkgJson.imports)) {
-                const subTargets = new Set<string>();
-                const collectNmImport = (cur: unknown): void => {
-                  if (typeof cur === "string") {
-                    if (!isDeclarationFile(cur)) subTargets.add(resolve(candidatePkgDir, cur));
-                  } else if (Array.isArray(cur)) {
-                    for (const item of cur) collectNmImport(item);
-                  } else if (cur !== null && typeof cur === "object") {
-                    for (const [ck, cv] of Object.entries(cur as Record<string, unknown>)) {
-                      if (ck !== "types") collectNmImport(cv);
-                    }
-                  }
-                };
-                collectNmImport(iv);
-                if (subTargets.size > 0) nmSubpathMap.set(ik, Array.from(subTargets));
-              }
+              const nmSubpathMap = extractSubpathImportsMap(candidatePkgDir, pkgJson.imports);
               for (const subSpec of extractedSpecs.subpath) {
                 const subRes = await resolvePathAliasOrSubpathSpecifier(
                   stripModuleQueryAndHash(subSpec),
@@ -3682,6 +3837,13 @@ export async function scanCorrelatedMachines(
                   if (!visitedNmFiles.has(subRes.realPath)) pkgProbeQueue.push(subRes.realPath);
                   for (const extraP of subRes.extraRealPaths ?? []) {
                     if (!visitedNmFiles.has(extraP)) pkgProbeQueue.push(extraP);
+                  }
+                }
+                for (const bt of subRes.bareTargets ?? []) {
+                  const nestedSub = await inspectBarePackage(dirname(entryReal), bt, depth + 1);
+                  if (nestedSub.canExportWrapper) {
+                    touchesBrainfsm = true;
+                    nestedMachineSpecs.add(subSpec);
                   }
                 }
               }
@@ -3771,7 +3933,10 @@ export async function scanCorrelatedMachines(
           });
         }
 
-        bareSpecResultCache.set(cacheKey, canExportWrapper);
+        bareSpecResultCache.set(cacheKey, {
+          canExportWrapper,
+          isDirectBrainfsmAlias: false,
+        });
         return { canExportWrapper, foundInNodeModules: true };
       } finally {
         inProgressBareSpecs.delete(cacheKey);
@@ -3792,6 +3957,7 @@ export async function scanCorrelatedMachines(
     readonly unresolvedSpecs: string[];
     readonly bareSpecs: string[];
     readonly machineBareSpecs: ReadonlySet<string>;
+    readonly directBrainfsmSpecs: ReadonlySet<string>;
   }
 
   const loadedModules = new Map<string, LoadedModuleRecord>();
@@ -3818,16 +3984,27 @@ export async function scanCorrelatedMachines(
     const unresolvedSpecs: string[] = [];
     const bareSpecs: string[] = [...(prelim.bareModuleSpecifiers ?? [])];
     const fromDir = dirname(item.absPath);
-    const fileTsPaths = await getTsPathsForDir(fromDir);
+    const realFromDir = dirname(item.realPath);
+    const fileTsPaths = await getTsPathsForDir(realFromDir);
+    const filePkgScope = await getPackageScopeForDir(realFromDir);
+    const subpathBareOrigins = new Map<string, string[]>();
+    const addSubpathBareOrigin = (bareTarget: string, originSpec: string): void => {
+      const existing = subpathBareOrigins.get(bareTarget);
+      if (existing) {
+        if (!existing.includes(originSpec)) existing.push(originSpec);
+      } else {
+        subpathBareOrigins.set(bareTarget, [originSpec]);
+      }
+    };
 
     for (const spec of prelim.localModuleSpecifiers ?? []) {
       const cleanSpec = stripModuleQueryAndHash(spec);
       if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../")) {
-        const foundReal = await probeModuleFileCandidates(
-          resolve(fromDir, cleanSpec),
-          stat,
-          realpath,
-        );
+        const foundReal =
+          (await probeModuleFileCandidates(resolve(fromDir, cleanSpec), stat, realpath)) ??
+          (realFromDir !== fromDir
+            ? await probeModuleFileCandidates(resolve(realFromDir, cleanSpec), stat, realpath)
+            : null);
         if (foundReal === null) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
           continue;
@@ -3848,15 +4025,21 @@ export async function scanCorrelatedMachines(
       } else {
         const aliasRes = await resolvePathAliasOrSubpathSpecifier(
           cleanSpec,
-          fromDir,
+          realFromDir,
           rootReal,
           fileTsPaths,
-          subpathImports,
+          filePkgScope.subpathImports,
           stat,
           realpath,
           resolve,
-          enclosingSelfPackages,
+          filePkgScope.selfPackages,
         );
+        if (aliasRes.bareTargets && aliasRes.bareTargets.length > 0) {
+          for (const bt of aliasRes.bareTargets) {
+            bareSpecs.push(bt);
+            addSubpathBareOrigin(bt, spec);
+          }
+        }
         if (aliasRes.realPath !== null) {
           if (!isOwnBrainfsmLibraryFile(aliasRes.realPath)) {
             resolvedSpecToReal.set(spec, aliasRes.realPath);
@@ -3875,6 +4058,8 @@ export async function scanCorrelatedMachines(
               }
             }
           }
+        } else if (aliasRes.bareTargets && aliasRes.bareTargets.length > 0) {
+          // Evaluated via `remainingBareSpecs` / `inspectBarePackage` below
         } else if (aliasRes.matchedRule || isLikelyPathAliasSpecifier(cleanSpec)) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
         } else {
@@ -3886,17 +4071,21 @@ export async function scanCorrelatedMachines(
     // Also check if any `bareSpecs` match a custom `tsconfig.json` `paths` pattern or host-package self-reference
     const remainingBareSpecs: string[] = [];
     for (const bare of bareSpecs) {
+      if (subpathBareOrigins.has(bare)) {
+        remainingBareSpecs.push(bare);
+        continue;
+      }
       const cleanBare = stripModuleQueryAndHash(bare);
       const aliasRes = await resolvePathAliasOrSubpathSpecifier(
         cleanBare,
-        fromDir,
+        realFromDir,
         rootReal,
         fileTsPaths,
-        subpathImports,
+        filePkgScope.subpathImports,
         stat,
         realpath,
         resolve,
-        enclosingSelfPackages,
+        filePkgScope.selfPackages,
       );
       if (aliasRes.realPath !== null) {
         if (!isOwnBrainfsmLibraryFile(aliasRes.realPath)) {
@@ -3924,22 +4113,52 @@ export async function scanCorrelatedMachines(
     }
 
     const modMachineBareSpecs = new Set<string>();
+    const modDirectBrainfsmSpecs = new Set<string>();
+    const nonDirectSubpathOrigins = new Set<string>();
     for (const bare of remainingBareSpecs) {
-      const pkgCheck = await inspectBarePackage(fromDir, bare);
+      const pkgCheck = await inspectBarePackage(realFromDir, bare);
+      const originSubpathSpecs = subpathBareOrigins.get(bare);
       if (pkgCheck.canExportWrapper) {
         modMachineBareSpecs.add(bare);
+        if (pkgCheck.isDirectBrainfsmAlias) {
+          modDirectBrainfsmSpecs.add(bare);
+        }
+        if (originSubpathSpecs) {
+          for (const orig of originSubpathSpecs) {
+            modMachineBareSpecs.add(orig);
+            if (pkgCheck.isDirectBrainfsmAlias && !resolvedSpecToReal.has(orig)) {
+              modDirectBrainfsmSpecs.add(orig);
+            } else {
+              nonDirectSubpathOrigins.add(orig);
+            }
+          }
+        }
         continue;
       }
-      if (!pkgCheck.foundInNodeModules && item.discoveredInRoot && !item.excludedByRule) {
+      if (originSubpathSpecs) {
+        for (const orig of originSubpathSpecs) nonDirectSubpathOrigins.add(orig);
+      }
+      if (!pkgCheck.foundInNodeModules && !item.excludedByRule) {
         const cleanBare = stripModuleQueryAndHash(bare);
-        const pkgName = parsePackageName(cleanBare);
         const isNodeBuiltin =
           isBuiltin(cleanBare) ||
           (!cleanBare.startsWith("node:") && isBuiltin(`node:${cleanBare}`));
-        if (!isNodeBuiltin && localWorkspaceDepNames.has(pkgName)) {
-          unresolvedSpecs.push(bare);
+        if (!isNodeBuiltin) {
+          if (originSubpathSpecs) {
+            for (const orig of originSubpathSpecs) {
+              if (!unresolvedSpecs.includes(orig)) unresolvedSpecs.push(orig);
+            }
+          } else if (item.discoveredInRoot) {
+            const pkgName = parsePackageName(cleanBare);
+            if (localWorkspaceDepNames.has(pkgName)) {
+              unresolvedSpecs.push(bare);
+            }
+          }
         }
       }
+    }
+    for (const nonDirectOrig of nonDirectSubpathOrigins) {
+      modDirectBrainfsmSpecs.delete(nonDirectOrig);
     }
 
     loadedModules.set(item.realPath, {
@@ -3953,6 +4172,7 @@ export async function scanCorrelatedMachines(
       unresolvedSpecs,
       bareSpecs: remainingBareSpecs,
       machineBareSpecs: modMachineBareSpecs,
+      directBrainfsmSpecs: modDirectBrainfsmSpecs,
     });
   }
 
@@ -4101,6 +4321,7 @@ export async function scanCorrelatedMachines(
         mod.relPath,
         mod.source,
         buildKnownSpecsForModule(mod),
+        mod.directBrainfsmSpecs,
       );
       const canExportDefineMachineAlias =
         mod.unresolvedSpecs.length > 0 ||
@@ -4157,6 +4378,7 @@ export async function scanCorrelatedMachines(
       mod.relPath,
       mod.source,
       knownMachineSpecs,
+      mod.directBrainfsmSpecs,
     );
     checkedMachines += report.checkedMachines;
     for (const off of report.offences) {

@@ -447,18 +447,22 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   const { name: machineName, declaredStates, internal } = verified;
 
   if (!config || typeof config !== "object") {
-    throw new InvalidRunnerConfigError("adapter must provide load and compareAndSet functions");
+    throw new InvalidRunnerConfigError(
+      `[${machineName}] adapter must provide load and compareAndSet functions`,
+    );
   }
   if (Object.hasOwn(config, "isOwned") || Object.hasOwn(config, "deferEffects")) {
     throw new InvalidRunnerConfigError(
-      "isOwned and deferEffects are per-dispatch options; pass them to runner.dispatch(key, event, options)",
+      `[${machineName}] isOwned and deferEffects are per-dispatch options; pass them to runner.dispatch(key, event, options)`,
     );
   }
   const adapter = config.adapter;
   const adapterLoad = adapter?.load;
   const adapterCas = adapter?.compareAndSet;
   if (typeof adapterLoad !== "function" || typeof adapterCas !== "function") {
-    throw new InvalidRunnerConfigError("adapter must provide load and compareAndSet functions");
+    throw new InvalidRunnerConfigError(
+      `[${machineName}] adapter must provide load and compareAndSet functions`,
+    );
   }
 
   const rawMaxAttempts = config.maxAttempts;
@@ -470,7 +474,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     maxAttempts > MAX_RUNNER_ATTEMPTS
   ) {
     throw new InvalidRunnerConfigError(
-      `maxAttempts must be an integer between 1 and ${MAX_RUNNER_ATTEMPTS} (got ${formatErr(rawMaxAttempts)})`,
+      `[${machineName}] maxAttempts must be an integer between 1 and ${MAX_RUNNER_ATTEMPTS} (got ${formatErr(rawMaxAttempts)})`,
     );
   }
 
@@ -922,17 +926,26 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly guardError?: unknown;
   }> => {
     const opts = optionArgs[0];
+    if (opts !== undefined && (opts === null || typeof opts !== "object" || Array.isArray(opts))) {
+      throw new InvalidRunnerConfigError(
+        `[${machineName}] dispatch options must be an object when provided`,
+      );
+    }
     const isOwned = opts?.isOwned;
     const deferEffects = opts?.deferEffects as
       | ((runPostCommit: () => Promise<void>) => void)
       | undefined;
     const hasDeferEffects = deferEffects !== undefined;
     if (isOwned !== undefined && typeof isOwned !== "function") {
-      throw new InvalidRunnerConfigError("isOwned must be a function when provided");
+      throw new InvalidRunnerConfigError(
+        `[${machineName}] isOwned must be a function when provided`,
+      );
     }
     if (hasDeferEffects) {
       if (typeof deferEffects !== "function") {
-        throw new InvalidRunnerConfigError("deferEffects must be a function when provided");
+        throw new InvalidRunnerConfigError(
+          `[${machineName}] deferEffects must be a function when provided`,
+        );
       }
       let deferTag = "";
       try {
@@ -954,7 +967,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       (opts === undefined || opts === null || typeof opts !== "object" || !("payload" in opts))
     ) {
       throw new InvalidRunnerConfigError(
-        `Event "${safeStr(event)}" on machine "${machineName}" requires a { payload } option`,
+        `[${machineName}] Event "${safeStr(event)}" requires a { payload } option`,
       );
     }
     const payloadVal = (requiresPayload ? opts?.payload : undefined) as EventPayload<EventsMap, Ev>;

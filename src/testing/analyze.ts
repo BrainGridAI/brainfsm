@@ -47,6 +47,12 @@ export function analyzeMachine<M extends AnyMachine>(
   const initialVal = verified.initial;
   const nameVal = verified.name;
   const { declaredStates, internal } = verified;
+  if (
+    options !== undefined &&
+    (options === null || typeof options !== "object" || Array.isArray(options))
+  ) {
+    throw new InvalidMachineDefinitionError(nameVal, "analyzeMachine options must be an object");
+  }
   const allowSet = new Set<string>();
   const rawAllowUnreachable = options?.allowUnreachable;
   if (rawAllowUnreachable !== undefined) {

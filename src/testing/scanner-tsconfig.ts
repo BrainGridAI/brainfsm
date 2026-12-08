@@ -569,42 +569,74 @@ export async function resolvePathAliasOrSubpathSpecifier(
 ): Promise<{
   readonly realPath: string | null;
   readonly extraRealPaths?: readonly string[] | undefined;
+  readonly bareTargets?: readonly string[] | undefined;
   readonly matchedRule: boolean;
 }> {
+  const comparePatternSpecificity = (aKey: string, bKey: string): number => {
+    const aStar = aKey.indexOf("*");
+    const bStar = bKey.indexOf("*");
+    if (aStar !== bStar) return bStar - aStar;
+    return bKey.length - aKey.length;
+  };
+
   // 1. Node `package.json#imports` (`#shim`, `#internal/*`)
-  if (spec.startsWith("#")) {
-    const directTargets = subpathImports.get(spec);
-    if (directTargets !== undefined) {
+  if (spec.startsWith("#") && subpathImports.size > 0) {
+    const evalSubpathTargets = async (
+      targets: readonly string[],
+    ): Promise<{
+      readonly realPath: string | null;
+      readonly extraRealPaths?: readonly string[] | undefined;
+      readonly bareTargets?: readonly string[] | undefined;
+      readonly matchedRule: boolean;
+    }> => {
       const resolvedAll: string[] = [];
-      for (const target of directTargets) {
+      const bareTargets: string[] = [];
+      for (const target of targets) {
+        if (target.startsWith("bare:")) {
+          const bt = target.slice(5);
+          if (bt.length > 0 && !bareTargets.includes(bt)) bareTargets.push(bt);
+          continue;
+        }
         const found = await probeModuleFileCandidates(target, statFn, realpathFn);
         if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
       }
       return {
         realPath: resolvedAll[0] ?? null,
         extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
+        bareTargets: bareTargets.length > 0 ? bareTargets : undefined,
         matchedRule: true,
       };
+    };
+
+    const directTargets = subpathImports.get(spec);
+    if (directTargets !== undefined) {
+      return evalSubpathTargets(directTargets);
     }
+    const matchingWildcards: Array<{
+      readonly pat: string;
+      readonly mid: string;
+      readonly targetTpls: readonly string[];
+    }> = [];
     for (const [pat, targetTpls] of subpathImports) {
       const star = pat.indexOf("*");
       if (star !== -1) {
         const pre = pat.slice(0, star);
         const suf = pat.slice(star + 1);
         if (spec.startsWith(pre) && spec.endsWith(suf) && spec.length >= pre.length + suf.length) {
-          const mid = spec.slice(pre.length, spec.length - suf.length);
-          const resolvedAll: string[] = [];
-          for (const targetTpl of targetTpls) {
-            const expanded = targetTpl.split("*").join(mid);
-            const found = await probeModuleFileCandidates(expanded, statFn, realpathFn);
-            if (found !== null && !resolvedAll.includes(found)) resolvedAll.push(found);
-          }
-          return {
-            realPath: resolvedAll[0] ?? null,
-            extraRealPaths: resolvedAll.length > 1 ? resolvedAll.slice(1) : undefined,
-            matchedRule: true,
-          };
+          matchingWildcards.push({
+            pat,
+            mid: spec.slice(pre.length, spec.length - suf.length),
+            targetTpls,
+          });
         }
+      }
+    }
+    if (matchingWildcards.length > 0) {
+      matchingWildcards.sort((a, b) => comparePatternSpecificity(a.pat, b.pat));
+      const winner = matchingWildcards[0];
+      if (winner !== undefined) {
+        const expanded = winner.targetTpls.map((tpl) => tpl.split("*").join(winner.mid));
+        return evalSubpathTargets(expanded);
       }
     }
     return { realPath: null, matchedRule: true };
@@ -640,19 +672,33 @@ export async function resolvePathAliasOrSubpathSpecifier(
               for (const c of collectPackageExportCandidates(expObj[dotSubpath])) {
                 relCandidates.add(c);
               }
-            }
-            for (const [expKey, expSub] of Object.entries(expObj)) {
-              if (!expKey.startsWith(".") || !expKey.includes("*")) continue;
-              const starIdx = expKey.indexOf("*");
-              const prefix = expKey.slice(0, starIdx);
-              const suffix = expKey.slice(starIdx + 1);
-              if (
-                dotSubpath.startsWith(prefix) &&
-                dotSubpath.endsWith(suffix) &&
-                dotSubpath.length >= prefix.length + suffix.length
-              ) {
-                const captured = dotSubpath.slice(prefix.length, dotSubpath.length - suffix.length);
-                for (const c of collectPackageExportCandidates(expSub, captured)) {
+            } else {
+              const matchingExpPatterns: Array<{
+                readonly expKey: string;
+                readonly captured: string;
+                readonly expSub: unknown;
+              }> = [];
+              for (const [expKey, expSub] of Object.entries(expObj)) {
+                if (!expKey.startsWith(".") || !expKey.includes("*")) continue;
+                const starIdx = expKey.indexOf("*");
+                const prefix = expKey.slice(0, starIdx);
+                const suffix = expKey.slice(starIdx + 1);
+                if (
+                  dotSubpath.startsWith(prefix) &&
+                  dotSubpath.endsWith(suffix) &&
+                  dotSubpath.length >= prefix.length + suffix.length
+                ) {
+                  matchingExpPatterns.push({
+                    expKey,
+                    captured: dotSubpath.slice(prefix.length, dotSubpath.length - suffix.length),
+                    expSub,
+                  });
+                }
+              }
+              matchingExpPatterns.sort((a, b) => comparePatternSpecificity(a.expKey, b.expKey));
+              const bestExp = matchingExpPatterns[0];
+              if (bestExp !== undefined) {
+                for (const c of collectPackageExportCandidates(bestExp.expSub, bestExp.captured)) {
                   relCandidates.add(c);
                 }
               }
@@ -703,37 +749,53 @@ export async function resolvePathAliasOrSubpathSpecifier(
   }
 
   // 2. `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` (including referenced configs)
+  // Evaluate matching rules in TypeScript specificity order: exact match first, then longest prefix before `*`,
+  // then longest suffix after `*`, preserving config/declaration order on ties.
   if (tsPaths !== null) {
-    let matchedAnyRule = false;
-    for (const m of tsPaths.mappings) {
+    const matchedMappings: Array<{
+      readonly idx: number;
+      readonly m: (typeof tsPaths.mappings)[number];
+      readonly wildcardValue: string | null;
+    }> = [];
+    for (let idx = 0; idx < tsPaths.mappings.length; idx++) {
+      const m = tsPaths.mappings[idx];
+      if (!m) continue;
       if (!m.hasWildcard) {
         if (spec === m.prefix) {
-          matchedAnyRule = true;
-          for (const target of m.targets) {
-            const found = await probeModuleFileCandidates(target, statFn, realpathFn);
-            if (found !== null) return { realPath: found, matchedRule: true };
-          }
+          matchedMappings.push({ idx, m, wildcardValue: null });
         }
       } else if (
         spec.startsWith(m.prefix) &&
         spec.endsWith(m.suffix) &&
         spec.length >= m.prefix.length + m.suffix.length
       ) {
-        matchedAnyRule = true;
-        const matched = spec.slice(m.prefix.length, spec.length - m.suffix.length);
-        for (const targetTpl of m.targets) {
-          const expanded = targetTpl.replace("*", matched);
-          const found = await probeModuleFileCandidates(expanded, statFn, realpathFn);
+        matchedMappings.push({
+          idx,
+          m,
+          wildcardValue: spec.slice(m.prefix.length, spec.length - m.suffix.length),
+        });
+      }
+    }
+    if (matchedMappings.length > 0) {
+      matchedMappings.sort((a, b) => {
+        if (a.m.hasWildcard !== b.m.hasWildcard) return a.m.hasWildcard ? 1 : -1;
+        if (a.m.prefix.length !== b.m.prefix.length) return b.m.prefix.length - a.m.prefix.length;
+        if (a.m.suffix.length !== b.m.suffix.length) return b.m.suffix.length - a.m.suffix.length;
+        return a.idx - b.idx;
+      });
+      for (const entry of matchedMappings) {
+        for (const targetTpl of entry.m.targets) {
+          const candidateTarget =
+            entry.wildcardValue !== null ? targetTpl.replace("*", entry.wildcardValue) : targetTpl;
+          const found = await probeModuleFileCandidates(candidateTarget, statFn, realpathFn);
           if (found !== null) return { realPath: found, matchedRule: true };
         }
       }
-    }
-    if (matchedAnyRule) {
       return { realPath: null, matchedRule: true };
     }
 
     // 3. `compilerOptions.baseUrl` non-relative lookup across active and referenced baseUrl dirs
-    if (!spec.startsWith(".")) {
+    if (!spec.startsWith(".") && !spec.startsWith("#")) {
       const candidateBaseDirs =
         tsPaths.baseUrlDirs && tsPaths.baseUrlDirs.length > 0
           ? tsPaths.baseUrlDirs
@@ -748,6 +810,10 @@ export async function resolvePathAliasOrSubpathSpecifier(
         }
       }
     }
+  }
+
+  if (spec.startsWith("#")) {
+    return { realPath: null, matchedRule: true };
   }
 
   // 4. Conventional `@/...` or `~/...` fallback (`<tsconfigDir>/src/...`, `<rootReal>/src/...`, `<rootReal>/...`)

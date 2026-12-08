@@ -389,6 +389,8 @@ function main() {
     hostname()
       .replace(/[^A-Za-z0-9_-]/g, "_")
       .slice(0, 48) || "host";
+  const STALE_LOCK_MAX_AGE_MS = 10 * 60 * 1000;
+  const STALE_CANDIDATE_MAX_AGE_MS = 60 * 1000;
   const lockCacheDir = join(ROOT, "node_modules", ".cache");
   mkdirSync(lockCacheDir, { recursive: true });
   const buildLockDir = join(lockCacheDir, "brainfsm-build.lock");
@@ -420,11 +422,19 @@ function main() {
         throw lockErr;
       }
       try {
+        const nowMs = Date.now();
         for (const name of readdirSync(buildLockDir)) {
+          const ownerPath = join(buildLockDir, name);
           const m = /^owner-([A-Za-z0-9_-]+)-(\d+)$/.exec(name);
-          if (m && m[1] === hostTag && !isPidAlive(Number(m[2]))) {
+          let reclaim = Boolean(m && m[1] === hostTag && !isPidAlive(Number(m[2])));
+          if (!reclaim) {
             try {
-              unlinkSync(join(buildLockDir, name));
+              reclaim = nowMs - statSync(ownerPath).mtimeMs > STALE_LOCK_MAX_AGE_MS;
+            } catch {}
+          }
+          if (reclaim) {
+            try {
+              unlinkSync(ownerPath);
             } catch {}
           }
         }
@@ -439,6 +449,24 @@ function main() {
   if (!lockAcquired) {
     throw new Error("Timed out waiting for brainfsm build lock");
   }
+  try {
+    const nowMs = Date.now();
+    for (const entry of readdirSync(lockCacheDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(".brainfsm-lock-")) continue;
+      const candPath = join(lockCacheDir, entry.name);
+      const cm = /^\.brainfsm-lock-([A-Za-z0-9_-]+)-(\d+)-/.exec(entry.name);
+      const sameHostDead = Boolean(cm && cm[1] === hostTag && !isPidAlive(Number(cm[2])));
+      let expired = sameHostDead;
+      if (!expired) {
+        try {
+          expired = nowMs - statSync(candPath).mtimeMs > STALE_CANDIDATE_MAX_AGE_MS;
+        } catch {}
+      }
+      if (expired) {
+        rmSync(candPath, { recursive: true, force: true });
+      }
+    }
+  } catch {}
 
   let stagedDistDir = null;
   let oldDistDir = null;

@@ -4420,6 +4420,156 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(ampChart).toContain('state "Q#38;amp#59;A" as s0');
       expect(ampChart).toContain('state "Done#38;copy" as s1');
       expect(ampChart).toContain("s0 --> s1: SAVE#38;notify");
+
+      // - Mermaid escapes Mermaid 11 internal entity sentinel characters (`ﬂ` U+FB02 and `¶` U+00B6),
+      //   and `analyzeMachine`/`verifyMachine` reject non-object options consistently with `toMermaid`
+      const sentinelMachine = defineMachine({
+        name: "sentinelCheck",
+        events: { "\ufb02\u00b0ev\u00b6\u00df": null },
+        initial: "\ufb02\u00b0amp\u00b6\u00df",
+        terminal: ["Done"],
+        transitions: {
+          "\ufb02\u00b0amp\u00b6\u00df": { "\ufb02\u00b0ev\u00b6\u00df": [{ to: "Done" }] },
+          Done: {},
+        },
+      });
+      const sentinelChart = toMermaid(sentinelMachine);
+      expect(sentinelChart).toContain('state "#64258;\u00b0amp#182;\u00df" as s0');
+      expect(sentinelChart).toContain("s0 --> s1: #64258;\u00b0ev#182;\u00df");
+      for (const badOpt of [null, []]) {
+        expect(() => analyzeMachine(sentinelMachine, badOpt as never)).toThrowError(
+          InvalidMachineDefinitionError,
+        );
+        expect(() => verifyMachine(sentinelMachine, badOpt as never)).toThrowError(
+          InvalidMachineDefinitionError,
+        );
+        expect(() => toMermaid(sentinelMachine, badOpt as never)).toThrowError(
+          InvalidMachineDefinitionError,
+        );
+      }
+
+      // - TypeScript import-equals (`import Num = globalThis.Number` / `import\nNum = ...` / `export as namespace`)
+      //   with ASI before `/`/ regex + parenthesized `defineMachine(({ ... }))` cannot hide uncorrelated machines
+      const tsMod = await import("typescript");
+      for (const prefixDecl of [
+        "import Num = globalThis.Number",
+        "import\nNum = globalThis.Number",
+        "import Num = Number",
+        'import Req = require("node:path")',
+        'import type TReq = require("node:path")',
+        "export as namespace MyLib",
+        "type Alias = string | number",
+        "const typedVal: number = 1",
+      ]) {
+        const probeSrc = [
+          'import { context, defineMachine } from "brainfsm";',
+          prefixDecl,
+          "/`/;",
+          "export interface LeadCtx { readonly runId: string; readonly apiToken: string; }",
+          "export const leaky = defineMachine(({",
+          '  name: "leakyAsi",',
+          "  context: context<LeadCtx>(),",
+          "  correlate: (ctx: LeadCtx) => ctx,",
+          "  events: { GO: null },",
+          '  initial: "A",',
+          '  terminal: ["B"],',
+          '  transitions: { A: { GO: [{ to: "B" }] }, B: {} },',
+          "}));",
+          "/`/;",
+        ].join("\n");
+        const sf = tsMod.createSourceFile(
+          "leaky.ts",
+          probeSrc,
+          tsMod.ScriptTarget.Latest,
+          true,
+          tsMod.ScriptKind.TS,
+        );
+        const tsHasExportLeaky = sf.statements.some(
+          (st) => tsMod.isVariableStatement(st) && st.getText(sf).includes("defineMachine"),
+        );
+        expect(tsHasExportLeaky).toBe(true);
+        for (const ext of ["ts", "mts", "cts", "tsx"]) {
+          const scanOut = scanCorrelatedMachinesInSource(`src/machines/leaky.${ext}`, probeSrc);
+          expect(
+            scanOut.offences.length,
+            `Expected ASI regex evasion offence for ${prefixDecl} (.${ext})`,
+          ).toBeGreaterThan(0);
+        }
+      }
+
+      // - `tsconfig.json` `compilerOptions.paths` evaluates exact matches and longer prefixes before broad wildcards
+      const pathsSpecificityHost = makeFixtureDir({
+        "external/machines.ts":
+          'import { defineMachine } from "brainfsm";\nexport const uncorrExact = defineMachine({ name: "uncorrExactPath", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "external/deep/machines.ts":
+          'import { defineMachine } from "brainfsm";\nexport const uncorrLong = defineMachine({ name: "uncorrLongPrefix", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "app/tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            paths: {
+              "@lib/*": ["src/safe/*"],
+              "@lib/sub/*": ["../external/deep/*"],
+              "@lib/machines": ["../external/machines.ts"],
+            },
+          },
+        }),
+        "app/src/safe/machines.ts": "export const uncorrExact = 1;\n",
+        "app/src/safe/sub/machines.ts": "export const uncorrLong = 1;\n",
+        "app/src/entry.ts":
+          'import { uncorrExact } from "@lib/machines";\nimport { uncorrLong } from "@lib/sub/machines";\nexport { uncorrExact, uncorrLong };\n',
+      });
+      const specPathScan = await scanCorrelatedMachines({
+        rootDir: join(pathsSpecificityHost, "app", "src"),
+      });
+      expect(specPathScan.offences.map((o) => o.machineName)).toEqual(
+        expect.arrayContaining(["uncorrExactPath", "uncorrLongPrefix"]),
+      );
+
+      // - External helper packages resolve `package.json#imports` against their own nearest `package.json` scope,
+      //   and bare-package `#imports` (`"#fsm": "brainfsm"`) audit both valid and uncorrelated machines
+      const multiPkgImportsRoot = makeFixtureDir({
+        "helper/package.json": JSON.stringify({
+          name: "helper-pkg",
+          type: "module",
+          imports: {
+            "#factory": "./bad.ts",
+          },
+        }),
+        "helper/start.ts": 'export { helperBad } from "#factory";\n',
+        "helper/bad.ts":
+          'import { defineMachine } from "brainfsm";\nexport const helperBad = defineMachine({ name: "helperSubpathLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        "host/package.json": JSON.stringify({
+          name: "host-pkg",
+          type: "module",
+          imports: {
+            "#factory": "./src/safe/factory.ts",
+            "#fsm": "brainfsm",
+          },
+        }),
+        "host/src/safe/factory.ts": "export const helperBad = 1;\n",
+        "host/src/index.ts":
+          'import { defineMachine } from "#fsm";\nimport { helperBad } from "../../helper/start.js";\nexport const corr = (c: { id: string }) => ({ runId: c.id });\nexport const hostOk = defineMachine({ name: "hostBareSubpathOk", correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { helperBad };\n',
+      });
+      const multiPkgRes = await scanCorrelatedMachines({
+        rootDir: join(multiPkgImportsRoot, "host", "src"),
+      });
+      expect(multiPkgRes.summary.checkedMachines).toBe(2);
+      expect(multiPkgRes.offences.map((o) => o.machineName)).toEqual(["helperSubpathLeak"]);
+
+      const bareSubpathOnlyDir = makeFixtureDir({
+        "package.json": JSON.stringify({
+          name: "bare-subpath-host",
+          type: "module",
+          imports: { "#fsm": "brainfsm" },
+        }),
+        "src/ok.ts":
+          'import { context, defineMachine } from "#fsm";\nexport const corr = (c: { id: string }) => ({ runId: c.id });\nexport const ok = defineMachine({ name: "bareImportOk", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+      });
+      const bareSubpathOkRes = await scanCorrelatedMachines({
+        rootDir: join(bareSubpathOnlyDir, "src"),
+      });
+      expect(bareSubpathOkRes.summary.checkedMachines).toBe(1);
+      expect(bareSubpathOkRes.offences).toEqual([]);
     });
   });
 });
