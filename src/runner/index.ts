@@ -315,8 +315,10 @@ function safeStr(v: unknown): string {
 function silencePromise(v: unknown): void {
   if (v !== null && typeof v === "object") {
     try {
-      if (toStr.call(v) === "[object Promise]") {
-        (v as Promise<unknown>).catch(() => {});
+      const p = Object.getPrototypeOf(v);
+      const d = Object.getOwnPropertyDescriptor;
+      if (p !== null && !d(v, "constructor") && "value" in (d(p, "constructor") || {})) {
+        Promise.prototype.then.call(v, 0 as never, () => {});
       }
     } catch {}
   }

@@ -9,6 +9,7 @@ import {
 import {
   type CodeToken,
   closesBalancedAngleBrackets,
+  closesGenericTypeParameters,
   findMatchingIndex,
   isArrowStatementEndToken,
   skipBalancedAngleBrackets,
@@ -2710,6 +2711,8 @@ const NON_EXPR_ENDING_KEYWORDS_FOR_TYPE_ASSERT = new Set([
   "implements",
   "as",
   "satisfies",
+  "function",
+  "class",
 ]);
 
 function canEndExprBeforeTypeAssertion(tokens: readonly CodeToken[], idx: number): boolean {
@@ -2790,7 +2793,7 @@ function doesPrevContinueTypeAssertionAcrossNewline(
   if (prevText === "abstract") return nextText === "new";
   if (prevText === "import") return nextText === "(";
   if (prevText === ")" && nextText === "=>") return true;
-  if (prevText === ">" && nextText === "(" && closesBalancedAngleBrackets(tokens, prevIdx)) {
+  if (prevText === ">" && nextText === "(" && closesGenericTypeParameters(tokens, prevIdx)) {
     return true;
   }
   if (prevText === "-" && tokens[nextIdx]?.kind === "num") return true;
@@ -2848,8 +2851,7 @@ function advanceClassMemberFieldState(
       if (frame.inFieldTypeAssertion) {
         if (
           !doesPrevContinueTypeAssertionAcrossNewline(tokens, idx - 1, idx, isJsOnlyFile) &&
-          !lineStartOpCont &&
-          t !== "extends"
+          !lineStartOpCont
         ) {
           frame.inFieldInit = false;
           frame.inFieldTypeAssertion = false;
@@ -2877,6 +2879,7 @@ function advanceClassMemberFieldState(
       if (
         !isJsOnlyFile &&
         (t === "as" || t === "satisfies") &&
+        nextText !== "=>" &&
         !tokens[idx]?.lineBreakBefore &&
         prevTok?.text !== "." &&
         prevTok?.text !== "?." &&
@@ -3618,7 +3621,7 @@ export function doesTokenForceLineContinuation(
   }
   const pt = prevTok.text;
   if (pt === "as" || pt === "satisfies") {
-    if (isJsOnlyFile || prevTok.lineBreakBefore) return false;
+    if (isJsOnlyFile || prevTok.lineBreakBefore || tokens[prevIdx + 1]?.text === "=>") return false;
     return canEndExprBeforeTypeAssertion(tokens, prevIdx - 1);
   }
   if (pt === ">") {

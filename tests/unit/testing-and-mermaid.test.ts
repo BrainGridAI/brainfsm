@@ -5592,7 +5592,24 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           },
           "r55-multiline-as-neg-num": {
             "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
-            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as -\n    1 ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+            "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as -1 ?\n    c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r56-generic-type-ref-before-newline-iife": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = (f: any) => f\nconst y = a as Array<number>\n(function () { Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) })()\nvoid y\n`,
+          },
+          "r56-async-as-arrow-and-fn-named-as": {
+            "machine.cjs": `require("./async-arrow.cts")\nrequire("./fn-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "async-arrow.cts": `const c = 0\nclass A {\n  x = async as => -1\n    [0] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A().x(0)\n`,
+            "fn-as.cts": `const c = 0\nclass B {\n  x = function as() { return 0 }\n    [0] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew B()\n`,
+          },
+          "r56-return-type-generic-fn-and-line-start-extends-method": {
+            "machine.cjs": `require("./ret-gen.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "ret-gen.cts": `const a: any = false, c = 0\nclass A {\n  x = a as () => <T>\n    (v: T) => T ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
+          },
+          "r56-as-field-before-extends-method": {
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "helper.cts": `const a: any = false\nfunction g(m: any) { Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) }\nclass A {\n  x = a as number\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\n`,
           },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
@@ -5612,6 +5629,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "r53-clean-newline-fat-arrow": `const a: unknown = 1\nexport class BoxD {\n  w = a as ()\n    => Function\n}\n`,
           "r53-clean-abstract-new-ctor": `export class BoxE {\n  z = 0 as abstract\n    new () => object\n}\n`,
           "r54-clean-typeof-unique": `const unique = 1\nconst key = "f" as const\nexport class BoxF {\n  x = 0 as typeof unique\n  [key]: Function = () => {}\n}\n`,
+          "r56-clean-numeric-literal-type-before-computed": `export class BoxG {\n  x = 0 as 1 | 0\n  [Symbol.iterator]() { return [][Symbol.iterator]() }\n}\n`,
         })) {
           const cleanDir = join(multiCycleRoot, cleanName);
           mkdirSync(join(cleanDir, "node_modules"), { recursive: true });

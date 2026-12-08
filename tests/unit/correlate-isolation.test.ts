@@ -297,6 +297,22 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       },
     });
     expect(safeCorrelate(() => Object.create(hostileProto), {})).toEqual({});
+    const ctorTrapPromise = Promise.resolve(1);
+    Object.defineProperty(ctorTrapPromise, "constructor", {
+      get() {
+        protoGetterCalls++;
+        return Promise;
+      },
+    });
+    expect(safeCorrelate(() => ctorTrapPromise, {})).toEqual({});
+    const protoCtorTrap = Promise.resolve(1);
+    Object.setPrototypeOf(protoCtorTrap, {
+      get constructor() {
+        protoGetterCalls++;
+        return Promise;
+      },
+    });
+    expect(safeCorrelate(() => protoCtorTrap, {})).toEqual({});
     expect(protoGetterCalls).toBe(0);
   });
 });

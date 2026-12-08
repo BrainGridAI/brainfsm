@@ -259,7 +259,9 @@ export function defineMachine<
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
               try {
-                pThen.call(ok, 0 as never, () => {});
+                if (!Object.hasOwn(ok as object, "constructor")) {
+                  pThen.call(ok, 0 as never, () => {});
+                }
               } catch {}
               throw new TypeError("non-boolean guard");
             }

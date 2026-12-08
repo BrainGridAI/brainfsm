@@ -439,6 +439,82 @@ export function closesBalancedAngleBrackets(
   return false;
 }
 
+const GENERIC_FN_TYPE_ANGLE_PREFIXES: ReadonlySet<string> = new Set([
+  "as",
+  "satisfies",
+  "new",
+  "=>",
+  ":",
+  "?",
+  "|",
+  "&",
+  "extends",
+  "(",
+  ",",
+  "=",
+]);
+
+/**
+ * Returns `true` when `tokens[closeIdx]` is a `">"` closing a function-type or constructor-type
+ * type-parameter list (`<T>(...) => R`), rather than a `TypeReference` argument list (`Array<T>`).
+ */
+export function closesGenericTypeParameters(
+  tokens: readonly CodeToken[],
+  closeIdx: number,
+): boolean {
+  if (tokens[closeIdx]?.kind !== "punc" || tokens[closeIdx]?.text !== ">") {
+    return false;
+  }
+  const brackets = getBracketLookupTable(tokens);
+  let ad = 0;
+  for (let j = closeIdx; j >= 0; j--) {
+    if (tokens[j]?.kind !== "punc") continue;
+    const t = tokens[j]?.text;
+    if (t === "}") {
+      const open = brackets.closeBrace[j] ?? -1;
+      if (open === -1) return false;
+      j = open;
+      continue;
+    }
+    if (t === ")") {
+      const open = brackets.closeParen[j] ?? -1;
+      if (open === -1) return false;
+      j = open;
+      continue;
+    }
+    if (t === "]") {
+      const open = brackets.closeBracket[j] ?? -1;
+      if (open === -1) return false;
+      j = open;
+      continue;
+    }
+    if (t === ";" || t === "{" || t === "(" || t === "[") return false;
+    if (t === ">") {
+      ad++;
+      continue;
+    }
+    if (t === "<") {
+      ad--;
+      if (ad === 0) {
+        const prevTok = tokens[j - 1];
+        const prevTxt = prevTok?.text ?? "";
+        const beforePrev = tokens[j - 2]?.text;
+        if (
+          prevTok?.kind === "id" &&
+          (beforePrev === "." || beforePrev === "?." || beforePrev === "#")
+        ) {
+          return false;
+        }
+        return (
+          GENERIC_FN_TYPE_ANGLE_PREFIXES.has(prevTxt) &&
+          skipBalancedAngleBrackets(tokens, j) === closeIdx + 1
+        );
+      }
+    }
+  }
+  return false;
+}
+
 export function collectTypeTokenIndices(
   tokens: readonly CodeToken[],
   code: string,
@@ -535,8 +611,7 @@ export function collectTypeTokenIndices(
       txt === "<" ||
       txt === ">" ||
       txt === "in" ||
-      txt === "instanceof" ||
-      (afterTypeAssertion && txt === "extends")
+      txt === "instanceof"
     );
   };
 
@@ -572,7 +647,7 @@ export function collectTypeTokenIndices(
     if (prevTxt === "abstract") return nextTxt === "new";
     if (prevTxt === "import") return nextTxt === "(";
     if (prevTxt === ")" && nextTxt === "=>") return true;
-    if (prevTxt === ">" && nextTxt === "(" && closesBalancedAngleBrackets(tokens, prevIdx)) {
+    if (prevTxt === ">" && nextTxt === "(" && closesGenericTypeParameters(tokens, prevIdx)) {
       return true;
     }
     if (prevTxt === "-" && tokens[nextIdx]?.kind === "num") return true;
@@ -612,7 +687,12 @@ export function collectTypeTokenIndices(
     if (tok.text === ")" || tok.text === "]" || tok.text === "}") return true;
     if (tok.text === ">") return closesBalancedAngleBrackets(tokens, idx);
     if (tok.text === "!" && idx > 0) return isExprEndingToken(idx - 1);
-    if (tok.kind === "id" && !EXPRESSION_PREFIX_KEYWORDS.has(tok.text)) return true;
+    if (tok.kind === "id") {
+      const prevTxt = tokens[idx - 1]?.text;
+      if (prevTxt === "." || prevTxt === "?." || prevTxt === "#") return true;
+      if (tok.text === "function" || tok.text === "class") return false;
+      return !EXPRESSION_PREFIX_KEYWORDS.has(tok.text);
+    }
     return false;
   };
 
@@ -892,6 +972,7 @@ export function collectTypeTokenIndices(
                 const prevWasTypeAssertOp =
                   (prevMt === "as" || prevMt === "satisfies") &&
                   !prevWasProp &&
+                  tokens[m]?.text !== "=>" &&
                   !hasNewlineBetween(tokens[m - 2], tokens[m - 1]) &&
                   isExprEndingToken(m - 2);
                 const prevForcesCont =
@@ -926,6 +1007,7 @@ export function collectTypeTokenIndices(
                     (prevMtTok?.text === "?" && prevMtTok.pos + 1 === (tokens[m]?.pos ?? 0)));
                 if (
                   (mt === "as" || mt === "satisfies") &&
+                  nextMt !== "=>" &&
                   !hasNewlineBetween(prevMtTok, tokens[m]) &&
                   prevMtTok?.text !== "." &&
                   prevMtTok?.text !== "?." &&
@@ -1151,7 +1233,9 @@ export function collectTypeTokenIndices(
       (t === "as" || t === "satisfies") &&
       prev !== "." &&
       prev !== "?." &&
+      prev !== "#" &&
       tokens[i + 1]?.text !== "const" &&
+      tokens[i + 1]?.text !== "=>" &&
       i > 0 &&
       isExprEndingToken(i - 1) &&
       !hasNewlineBetween(tokens[i - 1], tokens[i])
@@ -1185,7 +1269,6 @@ export function collectTypeTokenIndices(
             kt !== "|" &&
             kt !== "&" &&
             kt !== "." &&
-            kt !== "extends" &&
             !(kt === "?" && !isNullishInType && nextInType !== "." && condHasUnmatchedExtends)
           ) {
             break;

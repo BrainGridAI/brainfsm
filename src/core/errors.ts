@@ -40,11 +40,8 @@ const s = (v: unknown): string => {
 export class BrainFsmError<Code extends BrainFsmErrorCode = BrainFsmErrorCode> extends Error {
   declare readonly code: Code;
   constructor(code: Code, message: unknown, scope?: unknown, cause?: unknown) {
-    const m = scope === undefined ? undefined : s(scope);
-    super(
-      m === undefined ? s(message) : `[${m}] ${s(message)}`,
-      cause === undefined ? undefined : { cause },
-    );
+    const m = scope === undefined ? scope : s(scope);
+    super((m === undefined ? "" : `[${m}] `) + s(message), cause === undefined ? cause : { cause });
     this.code = code;
     // Maps `MACHINE_VERIFICATION_FAILED` -> `MachineVerificationError` and
     // `MACHINE_CORRELATION_FAILED` -> `MachineCorrelationError` (ending in `ION_FAILED`),

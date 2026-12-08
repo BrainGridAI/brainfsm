@@ -2246,6 +2246,7 @@ function scanLexedCorrelatedMachines(
       const prev = tokens[i - 1];
       const isComputedPropertyAccess =
         prev !== undefined &&
+        !typeIndices.has(i - 1) &&
         ((prev.kind === "id" && !EXPRESSION_PREFIX_KEYWORDS.has(prev.text)) ||
           prev.kind === "num" ||
           prev.kind === "str" ||
