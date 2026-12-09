@@ -50,6 +50,7 @@ import {
   tokenStringValue,
 } from "./scanner-tokens.js";
 import { needsRuntimeReadings, runtimeReadingsOf } from "./scanner-ts-erase.js";
+import type { JsxConfigOptions } from "./scanner-tsconfig.js";
 import {
   type EnclosingSelfPackage,
   loadNearestTsConfigPaths,
@@ -846,6 +847,13 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
   );
 }
 
+/** The exact-case extension of a path (`""` when it has none). */
+function exactExtensionOf(path: string): string {
+  const base = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot) : "";
+}
+
 function scanCorrelatedMachinesInSourceInternal(
   file: string,
   source: string,
@@ -853,6 +861,7 @@ function scanCorrelatedMachinesInSourceInternal(
   directBrainfsmSpecifiers?: ReadonlySet<string>,
   disableCjsExportsTrust = false,
   skipLexicalSelfRequire = false,
+  jsxConfig?: JsxConfigOptions,
 ): InternalCorrelatedMachinesScanReport {
   if (!needsRuntimeReadings(file, source)) {
     return scanJsCorrelatedMachinesInSource(
@@ -864,7 +873,7 @@ function scanCorrelatedMachinesInSourceInternal(
       skipLexicalSelfRequire,
     );
   }
-  const readings = runtimeReadingsOf(file, source);
+  const readings = runtimeReadingsOf(file, source, jsxConfig);
   if (!readings.ok) {
     return {
       checkedMachines: 0,
@@ -3669,6 +3678,17 @@ export async function scanCorrelatedMachines(
         });
         continue;
       }
+      if (exactExtensionOf(rel) !== exactExtensionOf(fileReal)) {
+        // Node and bundlers pick the loader from the realpath, so a link such as `a.ts` -> `z.js`
+        // runs as a different language than its name says.
+        allOffences.push({
+          file: rel,
+          machineName: "<fs>",
+          reason:
+            "file name and its realpath have different extensions, so loaders disagree on its language",
+        });
+        continue;
+      }
       if (visitedFiles.has(fileReal)) continue;
       visitedFiles.add(fileReal);
       candidateFiles.push({
@@ -4818,6 +4838,7 @@ export async function scanCorrelatedMachines(
     readonly bareSpecs: string[];
     readonly machineBareSpecs: ReadonlySet<string>;
     readonly directBrainfsmSpecs: ReadonlySet<string>;
+    readonly jsxConfig: JsxConfigOptions | undefined;
   }
 
   const loadedModules = new Map<string, LoadedModuleRecord>();
@@ -4839,6 +4860,7 @@ export async function scanCorrelatedMachines(
       continue;
     }
 
+    const itemJsxConfig = (await getTsPathsForDir(dirname(item.realPath)))?.jsxOptions;
     const prelim = scanCorrelatedMachinesInSourceInternal(
       item.relPath,
       source,
@@ -4846,6 +4868,7 @@ export async function scanCorrelatedMachines(
       undefined,
       false,
       true,
+      itemJsxConfig,
     );
     const resolvedSpecToTargets = new Map<string, readonly string[]>();
     const resolvedTargetReals = new Set<string>();
@@ -4912,6 +4935,22 @@ export async function scanCorrelatedMachines(
         if (allFound.length === 0) {
           if (!item.excludedByRule) unresolvedSpecs.push(spec);
           continue;
+        }
+        const specExt = exactExtensionOf(cleanSpec);
+        if (
+          specExt !== "" &&
+          allFound.some((f) => {
+            const fileExt = exactExtensionOf(f);
+            return fileExt !== specExt && fileExt.toLowerCase() === specExt.toLowerCase();
+          })
+        ) {
+          // On a case-insensitive file system `./h.TS` opens `h.ts`, but Node picks the loader by
+          // the exact extension it was asked for and runs the file as plain JavaScript.
+          allOffences.push({
+            file: item.relPath,
+            machineName: "<module-evasion>",
+            reason: `import specifier "${spec}" differs in extension case from the file on disk, so loaders disagree on its language`,
+          });
         }
         const nonOwnFound = allFound.filter((f) => !isOwnBrainfsmLibraryFile(f));
         if (nonOwnFound.length === 0) continue;
@@ -5077,6 +5116,7 @@ export async function scanCorrelatedMachines(
       bareSpecs: remainingBareSpecs,
       machineBareSpecs: modMachineBareSpecs,
       directBrainfsmSpecs: modDirectBrainfsmSpecs,
+      jsxConfig: itemJsxConfig,
     });
   }
 
@@ -5148,7 +5188,7 @@ export async function scanCorrelatedMachines(
     }
     // Each module is analysed as every JavaScript a runtime can execute for it, like the main
     // scan; a module without a single runtime reading fails closed into both audit sets.
-    const readingsRes = runtimeReadingsOf(mod.relPath, mod.source);
+    const readingsRes = runtimeReadingsOf(mod.relPath, mod.source, mod.jsxConfig);
     if (!readingsRes.ok) {
       directBrainfsmRealPaths.add(realP);
       directDynamicLoaderRealPaths.add(realP);
@@ -5272,6 +5312,7 @@ export async function scanCorrelatedMachines(
         mod.directBrainfsmSpecs,
         cyclicModuleReals.has(realP),
         true,
+        mod.jsxConfig,
       );
       const canExportDefineMachineAlias =
         mod.unresolvedSpecs.length > 0 ||
@@ -5341,6 +5382,7 @@ export async function scanCorrelatedMachines(
       mod.directBrainfsmSpecs,
       cyclicModuleReals.has(realP),
       true,
+      mod.jsxConfig,
     );
     checkedMachines += report.checkedMachines;
     for (const off of report.offences) {

@@ -11,6 +11,14 @@ export interface ResolvedTsConfigPaths {
   readonly baseUrlDirs?: readonly string[];
   readonly mappings: readonly TsPathMapping[];
   readonly configErrors?: readonly string[];
+  /** Every `jsxFactory`, `jsxFragmentFactory` and `jsxImportSource` value in the config chain. */
+  readonly jsxOptions?: JsxConfigOptions;
+}
+
+export interface JsxConfigOptions {
+  readonly factories: readonly string[];
+  readonly fragmentFactories: readonly string[];
+  readonly importSources: readonly string[];
 }
 
 const DIRECT_FILE_EXTENSIONS: readonly string[] = [
@@ -247,6 +255,14 @@ export async function loadNearestTsConfigPaths(
   }
 
   const configErrors: string[] = [];
+  const jsxFactories = new Set<string>();
+  const jsxFragmentFactories = new Set<string>();
+  const jsxImportSources = new Set<string>();
+  const jsxOptions = (): JsxConfigOptions => ({
+    factories: [...jsxFactories],
+    fragmentFactories: [...jsxFragmentFactories],
+    importSources: [...jsxImportSources],
+  });
 
   const parseConfigChain = async (
     configPath: string,
@@ -330,6 +346,11 @@ export async function loadNearestTsConfigPaths(
       !Array.isArray(parsed.compilerOptions)
         ? (parsed.compilerOptions as Record<string, unknown>)
         : {};
+
+    // Collect JSX options from every config in the chain: a bundler may honor any of them.
+    if (typeof co.jsxFactory === "string") jsxFactories.add(co.jsxFactory);
+    if (typeof co.jsxFragmentFactory === "string") jsxFragmentFactories.add(co.jsxFragmentFactory);
+    if (typeof co.jsxImportSource === "string") jsxImportSources.add(co.jsxImportSource);
 
     if (typeof co.baseUrl === "string") {
       rawBaseUrl = co.baseUrl;
@@ -470,6 +491,7 @@ export async function loadNearestTsConfigPaths(
             baseUrlDirs: evaluated.baseUrlDirs,
             mappings: evaluated.mappings,
             configErrors,
+            jsxOptions: jsxOptions(),
           };
         }
         if (configErrors.length > 0) {
@@ -479,6 +501,7 @@ export async function loadNearestTsConfigPaths(
             baseUrlDirs: [],
             mappings: [],
             configErrors,
+            jsxOptions: jsxOptions(),
           };
         }
       }

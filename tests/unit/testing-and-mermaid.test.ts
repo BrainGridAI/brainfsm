@@ -4765,6 +4765,123 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       }
     });
 
+    it("audits every runtime reading: JSX pragmas in any comment, tsconfig JSX options, the dev JSX runtime, JSX TypeScript rejects in .js, and loader-extension mismatches", async () => {
+      const r78Root = mkdtempSync(join(process.cwd(), ".context", "r78-readings-"));
+      const machineCjs = (helper: string): string =>
+        `require("./${helper}")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
+      const evil =
+        'Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })';
+      const scanCase = async (
+        name: string,
+        files: Record<string, string>,
+        links: Record<string, string> = {},
+        rootSub = "",
+      ): Promise<number> => {
+        const caseDir = join(r78Root, name);
+        for (const [rel, body] of Object.entries(files)) {
+          const target = join(caseDir, rel);
+          mkdirSync(join(target, ".."), { recursive: true });
+          writeFileSync(target, body, "utf8");
+        }
+        for (const [rel, to] of Object.entries(links)) symlinkSync(to, join(caseDir, rel));
+        const scanDir = join(caseDir, rootSub);
+        mkdirSync(join(scanDir, "node_modules"), { recursive: true });
+        symlinkSync(process.cwd(), join(scanDir, "node_modules", "brainfsm"));
+        const res = await scanCorrelatedMachines({ rootDir: scanDir });
+        return res.offences.length;
+      };
+      try {
+        // A `@jsx` pragma in a later or line comment: esbuild and Babel honor it, TypeScript does not.
+        expect
+          .soft(
+            await scanCase("pragma-line-comment", {
+              "machine.cjs": machineCjs("h.tsx"),
+              "h.tsx": `// @jsx Function\nconst React: any = { createElement: () => () => 0 }\nvoid (<a toString={() => "b"}>{"return 1"}</a>)()\n`,
+            }),
+            "r78-pragma-line-comment",
+          )
+          .toBeGreaterThan(0);
+        // JSX that TypeScript rejects (raw `>` in JSX text) but esbuild compiles in a .js file.
+        expect
+          .soft(
+            await scanCase("js-jsx-typescript-rejects", {
+              "machine.cjs": machineCjs("h.js"),
+              "h.js": `const React = { createElement: Object.defineProperty }\nvoid <module.parent.exports toString={() => "corr"}>{{ get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true }}a > b</module.parent.exports>\n`,
+            }),
+            "r78-js-jsx-typescript-rejects",
+          )
+          .toBeGreaterThan(0);
+        // tsconfig `jsxImportSource` outside the root: the development runtime is a separate module.
+        expect
+          .soft(
+            await scanCase(
+              "dev-jsx-runtime",
+              {
+                "src/tsconfig.json": `{ "compilerOptions": { "jsx": "react-jsx", "jsxImportSource": "../rt" } }\n`,
+                "src/machine.cjs": machineCjs("h.tsx"),
+                "src/h.tsx": "export const e = <div />\n",
+                "rt/jsx-runtime.js": "exports.jsx = () => 0\n",
+                "rt/jsx-dev-runtime.js": `${evil.replace("module.parent", "module.parent.parent")}\nexports.jsxDEV = () => 0\n`,
+              },
+              {},
+              "src",
+            ),
+            "r78-dev-jsx-runtime",
+          )
+          .toBeGreaterThan(0);
+        // tsconfig `jsxFactory` turns plain JSX into a call of the configured factory.
+        expect
+          .soft(
+            await scanCase("tsconfig-jsx-factory", {
+              "tsconfig.json": `{ "compilerOptions": { "jsx": "react", "jsxFactory": "Function" } }\n`,
+              "machine.cjs": machineCjs("h.tsx"),
+              "h.tsx": `const React: any = { createElement: () => () => 0 }\nvoid (<a toString={() => "b"}>{"return 1"}</a>)()\n`,
+            }),
+            "r78-tsconfig-jsx-factory",
+          )
+          .toBeGreaterThan(0);
+        // A link whose name and realpath have different extensions runs as the realpath's language.
+        expect
+          .soft(
+            await scanCase(
+              "symlink-extension-mismatch",
+              {
+                "machine.cjs": machineCjs("a.ts"),
+                "z.js": `var a = function (_) { return 0 }\na < import("./e.test.cjs") > (0)\n`,
+                "e.test.cjs": `void 0\n`,
+              },
+              { "a.ts": "z.js" },
+            ),
+            "r78-symlink-extension-mismatch",
+          )
+          .toBeGreaterThan(0);
+        // An import specifier whose extension differs from the file on disk only by case.
+        expect
+          .soft(
+            await scanCase("specifier-extension-case", {
+              "machine.cjs": machineCjs("h.TS"),
+              "h.ts": `var a = function (_) { return 0 }\na < import("./e.test.cjs") > (0)\n`,
+              "e.test.cjs": `void 0\n`,
+            }),
+            "r78-specifier-extension-case",
+          )
+          .toBeGreaterThan(0);
+        // Controls: plain JSX without pragmas or JSX config, and an exact-case TypeScript import.
+        expect
+          .soft(
+            await scanCase("clean-jsx-and-exact-case", {
+              "machine.cjs": machineCjs("h.ts"),
+              "h.ts": `export const n: number = 1\n`,
+              "view.tsx": `export const v = <div className="a">{"b"}</div>\n`,
+            }),
+            "r78-clean-jsx-and-exact-case",
+          )
+          .toBe(0);
+      } finally {
+        rmSync(r78Root, { recursive: true, force: true });
+      }
+    });
+
     it("accepts semicolon-free projection declarations before ASI expression statements and reports unreadable directories cleanly", async () => {
       const { chmodSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
       const { join, resolve } = await import("node:path");

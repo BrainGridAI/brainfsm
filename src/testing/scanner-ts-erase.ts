@@ -46,8 +46,12 @@ interface TsModuleLike {
     readonly Preserve: number;
     readonly React: number;
     readonly ReactJSX?: number;
+    readonly ReactJSXDev?: number;
   };
 }
+
+import { lexTypeScriptNonCode } from "./lex.js";
+import type { JsxConfigOptions } from "./scanner-tsconfig.js";
 
 type RequireLike = (id: string) => unknown;
 
@@ -74,7 +78,8 @@ function loadTypeScript(): TsModuleLike | null {
       typeof mod.ScriptTarget?.ESNext === "number" &&
       typeof mod.JsxEmit?.Preserve === "number" &&
       typeof mod.JsxEmit?.React === "number" &&
-      typeof mod.JsxEmit?.ReactJSX === "number"
+      typeof mod.JsxEmit?.ReactJSX === "number" &&
+      typeof mod.JsxEmit?.ReactJSXDev === "number"
     ) {
       cachedTs = mod as TsModuleLike;
     }
@@ -123,6 +128,7 @@ function transpile(
   tsFileName: string,
   source: string,
   jsx: number,
+  extra: Readonly<Record<string, string>> = {},
 ): TsTranspileOutputLike | null {
   try {
     return ts.transpileModule(source, {
@@ -130,6 +136,7 @@ function transpile(
       reportDiagnostics: true,
       compilerOptions: {
         ...BASE_OPTIONS,
+        ...extra,
         module: ts.ModuleKind.Preserve,
         target: ts.ScriptTarget.ESNext,
         jsx,
@@ -152,7 +159,56 @@ function jsTwinOf(file: string): string {
   return withExt(file, /\.ts$/i, ".js");
 }
 
-export function runtimeReadingsOf(file: string, source: string): RuntimeReadingsResult {
+/** Any JSX pragma. esbuild and Babel read pragmas from every comment; TypeScript only from the first. */
+const JSX_PRAGMA_RE = /@jsx(?:Frag|ImportSource|Runtime)?(?![\w$])/;
+
+/**
+ * The JSX transforms a build tool can apply: classic (default factory, or each `jsxFactory` and
+ * `jsxFragmentFactory` from the config chain) and automatic in production and development form
+ * (default import source, or each `jsxImportSource`). Returns null when a transform throws.
+ */
+function jsxTransformReadings(
+  ts: TsModuleLike,
+  tsFileName: string,
+  source: string,
+  outName: string,
+  jsxConfig: JsxConfigOptions | undefined,
+): RuntimeReading[] | null {
+  const automaticModes = [
+    ts.JsxEmit.ReactJSX ?? ts.JsxEmit.React,
+    ts.JsxEmit.ReactJSXDev ?? ts.JsxEmit.React,
+  ];
+  const variants: (readonly [number, Readonly<Record<string, string>>])[] = [
+    [ts.JsxEmit.React, {}],
+  ];
+  for (const mode of automaticModes) variants.push([mode, {}]);
+  const fragments = jsxConfig?.fragmentFactories ?? [];
+  for (const factory of jsxConfig?.factories ?? []) {
+    variants.push([ts.JsxEmit.React, { jsxFactory: factory }]);
+    for (const fragment of fragments) {
+      variants.push([ts.JsxEmit.React, { jsxFactory: factory, jsxFragmentFactory: fragment }]);
+    }
+  }
+  for (const importSource of jsxConfig?.importSources ?? []) {
+    for (const mode of automaticModes) variants.push([mode, { jsxImportSource: importSource }]);
+  }
+  const readings: RuntimeReading[] = [];
+  for (const [mode, extra] of variants) {
+    const out = transpile(ts, tsFileName, source, mode, extra);
+    if (!out) return null;
+    readings.push({ file: outName, source: out.outputText });
+  }
+  return readings;
+}
+
+const PRAGMA_REASON =
+  "JSX source refused: a `@jsx` pragma comment is read differently by TypeScript, esbuild and Babel";
+
+export function runtimeReadingsOf(
+  file: string,
+  source: string,
+  jsxConfig?: JsxConfigOptions,
+): RuntimeReadingsResult {
   const isTs = TS_EXT_RE.test(file);
   const isJsx = JSX_EXT_RE.test(file);
   if (!isTs && !isJsx && !(JS_EXT_RE.test(file) && source.includes("<"))) {
@@ -167,7 +223,6 @@ export function runtimeReadingsOf(file: string, source: string): RuntimeReadings
         "TypeScript or JSX source refused: the optional peer `typescript` (>= 5.4) is required to scan .ts, .tsx, .mts, .cts and .jsx files",
     };
   }
-  const reactJsx = ts.JsxEmit.ReactJSX ?? ts.JsxEmit.React;
 
   if (isTs) {
     const lower = file.replace(TS_EXT_RE, (m) => m.toLowerCase());
@@ -193,11 +248,15 @@ export function runtimeReadingsOf(file: string, source: string): RuntimeReadings
     const twin = jsTwinOf(file);
     const readings: RuntimeReading[] = [];
     if (isTsx) {
-      for (const mode of [ts.JsxEmit.React, reactJsx]) {
-        const out = transpile(ts, lower, source, mode);
-        if (!out) return { ok: false, reason: "TypeScript source refused: JSX transform failed" };
-        readings.push({ file: twin, source: out.outputText });
+      const jsxReadings = jsxTransformReadings(ts, lower, source, twin, jsxConfig);
+      if (!jsxReadings) {
+        return { ok: false, reason: "TypeScript source refused: JSX transform failed" };
       }
+      const [classicReading] = jsxReadings;
+      if (classicReading?.source !== checked.outputText && JSX_PRAGMA_RE.test(source)) {
+        return { ok: false, reason: PRAGMA_REASON };
+      }
+      readings.push(...jsxReadings);
     } else {
       readings.push({ file: twin, source: checked.outputText });
     }
@@ -208,7 +267,7 @@ export function runtimeReadingsOf(file: string, source: string): RuntimeReadings
     return { ok: true, readings };
   }
 
-  // JavaScript that may hold JSX: keep the raw reading and add both JSX transforms.
+  // JavaScript that may hold JSX: keep the raw reading and add every JSX transform.
   const jsxName = isJsx ? file.replace(JSX_EXT_RE, ".jsx") : `${file}.jsx`;
   const preserved = transpile(ts, jsxName, source, ts.JsxEmit.Preserve);
   const parses = preserved !== null && (preserved.diagnostics?.length ?? 0) === 0;
@@ -220,25 +279,36 @@ export function runtimeReadingsOf(file: string, source: string): RuntimeReadings
           "JSX source refused: TypeScript reports syntax errors, so its runtime code is ambiguous",
       };
     }
-    return { ok: true, readings: [{ file, source }] };
-  }
-  const classic = transpile(ts, jsxName, source, ts.JsxEmit.React);
-  const automatic = transpile(ts, jsxName, source, reactJsx);
-  if (!classic || !automatic) {
-    return { ok: false, reason: "JSX source refused: JSX transform failed" };
-  }
-  if (!isJsx && classic.outputText === preserved.outputText) {
+    // TypeScript rejects some JSX that esbuild accepts (a raw `>` or `}` in JSX text). A `.js`
+    // file that is not plain JavaScript either has no reading the scanner can trust.
+    const plain = lexTypeScriptNonCode(source, {
+      jsx: false,
+      htmlComments: true,
+      ts: false,
+      cjs: /\.cjs$/i.test(file),
+    });
+    if (!plain.ok) {
+      return {
+        ok: false,
+        reason:
+          "JavaScript source refused: it parses neither as plain JavaScript nor as JSX TypeScript accepts",
+      };
+    }
     return { ok: true, readings: [{ file, source }] };
   }
   const jsName = isJsx ? file.replace(JSX_EXT_RE, ".js") : file;
-  return {
-    ok: true,
-    readings: [
-      { file, source },
-      { file: jsName, source: classic.outputText },
-      { file: jsName, source: automatic.outputText },
-    ],
-  };
+  const jsxReadings = jsxTransformReadings(ts, jsxName, source, jsName, jsxConfig);
+  if (!jsxReadings) {
+    return { ok: false, reason: "JSX source refused: JSX transform failed" };
+  }
+  const hasJsx = jsxReadings[0]?.source !== preserved.outputText;
+  if (!isJsx && !hasJsx) {
+    return { ok: true, readings: [{ file, source }] };
+  }
+  if (hasJsx && JSX_PRAGMA_RE.test(source)) {
+    return { ok: false, reason: PRAGMA_REASON };
+  }
+  return { ok: true, readings: [{ file, source }, ...jsxReadings] };
 }
 
 interface TsNodeLike {
