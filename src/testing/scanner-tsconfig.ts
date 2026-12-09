@@ -156,6 +156,55 @@ function splitBarePackageSpec(spec: string): {
   return { pkgName, subpath: spec.slice(pkgName.length) };
 }
 
+/**
+ * Every target a package `exports` field can give for `extends` subpath `subpath` (`""` for the
+ * package root), through any condition and any `*` pattern. Fail-closed: tools pick different
+ * conditions, so all of them are candidates.
+ */
+function extendsExportTargets(exportsField: unknown, subpath: string): string[] {
+  const key = subpath.length === 0 ? "." : `.${subpath}`;
+  const keys = [key];
+  if (subpath.length > 0 && !key.endsWith(".json")) keys.push(`${key}.json`);
+  const leaves = (val: unknown, star: string | undefined, out: string[]): void => {
+    if (typeof val === "string") {
+      out.push(star === undefined ? val : val.split("*").join(star));
+    } else if (Array.isArray(val)) {
+      for (const item of val) leaves(item, star, out);
+    } else if (val !== null && typeof val === "object") {
+      for (const sub of Object.values(val as Record<string, unknown>)) leaves(sub, star, out);
+    }
+  };
+  const out: string[] = [];
+  const isSubpathMap =
+    exportsField !== null &&
+    typeof exportsField === "object" &&
+    !Array.isArray(exportsField) &&
+    Object.keys(exportsField).some((k) => k.startsWith("."));
+  if (!isSubpathMap) {
+    if (key === ".") leaves(exportsField, undefined, out);
+    return out;
+  }
+  for (const [pattern, target] of Object.entries(exportsField as Record<string, unknown>)) {
+    for (const k of keys) {
+      const star = pattern.indexOf("*");
+      if (star === -1) {
+        if (pattern === k) leaves(target, undefined, out);
+      } else {
+        const prefix = pattern.slice(0, star);
+        const suffix = pattern.slice(star + 1);
+        if (
+          k.length >= prefix.length + suffix.length &&
+          k.startsWith(prefix) &&
+          k.endsWith(suffix)
+        ) {
+          leaves(target, k.slice(prefix.length, k.length - suffix.length), out);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export async function loadNearestTsConfigPaths(
   startDir: string,
   fsOps: {
@@ -179,7 +228,11 @@ export async function loadNearestTsConfigPaths(
   const resolveExtendsSpec = async (
     fromConfigDir: string,
     extSpec: string,
-  ): Promise<{ readonly path: string | null; readonly isLocalRelative: boolean }> => {
+  ): Promise<{
+    readonly path: string | null;
+    readonly isLocalRelative: boolean;
+    readonly alternates?: readonly string[];
+  }> => {
     const isLocal =
       extSpec.startsWith(".") || extSpec.startsWith("/") || /^[A-Za-z]:[\\/]/.test(extSpec);
     if (isLocal) {
@@ -193,50 +246,55 @@ export async function loadNearestTsConfigPaths(
       return { path: null, isLocalRelative: true };
     }
 
-    // Package `extends` (e.g. `"@tsconfig/node22/tsconfig.json"`, `"@acme/tsconfig/base"`, `"@acme/tsconfig"`)
+    // Package `extends` (e.g. `"@tsconfig/node22/tsconfig.json"`, `"@acme/tsconfig/base"`, `"@acme/tsconfig"`).
+    // TypeScript, esbuild and other tools disagree on `exports` conditions and on the `tsconfig`
+    // field, so every file any of them can pick is a candidate: the first one gives the paths, and
+    // the JSX options of all of them are read.
     const { pkgName, subpath } = splitBarePackageSpec(extSpec);
+    const withJsonForms = (target: string): string[] =>
+      target.endsWith(".json")
+        ? [target]
+        : [target, `${target}.json`, pathOps.join(target, "tsconfig.json")];
     let searchDir = fromConfigDir;
-    for (let hop = 0; hop < 8; hop++) {
+    for (let hop = 0; hop < 64; hop++) {
       const nmPkgDir = pathOps.join(searchDir, "node_modules", pkgName);
-      if (subpath.length > 0) {
-        const subTarget = pathOps.join(nmPkgDir, subpath);
-        const candidates = subTarget.endsWith(".json")
-          ? [subTarget]
-          : [subTarget, `${subTarget}.json`, pathOps.join(subTarget, "tsconfig.json")];
-        for (const c of candidates) {
-          if (await isFileOk(c)) return { path: c, isLocalRelative: false };
-        }
-      } else {
-        const pkgJsonPath = pathOps.join(nmPkgDir, "package.json");
-        if (await isFileOk(pkgJsonPath)) {
-          try {
-            const pkgRaw = await fsOps.readFile(pkgJsonPath, "utf8");
-            const pkgObj = JSON.parse(stripJsonCommentsAndTrailingCommas(pkgRaw)) as {
-              readonly tsconfig?: unknown;
-              readonly exports?: unknown;
-            };
-            if (typeof pkgObj.tsconfig === "string") {
-              const target = pathOps.resolve(nmPkgDir, pkgObj.tsconfig);
-              if (await isFileOk(target)) return { path: target, isLocalRelative: false };
+      const pkgJsonPath = pathOps.join(nmPkgDir, "package.json");
+      const candidates: string[] = [];
+      let pkgFound = false;
+      if (await isFileOk(pkgJsonPath)) {
+        pkgFound = true;
+        try {
+          const pkgRaw = await fsOps.readFile(pkgJsonPath, "utf8");
+          const pkgObj = JSON.parse(stripJsonCommentsAndTrailingCommas(pkgRaw)) as {
+            readonly tsconfig?: unknown;
+            readonly exports?: unknown;
+          };
+          if (pkgObj.exports !== undefined && pkgObj.exports !== null) {
+            for (const target of extendsExportTargets(pkgObj.exports, subpath)) {
+              candidates.push(...withJsonForms(pathOps.resolve(nmPkgDir, target)));
             }
-            if (pkgObj.exports && typeof pkgObj.exports === "object") {
-              const expRec = pkgObj.exports as Record<string, unknown>;
-              for (const k of [".", "./tsconfig.json"]) {
-                if (typeof expRec[k] === "string") {
-                  const target = pathOps.resolve(nmPkgDir, expRec[k] as string);
-                  if (await isFileOk(target)) return { path: target, isLocalRelative: false };
-                }
-              }
-            }
-          } catch {
-            // fall through to tsconfig.json probe
           }
-          const defaultTsConfig = pathOps.join(nmPkgDir, "tsconfig.json");
-          if (await isFileOk(defaultTsConfig)) {
-            return { path: defaultTsConfig, isLocalRelative: false };
+          if (subpath.length === 0 && typeof pkgObj.tsconfig === "string") {
+            candidates.push(...withJsonForms(pathOps.resolve(nmPkgDir, pkgObj.tsconfig)));
           }
+        } catch {
+          configErrors.push(`unreadable package.json for extends "${extSpec}" in "${pkgJsonPath}"`);
         }
       }
+      if (subpath.length > 0) {
+        candidates.push(...withJsonForms(pathOps.join(nmPkgDir, subpath)));
+      } else {
+        candidates.push(pathOps.join(nmPkgDir, "tsconfig.json"));
+      }
+      const existing: string[] = [];
+      for (const c of candidates) {
+        if (!existing.includes(c) && (await isFileOk(c))) existing.push(c);
+      }
+      const [first, ...rest] = existing;
+      if (first !== undefined) {
+        return { path: first, isLocalRelative: false, alternates: rest };
+      }
+      if (pkgFound) break;
       const parent = pathOps.dirname(searchDir);
       if (parent === searchDir) break;
       searchDir = parent;
@@ -270,7 +328,14 @@ export async function loadNearestTsConfigPaths(
     depth: number,
     seenChain: ReadonlySet<string>,
   ): Promise<InheritedChainState | null> => {
-    if (depth > 10 || seenChain.has(configPath)) return null;
+    if (seenChain.has(configPath)) {
+      configErrors.push(`circular tsconfig extends through "${configPath}"`);
+      return null;
+    }
+    if (depth > 32) {
+      configErrors.push(`tsconfig extends chain deeper than 32 configs at "${configPath}"`);
+      return null;
+    }
     const nextSeen = new Set(seenChain);
     nextSeen.add(configPath);
 
@@ -317,10 +382,16 @@ export async function loadNearestTsConfigPaths(
         substituteConfigDir(extSpec, leafConfigDir),
       );
       if (resolvedExt.path === null) {
-        if (resolvedExt.isLocalRelative) {
-          configErrors.push(`unresolved relative extends "${extSpec}" in "${configPath}"`);
-        }
+        configErrors.push(
+          resolvedExt.isLocalRelative
+            ? `unresolved relative extends "${extSpec}" in "${configPath}"`
+            : `unresolved package extends "${extSpec}" in "${configPath}"`,
+        );
         continue;
+      }
+      for (const alternate of resolvedExt.alternates ?? []) {
+        // Read only for the options it sets (JSX factories, errors); the paths come from `path`.
+        await parseConfigChain(alternate, leafConfigDir, depth + 1, nextSeen);
       }
       const baseChain = await parseConfigChain(
         resolvedExt.path,

@@ -183,6 +183,13 @@ function jsxTransformReadings(
   ];
   for (const mode of automaticModes) variants.push([mode, {}]);
   const fragments = jsxConfig?.fragmentFactories ?? [];
+  // esbuild applies a lone `jsxFragmentFactory` with the default factory.
+  for (const fragment of fragments) {
+    variants.push([
+      ts.JsxEmit.React,
+      { jsxFactory: "React.createElement", jsxFragmentFactory: fragment },
+    ]);
+  }
   for (const factory of jsxConfig?.factories ?? []) {
     variants.push([ts.JsxEmit.React, { jsxFactory: factory }]);
     for (const fragment of fragments) {
@@ -199,6 +206,61 @@ function jsxTransformReadings(
     readings.push({ file: outName, source: out.outputText });
   }
   return readings;
+}
+
+interface TsCommentNodeLike {
+  readonly kind: number;
+  readonly pos: number;
+  getChildren(sf: unknown): readonly TsCommentNodeLike[];
+}
+
+/**
+ * True when a comment of `source` holds a JSX pragma. esbuild and Babel read pragmas from every
+ * comment, so each comment is checked; strings, templates and JSX text are not comments. Every
+ * comment is leading trivia of some token, so the leading trivia of each leaf token is read.
+ * Fail-closed: a parser failure counts as a pragma.
+ */
+function hasJsxPragmaComment(ts: TsModuleLike, fileName: string, source: string): boolean {
+  if (!JSX_PRAGMA_RE.test(source)) return false;
+  const api = ts as unknown as {
+    createSourceFile?: (f: string, t: string, target: number, setParents: boolean) => unknown;
+    getLeadingCommentRanges?: (
+      text: string,
+      pos: number,
+    ) => readonly { readonly pos: number; readonly end: number }[] | undefined;
+    SyntaxKind?: { readonly JsxText?: number };
+  };
+  const jsxTextKind = api.SyntaxKind?.JsxText;
+  if (!api.createSourceFile || !api.getLeadingCommentRanges || jsxTextKind === undefined) {
+    return true;
+  }
+  const getRanges = api.getLeadingCommentRanges;
+  try {
+    const sf = api.createSourceFile(
+      fileName,
+      source,
+      ts.ScriptTarget.ESNext,
+      true,
+    ) as TsCommentNodeLike;
+    const seen = new Set<number>();
+    const stack: TsCommentNodeLike[] = [sf];
+    while (stack.length > 0) {
+      const node = stack.pop() as TsCommentNodeLike;
+      const children = node.getChildren(sf);
+      if (children.length > 0) {
+        for (const child of children) stack.push(child);
+        continue;
+      }
+      if (node.kind === jsxTextKind || seen.has(node.pos)) continue;
+      seen.add(node.pos);
+      for (const range of getRanges(source, node.pos) ?? []) {
+        if (JSX_PRAGMA_RE.test(source.slice(range.pos, range.end))) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 const PRAGMA_REASON =
@@ -253,7 +315,7 @@ export function runtimeReadingsOf(
         return { ok: false, reason: "TypeScript source refused: JSX transform failed" };
       }
       const [classicReading] = jsxReadings;
-      if (classicReading?.source !== checked.outputText && JSX_PRAGMA_RE.test(source)) {
+      if (classicReading?.source !== checked.outputText && hasJsxPragmaComment(ts, lower, source)) {
         return { ok: false, reason: PRAGMA_REASON };
       }
       readings.push(...jsxReadings);
@@ -305,7 +367,7 @@ export function runtimeReadingsOf(
   if (!isJsx && !hasJsx) {
     return { ok: true, readings: [{ file, source }] };
   }
-  if (hasJsx && JSX_PRAGMA_RE.test(source)) {
+  if (hasJsx && hasJsxPragmaComment(ts, jsxName, source)) {
     return { ok: false, reason: PRAGMA_REASON };
   }
   return { ok: true, readings: [{ file, source }, ...jsxReadings] };

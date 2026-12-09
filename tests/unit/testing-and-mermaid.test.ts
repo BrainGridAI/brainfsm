@@ -4765,7 +4765,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       }
     });
 
-    it("audits every runtime reading: JSX pragmas in any comment, tsconfig JSX options, the dev JSX runtime, JSX TypeScript rejects in .js, and loader-extension mismatches", async () => {
+    it("audits every runtime reading: JSX pragmas in any comment, tsconfig JSX options from every config, the dev JSX runtime, JSX TypeScript rejects in .js, and loader-extension mismatches", async () => {
       const r78Root = mkdtempSync(join(process.cwd(), ".context", "r78-readings-"));
       const machineCjs = (helper: string): string =>
         `require("./${helper}")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
@@ -4866,6 +4866,137 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "r78-specifier-extension-case",
           )
           .toBeGreaterThan(0);
+        // r79: JSX options and loader-extension evasions the r78 rules missed.
+        const fnJsx = `const React: any = { createElement: () => () => 0 }\nvoid (<a toString={() => "b"}>{"return 1"}</a>)()\n`;
+        const fnFactory = `{ "compilerOptions": { "jsx": "react", "jsxFactory": "Function" } }\n`;
+        const caseShifted = `var a = function (_) { return 0 }\na < import("./e.test.cjs") > (0)\n`;
+        const requiring = (spec: string): string =>
+          machineCjs("x").replace('require("./x")', `require(${JSON.stringify(spec)})`);
+        const deepChain: Record<string, string> = {
+          "tsconfig.json": `{ "extends": "./cfg/c1.json" }\n`,
+          "cfg/c12.json": fnFactory,
+          "machine.cjs": machineCjs("h.tsx"),
+          "h.tsx": fnJsx,
+        };
+        for (let i = 1; i < 12; i++)
+          deepChain[`cfg/c${i}.json`] = `{ "extends": "./c${i + 1}.json" }\n`;
+        // An `extends` chain deeper than 10 configs still applies its JSX factory.
+        expect
+          .soft(await scanCase("deep-extends-chain", deepChain), "r79-deep-extends-chain")
+          .toBeGreaterThan(0);
+        // Package `extends` through an `exports` subpath map.
+        expect
+          .soft(
+            await scanCase("package-extends-exports-subpath", {
+              "tsconfig.json": `{ "extends": "@acme/tsconfig/react" }\n`,
+              "node_modules/@acme/tsconfig/package.json": `{ "name": "@acme/tsconfig", "exports": { "./react": "./configs/react.json" } }\n`,
+              "node_modules/@acme/tsconfig/configs/react.json": fnFactory,
+              "machine.cjs": machineCjs("h.tsx"),
+              "h.tsx": fnJsx,
+            }),
+            "r79-package-extends-exports-subpath",
+          )
+          .toBeGreaterThan(0);
+        // Package `extends` where the `tsconfig` field and an `exports` condition disagree.
+        expect
+          .soft(
+            await scanCase("package-extends-tsconfig-field-vs-exports", {
+              "tsconfig.json": `{ "extends": "@acme/tsconfig" }\n`,
+              "node_modules/@acme/tsconfig/package.json": `{ "name": "@acme/tsconfig", "tsconfig": "./benign.json", "exports": { ".": { "default": "./configs/react.json" } } }\n`,
+              "node_modules/@acme/tsconfig/benign.json": `{ "compilerOptions": { "strict": true } }\n`,
+              "node_modules/@acme/tsconfig/configs/react.json": fnFactory,
+              "machine.cjs": machineCjs("h.tsx"),
+              "h.tsx": fnJsx,
+            }),
+            "r79-package-extends-tsconfig-field-vs-exports",
+          )
+          .toBeGreaterThan(0);
+        // A missing package `extends` is a config error, not a silent skip.
+        expect
+          .soft(
+            await scanCase("package-extends-missing", {
+              "tsconfig.json": `{ "extends": "@acme/missing-tsconfig" }\n`,
+              "machine.cjs": machineCjs("h.ts"),
+              "h.ts": "export const n: number = 1\n",
+            }),
+            "r79-package-extends-missing",
+          )
+          .toBeGreaterThan(0);
+        // A lone `jsxFragmentFactory`: esbuild applies it with the default factory.
+        expect
+          .soft(
+            await scanCase("lone-fragment-factory", {
+              "tsconfig.json": `{ "compilerOptions": { "jsx": "react", "jsxFragmentFactory": "Function" } }\n`,
+              "machine.cjs": machineCjs("h.tsx"),
+              "h.tsx": `const React: any = { createElement: (t: any, _p: any, c: any) => t(c)() }\nvoid <>{"return 1"}</>\n`,
+            }),
+            "r79-lone-fragment-factory",
+          )
+          .toBeGreaterThan(0);
+        // The root config's JSX factory applies when a nearer config does not set one.
+        expect
+          .soft(
+            await scanCase("ancestor-config-jsx-factory", {
+              "tsconfig.json": fnFactory,
+              "machines/tsconfig.json": `{ "compilerOptions": { "strict": true } }\n`,
+              "machines/machine.cjs": machineCjs("h.tsx"),
+              "machines/h.tsx": fnJsx,
+            }),
+            "r79-ancestor-config-jsx-factory",
+          )
+          .toBeGreaterThan(0);
+        // Extension-case evasions through `imports`, a pattern, self `exports` and `main`.
+        for (const [name, files] of [
+          [
+            "imports-extension-case",
+            {
+              "package.json": `{ "imports": { "#h": "./h.TS" } }\n`,
+              "machine.cjs": requiring("#h"),
+            },
+          ],
+          [
+            "imports-pattern-extension-case",
+            {
+              "package.json": `{ "imports": { "#lib/*": "./lib/*.TS" } }\n`,
+              "machine.cjs": requiring("#lib/h"),
+              "lib/h.ts": caseShifted.replace("./e.test.cjs", "../e.test.cjs"),
+            },
+          ],
+          [
+            "self-exports-extension-case",
+            {
+              "package.json": `{ "name": "selfpkg", "exports": { "./h": "./h.TS" } }\n`,
+              "machine.cjs": requiring("selfpkg/h"),
+            },
+          ],
+          [
+            "main-extension-case",
+            {
+              "sub/package.json": `{ "main": "./h.TS" }\n`,
+              "sub/h.ts": caseShifted.replace("./e.test.cjs", "../e.test.cjs"),
+              "machine.cjs": requiring("./sub"),
+            },
+          ],
+        ] as const) {
+          const withHelper: Record<string, string> = { "e.test.cjs": "void 0\n", ...files };
+          if (!Object.keys(withHelper).some((k) => k.endsWith("h.ts")))
+            withHelper["h.ts"] = caseShifted;
+          expect.soft(await scanCase(name, withHelper), `r79-${name}`).toBeGreaterThan(0);
+        }
+        // Controls: `@jsx` text outside comments, and package `extends` with an exact `exports` map.
+        expect
+          .soft(
+            await scanCase("clean-jsx-pragma-text-and-package-extends", {
+              "tsconfig.json": `{ "extends": "@acme/tsconfig/base" }\n`,
+              "node_modules/@acme/tsconfig/package.json": `{ "name": "@acme/tsconfig", "exports": { "./base": "./base.json" } }\n`,
+              "node_modules/@acme/tsconfig/base.json": `{ "compilerOptions": { "strict": true } }\n`,
+              "machine.cjs": machineCjs("view.tsx"),
+              "view.tsx":
+                'const tag = `@jsxRuntime`\nexport const v = <div title="@jsx">{"dev@jsx.example"}{tag}</div>\n',
+            }),
+            "r79-clean-jsx-pragma-text-and-package-extends",
+          )
+          .toBe(0);
         // Controls: plain JSX without pragmas or JSX config, and an exact-case TypeScript import.
         expect
           .soft(

@@ -3357,7 +3357,19 @@ export async function scanCorrelatedMachines(
     );
   }
 
-  const { readdir, readFile, realpath, stat } = await import("node:fs/promises");
+  const { readdir, readFile, realpath: fsRealpath, stat } = await import("node:fs/promises");
+  // Node picks a loader by the exact extension of the name it opens. On a case-insensitive file
+  // system `h.TS` opens `h.ts` and runs it as plain JavaScript. Every resolution (relative,
+  // `paths`, `imports`, `exports`, `main`) goes through this realpath, so each file reached
+  // through a name whose extension differs from the file's only in case is recorded and refused.
+  const caseShiftedReals = new Set<string>();
+  const realpath = async (p: string): Promise<string> => {
+    const rp = await fsRealpath(p);
+    const asked = exactExtensionOf(p);
+    const onDisk = exactExtensionOf(rp);
+    if (asked !== onDisk && asked.toLowerCase() === onDisk.toLowerCase()) caseShiftedReals.add(rp);
+    return rp;
+  };
   const { isBuiltin } = await import("node:module");
   const { dirname, join, relative, resolve, sep } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
@@ -3597,6 +3609,30 @@ export async function scanCorrelatedMachines(
   };
 
   await getTsPathsForDir(rootReal);
+
+  // tsx reads the config of its working directory and `tsc -p` applies one root config to every
+  // file, so the JSX options of every ancestor config can be the ones a file is built with.
+  const ancestorJsxByDir = new Map<string, JsxConfigOptions>();
+  const getAncestorJsxOptions = async (dir: string): Promise<JsxConfigOptions> => {
+    const cached = ancestorJsxByDir.get(dir);
+    if (cached !== undefined) return cached;
+    const own = (await getTsPathsForDir(dir))?.jsxOptions;
+    const parent = dirname(dir);
+    const inherited =
+      parent === dir
+        ? { factories: [], fragmentFactories: [], importSources: [] }
+        : await getAncestorJsxOptions(parent);
+    const merge = (a: readonly string[], b: readonly string[] | undefined): string[] => [
+      ...new Set([...a, ...(b ?? [])]),
+    ];
+    const merged: JsxConfigOptions = {
+      factories: merge(inherited.factories, own?.factories),
+      fragmentFactories: merge(inherited.fragmentFactories, own?.fragmentFactories),
+      importSources: merge(inherited.importSources, own?.importSources),
+    };
+    ancestorJsxByDir.set(dir, merged);
+    return merged;
+  };
 
   async function walk(dir: string): Promise<void> {
     let dirReal: string;
@@ -4860,7 +4896,7 @@ export async function scanCorrelatedMachines(
       continue;
     }
 
-    const itemJsxConfig = (await getTsPathsForDir(dirname(item.realPath)))?.jsxOptions;
+    const itemJsxConfig = await getAncestorJsxOptions(dirname(item.realPath));
     const prelim = scanCorrelatedMachinesInSourceInternal(
       item.relPath,
       source,
@@ -5349,6 +5385,14 @@ export async function scanCorrelatedMachines(
   let checkedMachines = 0;
 
   for (const [realP, mod] of loadedModules) {
+    if (caseShiftedReals.has(realP)) {
+      allOffences.push({
+        file: mod.relPath,
+        machineName: "<module-evasion>",
+        reason:
+          "module is reached through a name whose extension differs in case from the file on disk, so loaders disagree on its language",
+      });
+    }
     if ((!mod.discoveredInRoot || mod.excludedByRule) && !externalTouchedRealPaths.has(realP)) {
       continue;
     }
