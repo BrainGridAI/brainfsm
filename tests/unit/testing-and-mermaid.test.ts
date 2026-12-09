@@ -4766,7 +4766,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     });
 
     it("audits every runtime reading: JSX pragmas in any comment, tsconfig JSX options from every config, the dev JSX runtime, JSX TypeScript rejects in .js, and loader-extension mismatches", async () => {
+      mkdirSync(join(process.cwd(), ".context"), { recursive: true });
       const r78Root = mkdtempSync(join(process.cwd(), ".context", "r78-readings-"));
+      const reasonsByCase = new Map<string, readonly string[]>();
       const machineCjs = (helper: string): string =>
         `require("./${helper}")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
       const evil =
@@ -4788,6 +4790,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         mkdirSync(join(scanDir, "node_modules"), { recursive: true });
         symlinkSync(process.cwd(), join(scanDir, "node_modules", "brainfsm"));
         const res = await scanCorrelatedMachines({ rootDir: scanDir });
+        reasonsByCase.set(
+          name,
+          res.offences.map((o) => o.reason),
+        );
         return res.offences.length;
       };
       try {
@@ -5102,6 +5108,44 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "r80-clean-jsx-lookalike-and-json",
           )
           .toBe(0);
+        // Each exploit case is refused for its own reason, not for an unrelated offence.
+        const fnFactoryReason = /dynamic "Function"/;
+        const caseShiftReason = /extension differs in case/;
+        const leakReason = /module\.parent/;
+        for (const [name, reason] of [
+          ["pragma-line-comment", /`@jsx` pragma/],
+          ["js-jsx-typescript-rejects", /parses neither as plain JavaScript nor as JSX/],
+          ["dev-jsx-runtime", leakReason],
+          ["tsconfig-jsx-factory", fnFactoryReason],
+          ["symlink-extension-mismatch", /realpath have different extensions/],
+          ["specifier-extension-case", /differs in extension case/],
+          ["deep-extends-chain", fnFactoryReason],
+          ["package-extends-exports-subpath", fnFactoryReason],
+          ["package-extends-tsconfig-field-vs-exports", fnFactoryReason],
+          ["package-extends-missing", /unresolved package extends/],
+          ["lone-fragment-factory", fnFactoryReason],
+          ["ancestor-config-jsx-factory", fnFactoryReason],
+          ["imports-extension-case", caseShiftReason],
+          ["imports-pattern-extension-case", caseShiftReason],
+          ["self-exports-extension-case", caseShiftReason],
+          ["main-extension-case", caseShiftReason],
+          ["pragma-trailing-comment", /`@jsx` pragma/],
+          ["pragma-type-position-comment", /`@jsx` pragma/],
+          ["json-extension-case", caseShiftReason],
+          ["esm-asset-import", leakReason],
+          ["config-includes-outside-dir", fnFactoryReason],
+          ["package-extends-paths-disagree", /different paths or baseUrl/],
+          ["esm-asset-default-import", leakReason],
+          ["esm-asset-namespace-import", leakReason],
+          ["esm-asset-json-attribute", leakReason],
+        ] as const) {
+          expect
+            .soft(
+              (reasonsByCase.get(name) ?? []).some((r) => reason.test(r)),
+              `reason-${name}: ${(reasonsByCase.get(name) ?? []).join(" | ")}`,
+            )
+            .toBe(true);
+        }
         // Controls: plain JSX without pragmas or JSX config, and an exact-case TypeScript import.
         expect
           .soft(

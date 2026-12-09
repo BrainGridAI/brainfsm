@@ -265,8 +265,20 @@ function hasJsxPragmaComment(ts: TsModuleLike, fileName: string, source: string)
         leaves.push(node);
       }
     }
-    const inJsxText = (pos: number): boolean =>
-      jsxTextSpans.some(([start, end]) => pos >= start && pos < end);
+    // JSX text spans never overlap, so after sorting one binary search answers each range.
+    jsxTextSpans.sort((a, b) => a[0] - b[0]);
+    const inJsxText = (pos: number): boolean => {
+      let lo = 0;
+      let hi = jsxTextSpans.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const span = jsxTextSpans[mid] as readonly [number, number];
+        if (pos < span[0]) hi = mid - 1;
+        else if (pos >= span[1]) lo = mid + 1;
+        else return true;
+      }
+      return false;
+    };
     const seen = new Set<number>();
     for (const leaf of leaves) {
       for (const range of [
@@ -287,7 +299,28 @@ function hasJsxPragmaComment(ts: TsModuleLike, fileName: string, source: string)
 const PRAGMA_REASON =
   "JSX source refused: a `@jsx` pragma comment is read differently by TypeScript, esbuild and Babel";
 
+const READINGS_CACHE_LIMIT = 256;
+const readingsCache = new Map<string, RuntimeReadingsResult>();
+
+/**
+ * The runtime readings of `file`. A scan asks for the same module more than once (preliminary
+ * scan, final scan, import-graph audit), so results are cached by name, JSX options and source.
+ */
 export function runtimeReadingsOf(
+  file: string,
+  source: string,
+  jsxConfig?: JsxConfigOptions,
+): RuntimeReadingsResult {
+  const key = `${file}\0${JSON.stringify(jsxConfig ?? null)}\0${source}`;
+  const cached = readingsCache.get(key);
+  if (cached !== undefined) return cached;
+  const result = computeRuntimeReadings(file, source, jsxConfig);
+  if (readingsCache.size >= READINGS_CACHE_LIMIT) readingsCache.clear();
+  readingsCache.set(key, result);
+  return result;
+}
+
+function computeRuntimeReadings(
   file: string,
   source: string,
   jsxConfig?: JsxConfigOptions,
@@ -299,7 +332,24 @@ export function runtimeReadingsOf(
   }
   const ts = loadTypeScript();
   if (!ts) {
-    if (!isTs && !isJsx) return { ok: true, readings: [{ file, source }] };
+    if (!isTs && !isJsx) {
+      // Without TypeScript no JSX transform can be audited, so a `.js` file passes only when it
+      // lexes as plain JavaScript and its code holds no closing tag, self-closing tag or fragment.
+      const plain = lexTypeScriptNonCode(source, {
+        jsx: false,
+        htmlComments: true,
+        ts: false,
+        cjs: /\.cjs$/i.test(file),
+      });
+      if (plain.ok && !/<\/|\/>|<>/.test(plain.code)) {
+        return { ok: true, readings: [{ file, source }] };
+      }
+      return {
+        ok: false,
+        reason:
+          "JavaScript source refused: it may hold JSX, and the optional peer `typescript` (>= 5.4) is required to audit JSX transforms",
+      };
+    }
     return {
       ok: false,
       reason:
@@ -380,6 +430,14 @@ export function runtimeReadingsOf(
     return { ok: true, readings: [{ file, source }] };
   }
   const jsName = isJsx ? file.replace(JSX_EXT_RE, ".js") : file;
+  if (!isJsx) {
+    // A `.js` file whose classic transform equals its preserved output holds no JSX: the raw
+    // reading is its only runtime reading, so the other transforms are not paid for.
+    const classic = transpile(ts, jsxName, source, ts.JsxEmit.React);
+    if (classic !== null && classic.outputText === preserved.outputText) {
+      return { ok: true, readings: [{ file, source }] };
+    }
+  }
   const jsxReadings = jsxTransformReadings(ts, jsxName, source, jsName, jsxConfig);
   if (!jsxReadings) {
     return { ok: false, reason: "JSX source refused: JSX transform failed" };

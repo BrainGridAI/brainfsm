@@ -1000,7 +1000,9 @@ export async function resolvePathAliasOrSubpathSpecifier(
       for (const entry of matchedMappings) {
         for (const targetTpl of entry.m.targets) {
           const candidateTarget =
-            entry.wildcardValue !== null ? targetTpl.replace("*", entry.wildcardValue) : targetTpl;
+            entry.wildcardValue !== null
+              ? targetTpl.replace("*", () => entry.wildcardValue as string)
+              : targetTpl;
           const foundList = await probeAllModuleFileCandidates(
             candidateTarget,
             statFn,
