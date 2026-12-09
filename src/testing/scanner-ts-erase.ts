@@ -1,14 +1,24 @@
 /**
- * TypeScript type erasure for the correlation scanner.
+ * Runtime readings of one source file for the correlation scanner.
  *
- * The scanner audits runtime code. For a TypeScript source it must know which tokens are types
- * (erased at build time) and which are runtime code. A token-level guess at that boundary is
- * unsound: every round of adversarial review found a new shape where runtime code was read as a
- * type and skipped (FSM-1 r60 to r75). So the scanner no longer guesses. TypeScript's own parser
- * erases the types, and the scanner audits the emitted JavaScript with its JavaScript rules.
+ * The scanner audits runtime code. A TypeScript or JSX source is not runtime code: a build step or
+ * a loader turns it into JavaScript first, and the scanner must audit that JavaScript. A
+ * token-level guess at which tokens survive is unsound: every round of adversarial review found a
+ * new shape where runtime code was read as a type and skipped (FSM-1 r60 to r75). So the scanner
+ * no longer guesses. TypeScript's own compiler produces each JavaScript a runtime can execute (a
+ * "reading"), and the scanner audits every reading with its JavaScript rules.
  *
- * `typescript` is an optional peer of `brainfsm`. It is required only to scan `.ts`, `.tsx`,
- * `.mts` and `.cts` files; without it every TypeScript file fails closed.
+ * Readings per file (extension case matters, because Node picks its loader by exact extension):
+ * - `.ts`, `.mts`, `.cts`: the type-erased JavaScript.
+ * - `.tsx`: the classic JSX transform (honors `@jsx`, so tag names and factories become calls)
+ *   and the automatic JSX transform (honors `@jsxImportSource`, so the runtime import is visible).
+ * - `.jsx`, and `.js`/`.mjs`/`.cjs` that contain JSX: the raw source plus both JSX transforms,
+ *   because bundlers compile JSX in those files.
+ * - A TypeScript extension that is not lowercase (`h.TS`): also the raw source as JavaScript,
+ *   because Node runs it without type stripping.
+ *
+ * `typescript` is an optional peer of `brainfsm`. It is required to scan TypeScript and `.jsx`
+ * files; without it those files fail closed.
  */
 
 interface TsDiagnosticLike {
@@ -32,7 +42,11 @@ interface TsModuleLike {
   ) => TsTranspileOutputLike;
   readonly ModuleKind: { readonly Preserve?: number };
   readonly ScriptTarget: { readonly ESNext: number };
-  readonly JsxEmit: { readonly Preserve: number };
+  readonly JsxEmit: {
+    readonly Preserve: number;
+    readonly React: number;
+    readonly ReactJSX?: number;
+  };
 }
 
 type RequireLike = (id: string) => unknown;
@@ -58,7 +72,9 @@ function loadTypeScript(): TsModuleLike | null {
       typeof mod.transpileModule === "function" &&
       typeof mod.ModuleKind?.Preserve === "number" &&
       typeof mod.ScriptTarget?.ESNext === "number" &&
-      typeof mod.JsxEmit?.Preserve === "number"
+      typeof mod.JsxEmit?.Preserve === "number" &&
+      typeof mod.JsxEmit?.React === "number" &&
+      typeof mod.JsxEmit?.ReactJSX === "number"
     ) {
       cachedTs = mod as TsModuleLike;
     }
@@ -68,80 +84,161 @@ function loadTypeScript(): TsModuleLike | null {
   return cachedTs;
 }
 
-const TS_TO_JS_EXT: readonly (readonly [RegExp, string])[] = [
-  [/\.mts$/i, ".mjs"],
-  [/\.cts$/i, ".cjs"],
-  [/\.tsx$/i, ".jsx"],
-  [/\.ts$/i, ".js"],
-];
+const TS_EXT_RE = /\.(?:[cm]?ts|tsx)$/i;
+const EXACT_TS_EXT_RE = /\.(?:[cm]?ts|tsx)$/;
+const JSX_EXT_RE = /\.jsx$/i;
+const JS_EXT_RE = /\.[cm]?js$/i;
 
-export function isTypeScriptSourceFile(file: string): boolean {
-  return /\.(?:[cm]?ts|tsx)$/i.test(file);
+/** True for every file whose readings differ from its raw source text. */
+export function needsRuntimeReadings(file: string, source: string): boolean {
+  return (
+    TS_EXT_RE.test(file) || JSX_EXT_RE.test(file) || (JS_EXT_RE.test(file) && source.includes("<"))
+  );
 }
 
-export type TypeErasureResult =
-  | { readonly ok: true; readonly jsFile: string; readonly jsSource: string }
+export interface RuntimeReading {
+  /** A name with a lowercase JavaScript extension that the JavaScript rules key on. */
+  readonly file: string;
+  readonly source: string;
+}
+
+export type RuntimeReadingsResult =
+  | { readonly ok: true; readonly readings: readonly RuntimeReading[] }
   | { readonly ok: false; readonly reason: string };
 
-/**
- * Erase the types of one TypeScript source. The emitted file keeps ESM syntax, JSX, class
- * fields and every runtime expression; only type syntax is removed. Any syntax diagnostic fails
- * closed, because a source TypeScript cannot parse has no single runtime reading.
- */
-export function eraseTypeScriptTypes(file: string, source: string): TypeErasureResult {
-  const ts = loadTypeScript();
-  if (!ts) {
-    return {
-      ok: false,
-      reason:
-        "TypeScript source refused: the optional peer `typescript` (>= 5.4) is required to scan .ts, .tsx, .mts and .cts files",
-    };
-  }
-  let jsFile = file;
-  for (const [re, ext] of TS_TO_JS_EXT) {
-    if (re.test(file)) {
-      jsFile = file.replace(re, ext);
-      break;
-    }
-  }
-  let out: TsTranspileOutputLike;
+const BASE_OPTIONS: Readonly<Record<string, unknown>> = {
+  isolatedModules: true,
+  verbatimModuleSyntax: true,
+  useDefineForClassFields: true,
+  experimentalDecorators: false,
+  removeComments: true,
+  sourceMap: false,
+  inlineSourceMap: false,
+  noEmitHelpers: true,
+  importHelpers: false,
+};
+
+function transpile(
+  ts: TsModuleLike,
+  tsFileName: string,
+  source: string,
+  jsx: number,
+): TsTranspileOutputLike | null {
   try {
-    out = ts.transpileModule(source, {
-      fileName: file,
+    return ts.transpileModule(source, {
+      fileName: tsFileName,
       reportDiagnostics: true,
       compilerOptions: {
+        ...BASE_OPTIONS,
         module: ts.ModuleKind.Preserve,
         target: ts.ScriptTarget.ESNext,
-        jsx: ts.JsxEmit.Preserve,
-        isolatedModules: true,
-        verbatimModuleSyntax: true,
-        useDefineForClassFields: true,
-        experimentalDecorators: false,
-        removeComments: true,
-        sourceMap: false,
-        inlineSourceMap: false,
-        noEmitHelpers: true,
-        importHelpers: false,
+        jsx,
       },
     });
   } catch {
-    return { ok: false, reason: "TypeScript source refused: type erasure failed" };
+    return null;
   }
-  if (out.diagnostics && out.diagnostics.length > 0) {
+}
+
+/** Replace the extension of `file` with `ext`, keeping the rest of the path. */
+function withExt(file: string, re: RegExp, ext: string): string {
+  return file.replace(re, ext);
+}
+
+function jsTwinOf(file: string): string {
+  if (/\.mts$/i.test(file)) return withExt(file, /\.mts$/i, ".mjs");
+  if (/\.cts$/i.test(file)) return withExt(file, /\.cts$/i, ".cjs");
+  if (/\.tsx$/i.test(file)) return withExt(file, /\.tsx$/i, ".js");
+  return withExt(file, /\.ts$/i, ".js");
+}
+
+export function runtimeReadingsOf(file: string, source: string): RuntimeReadingsResult {
+  const isTs = TS_EXT_RE.test(file);
+  const isJsx = JSX_EXT_RE.test(file);
+  if (!isTs && !isJsx && !(JS_EXT_RE.test(file) && source.includes("<"))) {
+    return { ok: true, readings: [{ file, source }] };
+  }
+  const ts = loadTypeScript();
+  if (!ts) {
+    if (!isTs && !isJsx) return { ok: true, readings: [{ file, source }] };
     return {
       ok: false,
       reason:
-        "TypeScript source refused: TypeScript reports syntax errors, so its runtime code is ambiguous",
+        "TypeScript or JSX source refused: the optional peer `typescript` (>= 5.4) is required to scan .ts, .tsx, .mts, .cts and .jsx files",
     };
   }
-  if (source.includes("<!--") && hasHtmlOpenCommentOperator(ts, file, source)) {
-    return {
-      ok: false,
-      reason:
-        "TypeScript source refused: `<!--` is a comparison to TypeScript but an HTML comment to Script-goal and esbuild runtimes",
-    };
+  const reactJsx = ts.JsxEmit.ReactJSX ?? ts.JsxEmit.React;
+
+  if (isTs) {
+    const lower = file.replace(TS_EXT_RE, (m) => m.toLowerCase());
+    const isTsx = /\.tsx$/.test(lower);
+    const checked = transpile(ts, lower, source, ts.JsxEmit.Preserve);
+    if (!checked) {
+      return { ok: false, reason: "TypeScript source refused: type erasure failed" };
+    }
+    if (checked.diagnostics && checked.diagnostics.length > 0) {
+      return {
+        ok: false,
+        reason:
+          "TypeScript source refused: TypeScript reports syntax errors, so its runtime code is ambiguous",
+      };
+    }
+    if (source.includes("<!--") && hasHtmlOpenCommentOperator(ts, lower, source)) {
+      return {
+        ok: false,
+        reason:
+          "TypeScript source refused: `<!--` is a comparison to TypeScript but an HTML comment to Script-goal and esbuild runtimes",
+      };
+    }
+    const twin = jsTwinOf(file);
+    const readings: RuntimeReading[] = [];
+    if (isTsx) {
+      for (const mode of [ts.JsxEmit.React, reactJsx]) {
+        const out = transpile(ts, lower, source, mode);
+        if (!out) return { ok: false, reason: "TypeScript source refused: JSX transform failed" };
+        readings.push({ file: twin, source: out.outputText });
+      }
+    } else {
+      readings.push({ file: twin, source: checked.outputText });
+    }
+    if (!EXACT_TS_EXT_RE.test(file)) {
+      // Node picks loaders by exact extension, so `h.TS` runs as plain JavaScript.
+      readings.push({ file: `${file}.js`, source });
+    }
+    return { ok: true, readings };
   }
-  return { ok: true, jsFile, jsSource: out.outputText };
+
+  // JavaScript that may hold JSX: keep the raw reading and add both JSX transforms.
+  const jsxName = isJsx ? file.replace(JSX_EXT_RE, ".jsx") : `${file}.jsx`;
+  const preserved = transpile(ts, jsxName, source, ts.JsxEmit.Preserve);
+  const parses = preserved !== null && (preserved.diagnostics?.length ?? 0) === 0;
+  if (!parses) {
+    if (isJsx) {
+      return {
+        ok: false,
+        reason:
+          "JSX source refused: TypeScript reports syntax errors, so its runtime code is ambiguous",
+      };
+    }
+    return { ok: true, readings: [{ file, source }] };
+  }
+  const classic = transpile(ts, jsxName, source, ts.JsxEmit.React);
+  const automatic = transpile(ts, jsxName, source, reactJsx);
+  if (!classic || !automatic) {
+    return { ok: false, reason: "JSX source refused: JSX transform failed" };
+  }
+  if (!isJsx && classic.outputText === preserved.outputText) {
+    return { ok: true, readings: [{ file, source }] };
+  }
+  const jsName = isJsx ? file.replace(JSX_EXT_RE, ".js") : file;
+  return {
+    ok: true,
+    readings: [
+      { file, source },
+      { file: jsName, source: classic.outputText },
+      { file: jsName, source: automatic.outputText },
+    ],
+  };
 }
 
 interface TsNodeLike {

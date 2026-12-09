@@ -49,7 +49,7 @@ import {
   tokenizeCleanCode,
   tokenStringValue,
 } from "./scanner-tokens.js";
-import { eraseTypeScriptTypes, isTypeScriptSourceFile } from "./scanner-ts-erase.js";
+import { needsRuntimeReadings, runtimeReadingsOf } from "./scanner-ts-erase.js";
 import {
   type EnclosingSelfPackage,
   loadNearestTsConfigPaths,
@@ -854,7 +854,7 @@ function scanCorrelatedMachinesInSourceInternal(
   disableCjsExportsTrust = false,
   skipLexicalSelfRequire = false,
 ): InternalCorrelatedMachinesScanReport {
-  if (!isTypeScriptSourceFile(file)) {
+  if (!needsRuntimeReadings(file, source)) {
     return scanJsCorrelatedMachinesInSource(
       file,
       source,
@@ -864,24 +864,44 @@ function scanCorrelatedMachinesInSourceInternal(
       skipLexicalSelfRequire,
     );
   }
-  const erased = eraseTypeScriptTypes(file, source);
-  if (!erased.ok) {
+  const readings = runtimeReadingsOf(file, source);
+  if (!readings.ok) {
     return {
       checkedMachines: 0,
-      offences: [{ file, machineName: "<typescript>", reason: erased.reason }],
+      offences: [{ file, machineName: "<typescript>", reason: readings.reason }],
     };
   }
-  const report = scanJsCorrelatedMachinesInSource(
-    erased.jsFile,
-    erased.jsSource,
-    knownMachineSpecifiers,
-    directBrainfsmSpecifiers,
-    disableCjsExportsTrust,
-    skipLexicalSelfRequire,
-  );
+  // Audit every JavaScript a runtime can execute for this file and keep the union of offences.
+  let checkedMachines = 0;
+  const offences: CorrelationOffenceRecord[] = [];
+  const seen = new Set<string>();
+  const local = new Set<string>();
+  const bare = new Set<string>();
+  for (const reading of readings.readings) {
+    const report = scanJsCorrelatedMachinesInSource(
+      reading.file,
+      reading.source,
+      knownMachineSpecifiers,
+      directBrainfsmSpecifiers,
+      disableCjsExportsTrust,
+      skipLexicalSelfRequire,
+    );
+    checkedMachines = Math.max(checkedMachines, report.checkedMachines);
+    for (const o of report.offences) {
+      const mapped = o.file === reading.file ? { ...o, file } : o;
+      const key = `${mapped.file}\0${mapped.machineName}\0${mapped.reason}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      offences.push(mapped);
+    }
+    for (const spec of report.localModuleSpecifiers ?? []) local.add(spec);
+    for (const spec of report.bareModuleSpecifiers ?? []) bare.add(spec);
+  }
   return {
-    ...report,
-    offences: report.offences.map((o) => (o.file === erased.jsFile ? { ...o, file } : o)),
+    checkedMachines,
+    offences,
+    localModuleSpecifiers: [...local],
+    bareModuleSpecifiers: [...bare],
   };
 }
 
@@ -5126,59 +5146,59 @@ export async function scanCorrelatedMachines(
       directBrainfsmRealPaths.add(realP);
       continue;
     }
-    // TypeScript modules are analysed as the JavaScript TypeScript emits, like the main scan; a
-    // module TypeScript cannot erase fails closed into both audit sets.
-    let modRelPath = mod.relPath;
-    let modSource = mod.source;
-    if (isTypeScriptSourceFile(mod.relPath)) {
-      const erasedMod = eraseTypeScriptTypes(mod.relPath, mod.source);
-      if (!erasedMod.ok) {
-        directBrainfsmRealPaths.add(realP);
-        directDynamicLoaderRealPaths.add(realP);
-        continue;
-      }
-      modRelPath = erasedMod.jsFile;
-      modSource = erasedMod.jsSource;
-    }
-    const isJsOnly = !/\.(?:[cm]?ts|tsx)$/i.test(modRelPath);
-    const isNonStd = !/\.(?:[cm]?[jt]sx?)$/i.test(modRelPath);
-    const isAmbiguousJsx =
-      (/\.(?:cjs|mjs|js)$/i.test(modRelPath) || isNonStd) && modSource.includes("<");
-    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(modRelPath) || isNonStd;
-    const cjs = /\.(?:cjs|cts)$/i.test(modRelPath) || isNonStd;
-    if (isAmbiguousJsx) {
-      const l1 = lexTypeScriptNonCode(modSource, { jsx: false, htmlComments, ts: false, cjs });
-      const l2 = lexTypeScriptNonCode(modSource, { jsx: true, htmlComments, ts: false, cjs });
-      if (!l1.ok && !l2.ok) {
-        directBrainfsmRealPaths.add(realP);
-        directDynamicLoaderRealPaths.add(realP);
-        continue;
-      }
-      const a1 = l1.ok
-        ? lexedTokensAnalysis(l1, mod.discoveredInRoot && !mod.excludedByRule, isJsOnly)
-        : { touchesBrainfsm: false, touchesDynamicLoader: false };
-      const a2 = l2.ok
-        ? lexedTokensAnalysis(l2, mod.discoveredInRoot && !mod.excludedByRule, isJsOnly)
-        : { touchesBrainfsm: false, touchesDynamicLoader: false };
-      if (a1.touchesBrainfsm || a2.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
-      if (a1.touchesDynamicLoader || a2.touchesDynamicLoader) {
-        directDynamicLoaderRealPaths.add(realP);
-      }
+    // Each module is analysed as every JavaScript a runtime can execute for it, like the main
+    // scan; a module without a single runtime reading fails closed into both audit sets.
+    const readingsRes = runtimeReadingsOf(mod.relPath, mod.source);
+    if (!readingsRes.ok) {
+      directBrainfsmRealPaths.add(realP);
+      directDynamicLoaderRealPaths.add(realP);
       continue;
     }
-    const lexRes = lexTypeScriptNonCode(modSource, {
-      jsx: /\.[jt]sx$/i.test(modRelPath),
-      htmlComments,
-      ts: !isJsOnly,
-      cjs,
-    });
-    const analysis = lexedTokensAnalysis(
-      lexRes,
-      mod.discoveredInRoot && !mod.excludedByRule,
-      isJsOnly,
-    );
-    if (analysis.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
-    if (analysis.touchesDynamicLoader) directDynamicLoaderRealPaths.add(realP);
+    const analyzeReading = (
+      modRelPath: string,
+      modSource: string,
+    ): { readonly touchesBrainfsm: boolean; readonly touchesDynamicLoader: boolean } => {
+      const isJsOnly = !/\.(?:[cm]?ts|tsx)$/i.test(modRelPath);
+      const isNonStd = !/\.(?:[cm]?[jt]sx?)$/i.test(modRelPath);
+      const isAmbiguousJsx =
+        (/\.(?:cjs|mjs|js)$/i.test(modRelPath) || isNonStd) && modSource.includes("<");
+      const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(modRelPath) || isNonStd;
+      const cjs = /\.(?:cjs|cts)$/i.test(modRelPath) || isNonStd;
+      if (isAmbiguousJsx) {
+        const l1 = lexTypeScriptNonCode(modSource, { jsx: false, htmlComments, ts: false, cjs });
+        const l2 = lexTypeScriptNonCode(modSource, { jsx: true, htmlComments, ts: false, cjs });
+        if (!l1.ok && !l2.ok) {
+          return { touchesBrainfsm: true, touchesDynamicLoader: true };
+        }
+        const a1 = l1.ok
+          ? lexedTokensAnalysis(l1, mod.discoveredInRoot && !mod.excludedByRule, isJsOnly)
+          : { touchesBrainfsm: false, touchesDynamicLoader: false };
+        const a2 = l2.ok
+          ? lexedTokensAnalysis(l2, mod.discoveredInRoot && !mod.excludedByRule, isJsOnly)
+          : { touchesBrainfsm: false, touchesDynamicLoader: false };
+        return {
+          touchesBrainfsm: a1.touchesBrainfsm || a2.touchesBrainfsm,
+          touchesDynamicLoader: a1.touchesDynamicLoader || a2.touchesDynamicLoader,
+        };
+      }
+      const lexRes = lexTypeScriptNonCode(modSource, {
+        jsx: /\.[jt]sx$/i.test(modRelPath),
+        htmlComments,
+        ts: !isJsOnly,
+        cjs,
+      });
+      const analysis = lexedTokensAnalysis(
+        lexRes,
+        mod.discoveredInRoot && !mod.excludedByRule,
+        isJsOnly,
+      );
+      return analysis;
+    };
+    for (const reading of readingsRes.readings) {
+      const analysis = analyzeReading(reading.file, reading.source);
+      if (analysis.touchesBrainfsm) directBrainfsmRealPaths.add(realP);
+      if (analysis.touchesDynamicLoader) directDynamicLoaderRealPaths.add(realP);
+    }
   }
 
   const brainfsmTouchingRealPaths = new Set<string>(directBrainfsmRealPaths);
