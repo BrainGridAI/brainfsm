@@ -5068,6 +5068,29 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "r80-package-extends-paths-disagree",
           )
           .toBeGreaterThan(0);
+        // r81: asset imports with bindings or attributes are audited like side-effect imports.
+        for (const [name, helper] of [
+          ["esm-asset-default-import", 'import doc from "./d.md"\nexport const n: string = doc\n'],
+          [
+            "esm-asset-namespace-import",
+            'import * as doc from "./d.md"\nexport const n: unknown = doc\n',
+          ],
+          [
+            "esm-asset-json-attribute",
+            'import doc from "./d.md" with { type: "json" }\nexport const n: unknown = doc\n',
+          ],
+        ] as const) {
+          expect
+            .soft(
+              await scanCase(name, {
+                "machine.cjs": machineCjs("h.ts"),
+                "h.ts": helper,
+                "d.md": `${evil.replace("module.parent", "module.parent.parent")}\n`,
+              }),
+              `r81-${name}`,
+            )
+            .toBeGreaterThan(0);
+        }
         // Controls: a `@jsx-` lookalike comment and an exact-case JSON require stay clean.
         expect
           .soft(

@@ -47,35 +47,6 @@ export interface AliasCollection {
   readonly evasionReasons: readonly string[];
 }
 
-function skipImportAttributesAfterSpecifier(
-  tokens: readonly CodeToken[],
-  afterSpecIdx: number,
-): {
-  readonly nextIdx: number;
-  readonly isJsonAttribute: boolean;
-} {
-  const kw = tokens[afterSpecIdx]?.text;
-  if ((kw === "with" || kw === "assert") && tokens[afterSpecIdx + 1]?.text === "{") {
-    const closeAttr = findMatchingIndex(tokens, afterSpecIdx + 1, "{", "}");
-    if (closeAttr !== -1) {
-      let isJson = false;
-      for (let k = afterSpecIdx + 2; k < closeAttr; k++) {
-        if (
-          (tokens[k]?.kind === "id" || tokens[k]?.kind === "str") &&
-          tokenStringValue(tokens[k]) === "type" &&
-          tokens[k + 1]?.text === ":" &&
-          tokens[k + 2]?.kind === "str" &&
-          tokenStringValue(tokens[k + 2]) === "json"
-        ) {
-          isJson = true;
-        }
-      }
-      return { nextIdx: closeAttr + 1, isJsonAttribute: isJson };
-    }
-  }
-  return { nextIdx: afterSpecIdx, isJsonAttribute: false };
-}
-
 function functionExprReturnsThis(tokens: readonly CodeToken[], fnIdx: number): boolean {
   if (tokens[fnIdx]?.text !== "function") return false;
   let k = fnIdx + 1;
@@ -527,8 +498,9 @@ export function collectDefineMachineAliases(
       let isJsonImport = false;
       if (tokens[idx]?.text === "from" && tokens[idx + 1]?.kind === "str") {
         spec = tokenStringValue(tokens[idx + 1]);
-        const attrInfo = skipImportAttributesAfterSpecifier(tokens, idx + 2);
-        isJsonImport = attrInfo.isJsonAttribute || isStaticAssetSpecifier(spec);
+        // Only an exact `.json` import is data in every build; a CommonJS build turns any other
+        // asset import (with or without an attribute) into a `require` that runs as JavaScript.
+        isJsonImport = isJsonModuleSpecifier(spec);
         if (!isJsonImport) {
           recordSpecifier(spec, "import declaration");
         }
