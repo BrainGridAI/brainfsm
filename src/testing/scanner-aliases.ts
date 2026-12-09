@@ -188,7 +188,10 @@ export function collectDefineMachineAliases(
       );
       return false;
     }
-    if (isCommonJsRequire ? isJsonModuleSpecifier(spec, true) : isStaticAssetSpecifier(spec)) {
+    // Only exact `.json` is data in every build. A CommonJS build (tsx, esbuild, `tsc` with
+    // `module: commonjs`) turns `import "./d.txt"` into `require("./d.txt")`, which Node runs as
+    // JavaScript, so every other asset import is resolved and audited like a source module.
+    if (isJsonModuleSpecifier(spec, isCommonJsRequire)) {
       return false;
     }
     if (isRelativeModuleSpecifier(spec) || isLikelyPathAliasSpecifier(spec)) {

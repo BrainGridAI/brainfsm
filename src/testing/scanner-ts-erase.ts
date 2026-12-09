@@ -160,7 +160,7 @@ function jsTwinOf(file: string): string {
 }
 
 /** Any JSX pragma. esbuild and Babel read pragmas from every comment; TypeScript only from the first. */
-const JSX_PRAGMA_RE = /@jsx(?:Frag|ImportSource|Runtime)?(?![\w$])/;
+const JSX_PRAGMA_RE = /@jsx(?:Frag|ImportSource|Runtime)?(?![\w$-])/;
 
 /**
  * The JSX transforms a build tool can apply: classic (default factory, or each `jsxFactory` and
@@ -211,6 +211,7 @@ function jsxTransformReadings(
 interface TsCommentNodeLike {
   readonly kind: number;
   readonly pos: number;
+  readonly end: number;
   getChildren(sf: unknown): readonly TsCommentNodeLike[];
 }
 
@@ -228,13 +229,19 @@ function hasJsxPragmaComment(ts: TsModuleLike, fileName: string, source: string)
       text: string,
       pos: number,
     ) => readonly { readonly pos: number; readonly end: number }[] | undefined;
+    getTrailingCommentRanges?: (
+      text: string,
+      pos: number,
+    ) => readonly { readonly pos: number; readonly end: number }[] | undefined;
     SyntaxKind?: { readonly JsxText?: number };
   };
   const jsxTextKind = api.SyntaxKind?.JsxText;
   if (!api.createSourceFile || !api.getLeadingCommentRanges || jsxTextKind === undefined) {
     return true;
   }
-  const getRanges = api.getLeadingCommentRanges;
+  const getLeading = api.getLeadingCommentRanges;
+  const getTrailing = api.getTrailingCommentRanges;
+  if (!getTrailing) return true;
   try {
     const sf = api.createSourceFile(
       fileName,
@@ -242,18 +249,32 @@ function hasJsxPragmaComment(ts: TsModuleLike, fileName: string, source: string)
       ts.ScriptTarget.ESNext,
       true,
     ) as TsCommentNodeLike;
-    const seen = new Set<number>();
+    // Every comment is leading trivia of the next token or trailing trivia of the previous one.
+    // JSX text is not trivia, so ranges that start inside it are dropped.
+    const jsxTextSpans: (readonly [number, number])[] = [];
+    const leaves: TsCommentNodeLike[] = [];
     const stack: TsCommentNodeLike[] = [sf];
     while (stack.length > 0) {
       const node = stack.pop() as TsCommentNodeLike;
       const children = node.getChildren(sf);
       if (children.length > 0) {
         for (const child of children) stack.push(child);
-        continue;
+      } else if (node.kind === jsxTextKind) {
+        jsxTextSpans.push([node.pos, node.end]);
+      } else {
+        leaves.push(node);
       }
-      if (node.kind === jsxTextKind || seen.has(node.pos)) continue;
-      seen.add(node.pos);
-      for (const range of getRanges(source, node.pos) ?? []) {
+    }
+    const inJsxText = (pos: number): boolean =>
+      jsxTextSpans.some(([start, end]) => pos >= start && pos < end);
+    const seen = new Set<number>();
+    for (const leaf of leaves) {
+      for (const range of [
+        ...(getLeading(source, leaf.pos) ?? []),
+        ...(getTrailing(source, leaf.end) ?? []),
+      ]) {
+        if (seen.has(range.pos) || inJsxText(range.pos)) continue;
+        seen.add(range.pos);
         if (JSX_PRAGMA_RE.test(source.slice(range.pos, range.end))) return true;
       }
     }

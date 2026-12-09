@@ -389,16 +389,38 @@ export async function loadNearestTsConfigPaths(
         );
         continue;
       }
-      for (const alternate of resolvedExt.alternates ?? []) {
-        // Read only for the options it sets (JSX factories, errors); the paths come from `path`.
-        await parseConfigChain(alternate, leafConfigDir, depth + 1, nextSeen);
-      }
       const baseChain = await parseConfigChain(
         resolvedExt.path,
         leafConfigDir,
         depth + 1,
         nextSeen,
       );
+      // Tools pick different candidates (conditions, the `tsconfig` field), so each alternate is
+      // read for its JSX options, and one that maps `paths` or `baseUrl` differently is refused.
+      const resolvedPathsOf = (chain: InheritedChainState | null): string => {
+        if (!chain) return "null";
+        const baseUrl =
+          chain.rawBaseUrl === null
+            ? null
+            : pathOps.resolve(chain.baseUrlDeclDir ?? chain.configDir, chain.rawBaseUrl);
+        const targetBase = baseUrl ?? chain.pathsDeclDir;
+        const paths = Object.entries(chain.pathsObj)
+          .map(([key, targets]) => [
+            key,
+            targets.map((t) => pathOps.resolve(targetBase, substituteConfigDir(t, leafConfigDir))),
+          ])
+          .sort(([a], [b]) => String(a).localeCompare(String(b)));
+        return JSON.stringify({ baseUrl, paths });
+      };
+      const primaryPaths = resolvedPathsOf(baseChain);
+      for (const alternate of resolvedExt.alternates ?? []) {
+        const altChain = await parseConfigChain(alternate, leafConfigDir, depth + 1, nextSeen);
+        if (resolvedPathsOf(altChain) !== primaryPaths) {
+          configErrors.push(
+            `package extends "${extSpec}" in "${configPath}" has targets with different paths or baseUrl`,
+          );
+        }
+      }
       if (baseChain) {
         if (baseChain.rawBaseUrl !== null) {
           rawBaseUrl = baseChain.rawBaseUrl;

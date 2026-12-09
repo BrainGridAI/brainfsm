@@ -234,7 +234,8 @@ export function isForbiddenSourceImportSpecifier(spec: string): boolean {
 
 export function isJsonModuleSpecifier(spec: string, preserveRawCjsQueryAndHash = false): boolean {
   const clean = preserveRawCjsQueryAndHash ? spec : stripModuleQueryAndHash(spec);
-  return /\.json$/i.test(clean);
+  // Node uses the JSON loader only for the exact `.json` extension; `d.JSON` runs as JavaScript.
+  return /\.json$/.test(clean);
 }
 
 export function isStaticAssetSpecifier(spec: string): boolean {

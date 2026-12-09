@@ -4997,6 +4997,88 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "r79-clean-jsx-pragma-text-and-package-extends",
           )
           .toBe(0);
+        // r80: pragmas after code, case-shifted JSON, ESM asset imports, outside includes, paths.
+        for (const [name, body] of [
+          [
+            "pragma-trailing-comment",
+            `const React: any = { createElement: (..._a: any[]) => () => 0 }\nvoid 0 // @jsx Function\n${fnJsx.split("\n")[1]}\n`,
+          ],
+          [
+            "pragma-type-position-comment",
+            `const React: any = { createElement: (..._a: any[]) => () => 0 }\nlet x: /* @jsx Function */ number = 0\nvoid x\n${fnJsx.split("\n")[1]}\n`,
+          ],
+        ] as const) {
+          expect
+            .soft(
+              await scanCase(name, { "machine.cjs": machineCjs("h.tsx"), "h.tsx": body }),
+              `r80-${name}`,
+            )
+            .toBeGreaterThan(0);
+        }
+        expect
+          .soft(
+            await scanCase("json-extension-case", {
+              "machine.cjs": requiring("./d.JSON"),
+              "d.json": `${evil}\n`,
+            }),
+            "r80-json-extension-case",
+          )
+          .toBeGreaterThan(0);
+        expect
+          .soft(
+            await scanCase("esm-asset-import", {
+              "machine.cjs": machineCjs("h.ts"),
+              "h.ts": 'import "./d.txt"\nexport const n: number = 1\n',
+              "d.txt": `${evil.replace("module.parent", "module.parent.parent")}\n`,
+            }),
+            "r80-esm-asset-import",
+          )
+          .toBeGreaterThan(0);
+        expect
+          .soft(
+            await scanCase(
+              "config-includes-outside-dir",
+              {
+                "app/tsconfig.json": `{ "include": ["**/*", "../shared/**/*"], "compilerOptions": { "jsx": "react", "jsxFactory": "Function" } }\n`,
+                "app/machine.cjs": requiring("../shared/h.tsx"),
+                "shared/h.tsx": fnJsx,
+              },
+              {},
+              "app",
+            ),
+            "r80-config-includes-outside-dir",
+          )
+          .toBeGreaterThan(0);
+        expect
+          .soft(
+            await scanCase(
+              "package-extends-paths-disagree",
+              {
+                "app/tsconfig.json": `{ "extends": "@acme/tsconfig" }\n`,
+                "app/node_modules/@acme/tsconfig/package.json": `{ "name": "@acme/tsconfig", "exports": { ".": { "import": "./a.json", "require": "./b.json" } } }\n`,
+                "app/node_modules/@acme/tsconfig/a.json": `{ "compilerOptions": { "paths": { "@h": ["\${configDir}/benign.cjs"] } } }\n`,
+                "app/node_modules/@acme/tsconfig/b.json": `{ "compilerOptions": { "paths": { "@h": ["\${configDir}/../outside/evil.cjs"] } } }\n`,
+                "app/machine.cjs": requiring("@h"),
+                "app/benign.cjs": "exports.n = 1\n",
+                "outside/evil.cjs": `${evil.replace("module.parent", "module.parent.parent")}\n`,
+              },
+              {},
+              "app",
+            ),
+            "r80-package-extends-paths-disagree",
+          )
+          .toBeGreaterThan(0);
+        // Controls: a `@jsx-` lookalike comment and an exact-case JSON require stay clean.
+        expect
+          .soft(
+            await scanCase("clean-jsx-lookalike-and-json", {
+              "machine.cjs": `require("./d.json")\n${machineCjs("view.tsx")}`,
+              "d.json": '{ "a": 1 }\n',
+              "view.tsx": '// see @jsx-a11y for the rules\nexport const v = <div>{"b"}</div>\n',
+            }),
+            "r80-clean-jsx-lookalike-and-json",
+          )
+          .toBe(0);
         // Controls: plain JSX without pragmas or JSX config, and an exact-case TypeScript import.
         expect
           .soft(

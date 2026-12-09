@@ -847,6 +847,17 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
   );
 }
 
+function mergeJsxOptions(a: JsxConfigOptions, b: JsxConfigOptions): JsxConfigOptions {
+  const merge = (x: readonly string[], y: readonly string[]): string[] => [
+    ...new Set([...x, ...y]),
+  ];
+  return {
+    factories: merge(a.factories, b.factories),
+    fragmentFactories: merge(a.fragmentFactories, b.fragmentFactories),
+    importSources: merge(a.importSources, b.importSources),
+  };
+}
+
 /** The exact-case extension of a path (`""` when it has none). */
 function exactExtensionOf(path: string): string {
   const base = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
@@ -3622,14 +3633,7 @@ export async function scanCorrelatedMachines(
       parent === dir
         ? { factories: [], fragmentFactories: [], importSources: [] }
         : await getAncestorJsxOptions(parent);
-    const merge = (a: readonly string[], b: readonly string[] | undefined): string[] => [
-      ...new Set([...a, ...(b ?? [])]),
-    ];
-    const merged: JsxConfigOptions = {
-      factories: merge(inherited.factories, own?.factories),
-      fragmentFactories: merge(inherited.fragmentFactories, own?.fragmentFactories),
-      importSources: merge(inherited.importSources, own?.importSources),
-    };
+    const merged = own ? mergeJsxOptions(inherited, own) : inherited;
     ancestorJsxByDir.set(dir, merged);
     return merged;
   };
@@ -4879,6 +4883,13 @@ export async function scanCorrelatedMachines(
 
   const loadedModules = new Map<string, LoadedModuleRecord>();
   const moduleQueue = [...candidateFiles];
+  // A config can compile files outside its own directory (`include: ["../shared/**"]`, `files`,
+  // a linked directory), so the JSX options of every config in or above the scanned tree apply
+  // to every file, besides the configs above the file itself.
+  let treeJsx: JsxConfigOptions = { factories: [], fragmentFactories: [], importSources: [] };
+  for (const dir of [rootReal, ...visitedDirs]) {
+    treeJsx = mergeJsxOptions(treeJsx, await getAncestorJsxOptions(dir));
+  }
 
   while (moduleQueue.length > 0) {
     const item = moduleQueue.shift();
@@ -4896,7 +4907,10 @@ export async function scanCorrelatedMachines(
       continue;
     }
 
-    const itemJsxConfig = await getAncestorJsxOptions(dirname(item.realPath));
+    const itemJsxConfig = mergeJsxOptions(
+      treeJsx,
+      await getAncestorJsxOptions(dirname(item.realPath)),
+    );
     const prelim = scanCorrelatedMachinesInSourceInternal(
       item.relPath,
       source,
