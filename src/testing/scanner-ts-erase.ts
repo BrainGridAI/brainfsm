@@ -55,38 +55,60 @@ import type { JsxConfigOptions } from "./scanner-tsconfig.js";
 
 type RequireLike = (id: string) => unknown;
 
-let cachedTs: TsModuleLike | null | undefined;
+let cachedTs: TsModuleLike | null = null;
+let registeredCreateRequire: ((from: string) => RequireLike) | undefined;
+const typeScriptSearchDirs: string[] = [];
+const triedTypeScriptDirs = new Set<string>();
+
+/**
+ * Adds a directory (a scanned root) from which the optional `typescript` peer is resolved, besides
+ * the working directory. A directory scan also passes Node's own `createRequire`, which works on
+ * every Node 22 release, while `process.getBuiltinModule` needs Node 22.3.
+ */
+export function registerTypeScriptSearchDir(
+  dir: string,
+  createRequire?: (from: string) => RequireLike,
+): void {
+  if (createRequire !== undefined) registeredCreateRequire = createRequire;
+  if (!typeScriptSearchDirs.includes(dir)) typeScriptSearchDirs.push(dir);
+}
 
 function loadTypeScript(): TsModuleLike | null {
-  if (cachedTs !== undefined) return cachedTs;
-  cachedTs = null;
-  const getBuiltin = (
+  if (cachedTs !== null) return cachedTs;
+  const proc = (
     globalThis as { process?: { getBuiltinModule?: (id: string) => unknown; cwd?: () => string } }
   ).process;
-  const moduleApi = getBuiltin?.getBuiltinModule?.("node:module") as
+  const moduleApi = proc?.getBuiltinModule?.("node:module") as
     | { createRequire?: (from: string) => RequireLike }
     | undefined;
-  const cwd = getBuiltin?.cwd?.();
-  if (!moduleApi?.createRequire || typeof cwd !== "string") return cachedTs;
-  try {
-    const req = moduleApi.createRequire(`${cwd.replace(/[\\/]+$/, "")}/__brainfsm_scanner__.cjs`);
-    const mod = req("typescript") as Partial<TsModuleLike> | undefined;
-    if (
-      mod &&
-      typeof mod.transpileModule === "function" &&
-      typeof mod.ModuleKind?.Preserve === "number" &&
-      typeof mod.ScriptTarget?.ESNext === "number" &&
-      typeof mod.JsxEmit?.Preserve === "number" &&
-      typeof mod.JsxEmit?.React === "number" &&
-      typeof mod.JsxEmit?.ReactJSX === "number" &&
-      typeof mod.JsxEmit?.ReactJSXDev === "number"
-    ) {
-      cachedTs = mod as TsModuleLike;
+  const createRequire = moduleApi?.createRequire ?? registeredCreateRequire;
+  if (!createRequire) return null;
+  const cwd = proc?.cwd?.();
+  const dirs = typeof cwd === "string" ? [cwd, ...typeScriptSearchDirs] : typeScriptSearchDirs;
+  for (const dir of dirs) {
+    if (triedTypeScriptDirs.has(dir)) continue;
+    triedTypeScriptDirs.add(dir);
+    try {
+      const req = createRequire(`${dir.replace(/[\\/]+$/, "")}/__brainfsm_scanner__.cjs`);
+      const mod = req("typescript") as Partial<TsModuleLike> | undefined;
+      if (
+        mod &&
+        typeof mod.transpileModule === "function" &&
+        typeof mod.ModuleKind?.Preserve === "number" &&
+        typeof mod.ScriptTarget?.ESNext === "number" &&
+        typeof mod.JsxEmit?.Preserve === "number" &&
+        typeof mod.JsxEmit?.React === "number" &&
+        typeof mod.JsxEmit?.ReactJSX === "number" &&
+        typeof mod.JsxEmit?.ReactJSXDev === "number"
+      ) {
+        cachedTs = mod as TsModuleLike;
+        return cachedTs;
+      }
+    } catch {
+      // not resolvable from this directory
     }
-  } catch {
-    cachedTs = null;
   }
-  return cachedTs;
+  return null;
 }
 
 const TS_EXT_RE = /\.(?:[cm]?ts|tsx)$/i;
@@ -302,7 +324,7 @@ function hasJsxPragmaComment(ts: TsModuleLike, fileName: string, source: string)
 const PRAGMA_REASON =
   "JSX source refused: a `@jsx` pragma comment is read differently by TypeScript, esbuild and Babel";
 
-const READINGS_CACHE_LIMIT = 256;
+const READINGS_CACHE_LIMIT = 4096;
 const readingsCache = new Map<string, RuntimeReadingsResult>();
 
 /**
@@ -316,9 +338,19 @@ export function runtimeReadingsOf(
 ): RuntimeReadingsResult {
   const key = `${file}\0${JSON.stringify(jsxConfig ?? null)}\0${source}`;
   const cached = readingsCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    // Least recently used order: a hit moves the entry to the end of the map.
+    readingsCache.delete(key);
+    readingsCache.set(key, cached);
+    return cached;
+  }
   const result = computeRuntimeReadings(file, source, jsxConfig);
-  if (readingsCache.size >= READINGS_CACHE_LIMIT) readingsCache.clear();
+  // A refusal for a missing `typescript` is not cached: a later scan root may resolve the peer.
+  if (cachedTs === null) return result;
+  if (readingsCache.size >= READINGS_CACHE_LIMIT) {
+    const oldest = readingsCache.keys().next().value;
+    if (oldest !== undefined) readingsCache.delete(oldest);
+  }
   readingsCache.set(key, result);
   return result;
 }
@@ -438,13 +470,19 @@ function computeRuntimeReadings(
     return { ok: true, readings: [{ file, source }] };
   }
   const jsName = isJsx ? file.replace(JSX_EXT_RE, ".js") : file;
-  if (!isJsx) {
-    // A `.js` file whose classic transform equals its preserved output holds no JSX: the raw
-    // reading is its only runtime reading, so the other transforms are not paid for.
-    const classic = transpile(ts, jsxName, source, ts.JsxEmit.React);
-    if (classic !== null && classic.outputText === preserved.outputText) {
-      return { ok: true, readings: [{ file, source }] };
-    }
+  // A `.js` or `.jsx` file whose classic transform equals its preserved output holds no JSX:
+  // every JSX transform gives that same output, so the other transforms are not paid for.
+  const classic = transpile(ts, jsxName, source, ts.JsxEmit.React);
+  if (classic !== null && classic.outputText === preserved.outputText) {
+    return {
+      ok: true,
+      readings: isJsx
+        ? [
+            { file, source },
+            { file: jsName, source: classic.outputText },
+          ]
+        : [{ file, source }],
+    };
   }
   const jsxReadings = jsxTransformReadings(ts, jsxName, source, jsName, jsxConfig);
   if (!jsxReadings) {

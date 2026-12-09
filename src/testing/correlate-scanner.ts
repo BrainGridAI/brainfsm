@@ -49,7 +49,11 @@ import {
   tokenizeCleanCode,
   tokenStringValue,
 } from "./scanner-tokens.js";
-import { needsRuntimeReadings, runtimeReadingsOf } from "./scanner-ts-erase.js";
+import {
+  needsRuntimeReadings,
+  registerTypeScriptSearchDir,
+  runtimeReadingsOf,
+} from "./scanner-ts-erase.js";
 import type { JsxConfigOptions } from "./scanner-tsconfig.js";
 import {
   type EnclosingSelfPackage,
@@ -3381,7 +3385,7 @@ export async function scanCorrelatedMachines(
     if (asked !== onDisk && asked.toLowerCase() === onDisk.toLowerCase()) caseShiftedReals.add(rp);
     return rp;
   };
-  const { isBuiltin } = await import("node:module");
+  const { createRequire, isBuiltin } = await import("node:module");
   const { dirname, join, relative, resolve, sep } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
 
@@ -3406,6 +3410,8 @@ export async function scanCorrelatedMachines(
       `options.rootDir "${options.rootDir}" could not be resolved: ${detail}`,
     );
   }
+
+  registerTypeScriptSearchDir(rootReal, createRequire);
 
   const ownPkgRootReal = await resolveOwnBrainfsmPackageRoot(
     realpath,
