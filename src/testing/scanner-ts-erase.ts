@@ -76,7 +76,7 @@ const TS_TO_JS_EXT: readonly (readonly [RegExp, string])[] = [
 ];
 
 export function isTypeScriptSourceFile(file: string): boolean {
-  return /\.(?:[cm]?ts|tsx)$/i.test(file) && !/\.d\.[cm]?ts$/i.test(file);
+  return /\.(?:[cm]?ts|tsx)$/i.test(file);
 }
 
 export type TypeErasureResult =
@@ -117,7 +117,7 @@ export function eraseTypeScriptTypes(file: string, source: string): TypeErasureR
         verbatimModuleSyntax: true,
         useDefineForClassFields: true,
         experimentalDecorators: false,
-        removeComments: false,
+        removeComments: true,
         sourceMap: false,
         inlineSourceMap: false,
         noEmitHelpers: true,
@@ -134,5 +134,41 @@ export function eraseTypeScriptTypes(file: string, source: string): TypeErasureR
         "TypeScript source refused: TypeScript reports syntax errors, so its runtime code is ambiguous",
     };
   }
+  if (source.includes("<!--") && hasHtmlOpenCommentOperator(ts, file, source)) {
+    return {
+      ok: false,
+      reason:
+        "TypeScript source refused: `<!--` is a comparison to TypeScript but an HTML comment to Script-goal and esbuild runtimes",
+    };
+  }
   return { ok: true, jsFile, jsSource: out.outputText };
+}
+
+interface TsNodeLike {
+  readonly kind: number;
+  readonly operatorToken?: { readonly kind: number; getStart(sf: unknown): number };
+}
+
+function hasHtmlOpenCommentOperator(ts: TsModuleLike, file: string, source: string): boolean {
+  const api = ts as unknown as {
+    createSourceFile(f: string, s: string, t: number, p: boolean): unknown;
+    forEachChild(n: unknown, cb: (c: TsNodeLike) => void): void;
+    SyntaxKind: { BinaryExpression: number; LessThanToken: number };
+  };
+  const sf = api.createSourceFile(file, source, ts.ScriptTarget.ESNext, true);
+  let found = false;
+  const visit = (n: TsNodeLike): void => {
+    if (found) return;
+    if (
+      n.kind === api.SyntaxKind.BinaryExpression &&
+      n.operatorToken?.kind === api.SyntaxKind.LessThanToken &&
+      source.startsWith("<!--", n.operatorToken.getStart(sf))
+    ) {
+      found = true;
+      return;
+    }
+    api.forEachChild(n, visit);
+  };
+  api.forEachChild(sf, visit);
+  return found;
 }

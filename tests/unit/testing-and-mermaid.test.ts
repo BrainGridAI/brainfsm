@@ -5916,6 +5916,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any\ny = x as\nvar\nk: 0\ny = x satisfies\nconst\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
+          "r76-html-open-comment-is-comparison-to-typescript": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `var x: any = 0, y: any = 0\nx <!--y + \`\nObject.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n// \`\n`,
+          },
+          "r76-declaration-file-reached-by-require": {
+            "machine.cjs": `require("./h.d.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.d.cts": `// @ts-nocheck\nvar let: any = 0, c: any = 0, k: any\nif (c) !\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n`,
+          },
+          "r76-jsx-text-comment-printed-twice": {
+            "machine.cjs": `require("./h.tsx")\nconst defineMachine = require("brainfsm")\nconst corr = (ctx) => (runId: ctx.id )\nexports.corr = corr\nexports.m = defineMachine(name: "m", correlate: exports.corr, events: GO: null , initial: "A", transitions: GO: [{ to: "B" }] , B: )\n`,
+            "h.tsx": `const React: any = { createElement: (..._a: any[]) => 0 }\nexport const e = <div>/* {"*/"} {Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) / 1}</div>, s = ""\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });
