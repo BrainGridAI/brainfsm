@@ -4779,20 +4779,27 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         links: Record<string, string> = {},
         rootSub = "",
       ): Promise<number> => {
-        const caseDir = join(r78Root, name);
-        for (const [rel, body] of Object.entries(files)) {
-          const target = join(caseDir, rel);
-          mkdirSync(join(target, ".."), { recursive: true });
-          writeFileSync(target, body, "utf8");
+        // A fixture or scan error is recorded under the case's own label and returns -1, so the
+        // case fails its soft assertion by name and every later case still runs.
+        try {
+          const caseDir = join(r78Root, name);
+          for (const [rel, body] of Object.entries(files)) {
+            const target = join(caseDir, rel);
+            mkdirSync(join(target, ".."), { recursive: true });
+            writeFileSync(target, body, "utf8");
+          }
+          for (const [rel, to] of Object.entries(links)) symlinkSync(to, join(caseDir, rel));
+          const scanDir = join(caseDir, rootSub);
+          mkdirSync(join(scanDir, "node_modules"), { recursive: true });
+          symlinkSync(process.cwd(), join(scanDir, "node_modules", "brainfsm"));
+          const res = await scanCorrelatedMachines({ rootDir: scanDir });
+          const reasons = res.offences.map((o) => o.reason);
+          reasonsByCase.set(name, reasons);
+          return reasons.length;
+        } catch (err) {
+          reasonsByCase.set(name, [`scanCase threw: ${String(err)}`]);
+          return -1;
         }
-        for (const [rel, to] of Object.entries(links)) symlinkSync(to, join(caseDir, rel));
-        const scanDir = join(caseDir, rootSub);
-        mkdirSync(join(scanDir, "node_modules"), { recursive: true });
-        symlinkSync(process.cwd(), join(scanDir, "node_modules", "brainfsm"));
-        const res = await scanCorrelatedMachines({ rootDir: scanDir });
-        const reasons = res.offences.map((o) => o.reason);
-        reasonsByCase.set(name, reasons);
-        return reasons.length;
       };
       try {
         // A `@jsx` pragma in a later or line comment: esbuild and Babel honor it, TypeScript does not.

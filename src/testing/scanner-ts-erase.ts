@@ -203,7 +203,10 @@ function jsxTransformReadings(
   for (const [mode, extra] of variants) {
     const out = transpile(ts, tsFileName, source, mode, extra);
     if (!out) return null;
-    readings.push({ file: outName, source: out.outputText });
+    // Identical outputs are one runtime reading; the first (classic) reading always stays.
+    if (!readings.some((r) => r.source === out.outputText)) {
+      readings.push({ file: outName, source: out.outputText });
+    }
   }
   return readings;
 }
@@ -380,7 +383,12 @@ function computeRuntimeReadings(
     }
     const twin = jsTwinOf(file);
     const readings: RuntimeReading[] = [];
-    if (isTsx) {
+    // A `.tsx` file whose classic transform equals its preserved output holds no JSX, so every
+    // JSX transform gives that same output and the erased reading is its only reading.
+    const tsxClassic = isTsx ? transpile(ts, lower, source, ts.JsxEmit.React) : null;
+    if (isTsx && tsxClassic !== null && tsxClassic.outputText === checked.outputText) {
+      readings.push({ file: twin, source: checked.outputText });
+    } else if (isTsx) {
       const jsxReadings = jsxTransformReadings(ts, lower, source, twin, jsxConfig);
       if (!jsxReadings) {
         return { ok: false, reason: "TypeScript source refused: JSX transform failed" };

@@ -66,6 +66,14 @@ describe("review pass 34 regressions", () => {
     expect(transpileCalls).toBeLessThanOrEqual(2);
   });
 
+  it("transpiles a .tsx file without JSX at most twice", () => {
+    transpileCalls = 0;
+    const res = runtimeReadingsOf("p34-no-jsx.tsx", "export const n: number = 1 < 2 ? 1 : 0\n");
+    expect(res.ok).toBe(true);
+    expect(transpileCalls).toBeGreaterThan(0);
+    expect(transpileCalls).toBeLessThanOrEqual(2);
+  });
+
   it("substitutes a paths wildcard literally, so `$$` in a specifier reaches the file that runs", async () => {
     const caseDir = makeCase(
       {
