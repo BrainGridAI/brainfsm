@@ -49,6 +49,7 @@ import {
   tokenizeCleanCode,
   tokenStringValue,
 } from "./scanner-tokens.js";
+import { eraseTypeScriptTypes, isTypeScriptSourceFile } from "./scanner-ts-erase.js";
 import {
   type EnclosingSelfPackage,
   loadNearestTsConfigPaths,
@@ -846,6 +847,45 @@ function scanCorrelatedMachinesInSourceWithCjsMode(
 }
 
 function scanCorrelatedMachinesInSourceInternal(
+  file: string,
+  source: string,
+  knownMachineSpecifiers?: ReadonlySet<string>,
+  directBrainfsmSpecifiers?: ReadonlySet<string>,
+  disableCjsExportsTrust = false,
+  skipLexicalSelfRequire = false,
+): InternalCorrelatedMachinesScanReport {
+  if (!isTypeScriptSourceFile(file)) {
+    return scanJsCorrelatedMachinesInSource(
+      file,
+      source,
+      knownMachineSpecifiers,
+      directBrainfsmSpecifiers,
+      disableCjsExportsTrust,
+      skipLexicalSelfRequire,
+    );
+  }
+  const erased = eraseTypeScriptTypes(file, source);
+  if (!erased.ok) {
+    return {
+      checkedMachines: 0,
+      offences: [{ file, machineName: "<typescript>", reason: erased.reason }],
+    };
+  }
+  const report = scanJsCorrelatedMachinesInSource(
+    erased.jsFile,
+    erased.jsSource,
+    knownMachineSpecifiers,
+    directBrainfsmSpecifiers,
+    disableCjsExportsTrust,
+    skipLexicalSelfRequire,
+  );
+  return {
+    ...report,
+    offences: report.offences.map((o) => (o.file === erased.jsFile ? { ...o, file } : o)),
+  };
+}
+
+function scanJsCorrelatedMachinesInSource(
   file: string,
   source: string,
   knownMachineSpecifiers?: ReadonlySet<string>,
@@ -5086,15 +5126,29 @@ export async function scanCorrelatedMachines(
       directBrainfsmRealPaths.add(realP);
       continue;
     }
-    const isJsOnly = !/\.(?:[cm]?ts|tsx)$/i.test(mod.relPath);
-    const isNonStd = !/\.(?:[cm]?[jt]sx?)$/i.test(mod.relPath);
+    // TypeScript modules are analysed as the JavaScript TypeScript emits, like the main scan; a
+    // module TypeScript cannot erase fails closed into both audit sets.
+    let modRelPath = mod.relPath;
+    let modSource = mod.source;
+    if (isTypeScriptSourceFile(mod.relPath)) {
+      const erasedMod = eraseTypeScriptTypes(mod.relPath, mod.source);
+      if (!erasedMod.ok) {
+        directBrainfsmRealPaths.add(realP);
+        directDynamicLoaderRealPaths.add(realP);
+        continue;
+      }
+      modRelPath = erasedMod.jsFile;
+      modSource = erasedMod.jsSource;
+    }
+    const isJsOnly = !/\.(?:[cm]?ts|tsx)$/i.test(modRelPath);
+    const isNonStd = !/\.(?:[cm]?[jt]sx?)$/i.test(modRelPath);
     const isAmbiguousJsx =
-      (/\.(?:cjs|mjs|js)$/i.test(mod.relPath) || isNonStd) && mod.source.includes("<");
-    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(mod.relPath) || isNonStd;
-    const cjs = /\.(?:cjs|cts)$/i.test(mod.relPath) || isNonStd;
+      (/\.(?:cjs|mjs|js)$/i.test(modRelPath) || isNonStd) && modSource.includes("<");
+    const htmlComments = /\.(?:cjs|cts|js|jsx)$/i.test(modRelPath) || isNonStd;
+    const cjs = /\.(?:cjs|cts)$/i.test(modRelPath) || isNonStd;
     if (isAmbiguousJsx) {
-      const l1 = lexTypeScriptNonCode(mod.source, { jsx: false, htmlComments, ts: false, cjs });
-      const l2 = lexTypeScriptNonCode(mod.source, { jsx: true, htmlComments, ts: false, cjs });
+      const l1 = lexTypeScriptNonCode(modSource, { jsx: false, htmlComments, ts: false, cjs });
+      const l2 = lexTypeScriptNonCode(modSource, { jsx: true, htmlComments, ts: false, cjs });
       if (!l1.ok && !l2.ok) {
         directBrainfsmRealPaths.add(realP);
         directDynamicLoaderRealPaths.add(realP);
@@ -5112,8 +5166,8 @@ export async function scanCorrelatedMachines(
       }
       continue;
     }
-    const lexRes = lexTypeScriptNonCode(mod.source, {
-      jsx: /\.[jt]sx$/i.test(mod.relPath),
+    const lexRes = lexTypeScriptNonCode(modSource, {
+      jsx: /\.[jt]sx$/i.test(modRelPath),
       htmlComments,
       ts: !isJsOnly,
       cjs,

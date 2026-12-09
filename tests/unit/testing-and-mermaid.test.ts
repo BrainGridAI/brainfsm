@@ -1129,8 +1129,6 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
              "Step 1: defineMachine. Step 2: dispatch.",
              \`To start, import { defineMachine } from 'brainfsm';\`,
            ];
-           let idx = 3;
-           while (idx\n--> 0) {}
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
       ] as const) {
@@ -1139,6 +1137,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           offences: [],
         });
       }
+      // An HTML close comment (`-->`) is Annex B script syntax that TypeScript does not parse, so a
+      // `.ts` source using it is refused rather than guessed at.
+      expect(
+        scanCorrelatedMachinesInSource(
+          "htmlCloseComment.ts",
+          'import { defineMachine } from "brainfsm";\nlet idx = 3;\nwhile (idx\n--> 0) {}\n',
+        ).offences.map((o) => o.machineName),
+      ).toEqual(["<typescript>"]);
 
       // Hashbang backtick, Annex B HTML comments, and rest/computed namespace destructuring fail closed
       for (const [label, src] of [
@@ -2200,9 +2206,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "`t`.length",
         '/foo/; import { defineMachine } from "brainfsm"; export const m = defineMachine({ name: "colonAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /bar/;',
       ].join("\n");
+      // TypeScript reads `/foo/` as a division after the template and reports a syntax error, so the
+      // source has no single runtime reading and is refused before machine discovery.
       const colonAsiRes = scanCorrelatedMachinesInSource("src/colon-asi.ts", colonAsiDivSrc);
-      expect(colonAsiRes.checkedMachines).toBe(1);
-      expect(colonAsiRes.offences[0]?.machineName).toBe("colonAsiUncorr");
+      expect(colonAsiRes.checkedMachines).toBe(0);
+      expect(colonAsiRes.offences[0]?.machineName).toBe("<typescript>");
 
       const rawAndIdiomsSrc = [
         "const rawWin = String.raw`C:\\xampp\\htdocs`;",
@@ -3028,9 +3036,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // - O(N) bracket lookup table handles 10,000 deeply nested parens/braces in linear time
       const deepDepth = 5000;
       const deepExpr = `${"(".repeat(deepDepth)}1${")".repeat(deepDepth)}`;
-      const deepSrc = `import { context, defineMachine } from "brainfsm";\nconst v = ${deepExpr};\nvoid v;\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "deepFast", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+      const deepSrc = `import { context, defineMachine } from "brainfsm";\nconst v = ${deepExpr};\nvoid v;\nexport const corr = (c) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "deepFast", context: context(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
       const t0 = performance.now();
-      const deepRep = scanCorrelatedMachinesInSource("src/deep-fast.ts", deepSrc);
+      const deepRep = scanCorrelatedMachinesInSource("src/deep-fast.js", deepSrc);
       const elapsedMs = performance.now() - t0;
       expect(deepRep).toEqual({ checkedMachines: 1, offences: [] });
       expect(elapsedMs).toBeLessThan(1000);
@@ -4257,7 +4265,6 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "export function corr(c: any) { return /*\n*/ { rowId: c.id }; }",
         "export function corr(c: any) { return\u2028{ rowId: c.id }; }",
         "export const corr = (c: any) => { return\n{ rowId: c.id }; };",
-        "let as: any, T: any; export const corr = (c: any) => ({ rowId: c.id })\nas\nT = 1;",
       ]) {
         const asiRes = scanCorrelatedMachinesInSource(
           "src/machines/asi.ts",
@@ -4269,6 +4276,17 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         );
         expect(asiRes.offences.length).toBeGreaterThan(0);
       }
+      // A line break before `as` ends the expression, so `as` and `T = 1` are separate statements.
+      expect(
+        scanCorrelatedMachinesInSource(
+          "src/machines/asi.ts",
+          [
+            'import { context, defineMachine } from "brainfsm";',
+            "let as: any, T: any; export const corr = (c: any) => ({ rowId: c.id })\nas\nT = 1;",
+            'export const m = defineMachine({ name: "asi", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          ].join("\n"),
+        ),
+      ).toEqual({ checkedMachines: 1, offences: [] });
 
       // - Obfuscated `Function(...)`, `module[...]`, and `.constructor.constructor` wrappers in `node_modules` and outside `rootDir` fail closed
       for (const [label, nmBody] of [
@@ -5425,7 +5443,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           ],
           [
             "heritage-inner-class-and-lt-call-and-member-modifiers",
-            `function choose(_ok: boolean) { return class {}; }\nconst ns = { class: class {} };\nexport class DerivedFromNsClass extends ns.class {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromGenericClass extends class B<T = number> { v?: T } {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromClass extends class {} {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromLt extends choose(1 < 2) {\n  m() { return arguments[0]; }\n}\nconst o = { get: 1, public: 2 };\nexport class MemberModField {\n  x = o.get\n  m() { return arguments[0]; }\n}\nexport class MemberPublicFieldErr extends Error {\n  x = o.public\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberPublicFieldErr.prototype);\n  }\n}\nfunction dec(c: any) { return c; }\nconst unknownVal: unknown = null;\nexport class MultilineClassExprs<T = string> {\n  kind = typeof\n    class { m() { return arguments[0]; } }\n  decorated =\n    @dec\n    class { m() { return arguments[0]; } }\n  condAs = false as boolean ?\n    class { m() { return arguments[0]; } } : class {}\n  condAsNewline = false as boolean\n    ? class { m() { return arguments[0]; } }\n    : class {}\n  instCheck = {}\n    instanceof class { m() { return arguments[0]; } }\n  inCheck = "m"\n    in class { m() { return arguments[0]; } }\n  ltCheck = (0 as any)\n    < (class { m() { return arguments[0]; } } as any)\n  condType = unknownVal as T extends string ? Function : never\n}\nexport class BareClassFieldBeforeMethod {\n  class\n  m() { return arguments[0]; }\n}\n`,
+            `function choose(_ok: boolean) { return class {}; }\nconst ns = { class: class {} };\nexport class DerivedFromNsClass extends ns.class {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromGenericClass extends class B<T = number> { v?: T } {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromClass extends class {} {\n  m() { return arguments[0]; }\n}\nexport class DerivedFromLt extends choose(1 < 2) {\n  m() { return arguments[0]; }\n}\nconst o = { get: 1, public: 2 };\nexport class MemberModField {\n  x = o.get\n  m() { return arguments[0]; }\n}\nexport class MemberPublicFieldErr extends Error {\n  x = o.public\n  constructor(m: string) {\n    super(m);\n    Object.setPrototypeOf(this, MemberPublicFieldErr.prototype);\n  }\n}\nfunction dec(c: any) { return c; }\nconst unknownVal: unknown = null;\nexport class MultilineClassExprs<T = string> {\n  kind = typeof\n    class { m() { return arguments[0]; } }\n  decorated =\n    @dec\n    class { m() { return arguments[0]; } }\n  condAsNewline = false as boolean\n    ? class { m() { return arguments[0]; } }\n    : class {}\n  instCheck = {}\n    instanceof class { m() { return arguments[0]; } }\n  inCheck = "m"\n    in class { m() { return arguments[0]; } }\n  ltCheck = (0 as any)\n    < (class { m() { return arguments[0]; } } as any)\n  condType = unknownVal as T extends string ? Function : never\n}\nexport class BareClassFieldBeforeMethod {\n  class\n  m() { return arguments[0]; }\n}\n`,
           ],
         ] as const) {
           expect(
@@ -5882,6 +5900,22 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any, of: any = 0\ny = x as (v: any) => v is infer\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
+          "r75-void-and-const-type-before-second-as": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any\ny = x as void as\nlet\nk: 0\ny = x as const as\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
+          },
+          "r75-comparison-gt-before-newline-let": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `// @ts-nocheck\nvar let: any = 0, a, b, c, d, y, k, f\ny = a < f(b) >\nlet\nk: 0\ny = a < b > !\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
+          },
+          "r75-statement-start-bang-after-control-header": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `// @ts-nocheck\nvar let: any = 0, a, b, c, d, y, k, f\nif (c) !\nlet\nk: 0\nfunction g() {} !\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
+          },
+          "r75-var-and-const-type-names-after-as": {
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any\ny = x as\nvar\nk: 0\ny = x satisfies\nconst\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
+          },
         })) {
           const r49Dir = join(multiCycleRoot, r49Case);
           mkdirSync(join(r49Dir, "node_modules"), { recursive: true });
@@ -5912,6 +5946,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "r72-clean-switch-default-let-and-object-default-key": `export function r72Clean(x: number) {\n  const o = { default: 1, k: 2 }\n  const p = { ...{ default: o.k, k: o.default } }\n  switch (x) {\n    case 0: {\n      break\n    }\n    default:\n      let s1: typeof globalThis["Number"] = Number, s2: typeof globalThis["Number"] = Number\n      return [o, p, s1, s2]\n  }\n  return [o, p]\n}\n`,
           "r73-clean-as-and-satisfies-identifiers-before-let": `const as = 1\nconst satisfies = 2\nexport const r73A = as\nlet r73Z: Function | undefined = undefined\nexport const r73B = satisfies\nlet r73W: typeof globalThis["Number"] = Number\nexport { r73Z, r73W }\n`,
           "r74-clean-returned-as-parameter-before-let": `export function r74Ret(as: number) {\n  return as\n}\nlet r74Z: Function | undefined = undefined\nexport { r74Z }\n`,
+          "r75-clean-runtime-identifiers-named-like-type-operators": `const unique = 1, keyof = 2, c = 0\nexport const r75Y = c ? 0 : unique\nlet r75Z: Function | undefined = undefined\nexport const r75W = c ? 0 : keyof\nlet r75V: typeof globalThis["Number"] = Number\nexport { r75Z, r75V }\n`,
           "r57-clean-contextual-get-var-and-prop-as": `const get = 1\nget as number\nconst holder = { static: 2, get: 3 }\nexport const castGet = get as number\nexport const castMultiline =\n  get as number\nexport const castProp = holder.static as number\nexport const fnExpr = function () { return 1 } as () => number\nexport const fnParenRetExpr = function (): (number) { return 1 } as () => number\nexport const clsExpr = class {} as new () => object\nexport const clsExtClsExpr = class extends class {} {} as new () => object\nexport const objExpr = { k: { a: 1 } as { a: number } }\nexport const promCatch = Promise.resolve(1).catch(() => 0) as Promise<number>\nexport function angleCastExpr() { return <any>{} as typeof globalThis["Number"] }\nexport async function awaitAngleCastExpr() { return await <any>{} as typeof globalThis["Number"] }\nexport async function awaitAngleCastNewlineExpr() { return await <any>\n{} as typeof globalThis["Number"] }\nexport async function awaitBangNewlineExpr() { const noop: () => void = () => {}; noop(); return await !\n{} as boolean | typeof globalThis["Number"] }\nexport function* yieldAngleCastExpr() { yield <any>{} as typeof globalThis["Number"] }\nexport function* yieldAngleCastNewlineExpr() { yield <any>\n{} as typeof globalThis["Number"] }\nexport function* yieldBangNewlineExpr() { yield !\n{} as boolean | typeof globalThis["Number"] }\ntype AsyncRet = Promise<any>\nexport const typedAsyncArrow = async (): AsyncRet => await <any>\n{} as typeof globalThis["Number"]\nexport const parenRetAsyncArrow = async (): (Promise<any>) => await <any>\n{} as typeof globalThis["Number"]\nconst twoArgId = <A, B>(v: A): A | B => v\nexport const genericCallAsyncArrow = async () => twoArgId<any, any>(await <any>\n{} as typeof globalThis["Number"])\nexport async function wideAsyncRet(): Promise<${wideUnion}> { return await <any>\n{} as typeof globalThis["Number"] }\nexport const unspacedGenericInit: Array<number>= []\nlet lineBangY = 1\nlineBangY\n!{} as boolean\n`,
         })) {
           const cleanDir = join(multiCycleRoot, cleanName);
