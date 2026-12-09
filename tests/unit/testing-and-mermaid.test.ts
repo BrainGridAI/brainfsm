@@ -4790,11 +4790,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         mkdirSync(join(scanDir, "node_modules"), { recursive: true });
         symlinkSync(process.cwd(), join(scanDir, "node_modules", "brainfsm"));
         const res = await scanCorrelatedMachines({ rootDir: scanDir });
-        reasonsByCase.set(
-          name,
-          res.offences.map((o) => o.reason),
-        );
-        return res.offences.length;
+        const reasons = res.offences.map((o) => o.reason);
+        reasonsByCase.set(name, reasons);
+        return reasons.length;
       };
       try {
         // A `@jsx` pragma in a later or line comment: esbuild and Babel honor it, TypeScript does not.
