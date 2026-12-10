@@ -17,8 +17,8 @@ import ts from "typescript";
 import { beforeAll, describe, expect, it } from "vitest";
 
 function linkBrainfsm(target: string, nodeModulesDir: string): void {
-  mkdirSync(join(nodeModulesDir, "@braingridai"), { recursive: true });
-  symlinkSync(target, join(nodeModulesDir, "@braingridai", "brainfsm"));
+  mkdirSync(join(nodeModulesDir, "@braingrid"), { recursive: true });
+  symlinkSync(target, join(nodeModulesDir, "@braingrid", "brainfsm"));
 }
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
@@ -295,10 +295,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const consumerFile = join(node10Dir, "consumer.ts");
     writeFileSync(
       consumerFile,
-      `import { defineMachine } from "@braingridai/brainfsm";
-import { createRunner } from "@braingridai/brainfsm/runner";
-import { verifyMachine } from "@braingridai/brainfsm/testing";
-import { toMermaid } from "@braingridai/brainfsm/mermaid";
+      `import { defineMachine } from "@braingrid/brainfsm";
+import { createRunner } from "@braingrid/brainfsm/runner";
+import { verifyMachine } from "@braingrid/brainfsm/testing";
+import { toMermaid } from "@braingrid/brainfsm/mermaid";
 const m = defineMachine({ name: "n10", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
 verifyMachine(m);
 toMermaid(m);
@@ -537,10 +537,10 @@ export const r = createRunner(m, {
       noEmit: true,
       baseUrl: ROOT,
       paths: {
-        "@braingridai/brainfsm": ["./src/index.ts"],
-        "@braingridai/brainfsm/runner": ["./src/runner/index.ts"],
-        "@braingridai/brainfsm/testing": ["./src/testing/index.ts"],
-        "@braingridai/brainfsm/mermaid": ["./src/mermaid/index.ts"],
+        "@braingrid/brainfsm": ["./src/index.ts"],
+        "@braingrid/brainfsm/runner": ["./src/runner/index.ts"],
+        "@braingrid/brainfsm/testing": ["./src/testing/index.ts"],
+        "@braingrid/brainfsm/mermaid": ["./src/mermaid/index.ts"],
       },
     };
 
@@ -573,8 +573,8 @@ export const r = createRunner(m, {
     virtualFiles.set(resolve(virtualDir, "machines/research-run.ts"), qsTsBlocks[0] ?? "");
     virtualFiles.set(
       resolve(virtualDir, "quickstart-ui-and-ci.ts"),
-      `import type { MachineState } from "@braingridai/brainfsm";
-       import { type AdapterFor, createRunner } from "@braingridai/brainfsm/runner";
+      `import type { MachineState } from "@braingrid/brainfsm";
+       import { type AdapterFor, createRunner } from "@braingrid/brainfsm/runner";
        import { type ResearchRunContext, researchRunMachine } from "./machines/research-run.js";
        declare const run: ResearchRunContext & { readonly status: MachineState<typeof researchRunMachine> };
        declare const myDatabaseAdapter: AdapterFor<typeof researchRunMachine, { tenantId: string; id: string }, number, ResearchRunContext>;
@@ -596,10 +596,10 @@ export const r = createRunner(m, {
     // Verify explicit `undefined` on all optional properties compiles cleanly under exactOptionalPropertyTypes: true
     virtualFiles.set(
       resolve(virtualDir, "exact-optional-props.ts"),
-      `import { context, defineMachine } from "@braingridai/brainfsm";
-       import { createRunner } from "@braingridai/brainfsm/runner";
-       import { toMermaid } from "@braingridai/brainfsm/mermaid";
-       import { assertCorrelatedMachines, verifyMachine } from "@braingridai/brainfsm/testing";
+      `import { context, defineMachine } from "@braingrid/brainfsm";
+       import { createRunner } from "@braingrid/brainfsm/runner";
+       import { toMermaid } from "@braingrid/brainfsm/mermaid";
+       import { assertCorrelatedMachines, verifyMachine } from "@braingrid/brainfsm/testing";
 
        export const corr = (c: { id: string }) => ({ rowId: c.id });
        export const m = defineMachine({
@@ -650,7 +650,7 @@ export const r = createRunner(m, {
     }
     const apiRows = apiSummarySection
       .split("\n")
-      .filter((line) => line.startsWith("| `@braingridai/brainfsm"));
+      .filter((line) => line.startsWith("| `@braingrid/brainfsm"));
     expect(apiRows).toHaveLength(4);
     const apiCheckLines: string[] = [];
     for (const row of apiRows) {
@@ -675,18 +675,18 @@ export const r = createRunner(m, {
     }
     virtualFiles.set(resolve(virtualDir, "api-summary-exports.ts"), apiCheckLines.join("\n"));
 
-    // Internal symbols and evaluation types must NOT leak from the root "@braingridai/brainfsm" entrypoint
+    // Internal symbols and evaluation types must NOT leak from the root "@braingrid/brainfsm" entrypoint
     virtualFiles.set(
       resolve(virtualDir, "no-internal-type-leaks.ts"),
       [
         "// @ts-expect-error INTERNAL_SYMBOL is internal",
-        'import type { INTERNAL_SYMBOL } from "@braingridai/brainfsm";',
+        'import type { INTERNAL_SYMBOL } from "@braingrid/brainfsm";',
         "// @ts-expect-error MachineInternal is internal",
-        'import type { MachineInternal } from "@braingridai/brainfsm";',
+        'import type { MachineInternal } from "@braingrid/brainfsm";',
         "// @ts-expect-error InternalEdgeDescriptor is internal",
-        'import type { InternalEdgeDescriptor } from "@braingridai/brainfsm";',
+        'import type { InternalEdgeDescriptor } from "@braingrid/brainfsm";',
         "// @ts-expect-error InternalEvaluation is internal",
-        'import type { InternalEvaluation } from "@braingridai/brainfsm";',
+        'import type { InternalEvaluation } from "@braingrid/brainfsm";',
         "export type _Unused = [INTERNAL_SYMBOL, MachineInternal<string, string, unknown, never>, InternalEdgeDescriptor, InternalEvaluation<string, string, never>];",
       ].join("\n"),
     );
@@ -700,9 +700,9 @@ export const r = createRunner(m, {
     virtualFiles.set(resolve(virtualDir, "docs-adapters-contract.ts"), adapterDocBlocks[0] ?? "");
     virtualFiles.set(
       resolve(virtualDir, "docs-adapters-isowned.ts"),
-      `import type { Runner } from "@braingridai/brainfsm/runner";
+      `import type { Runner } from "@braingrid/brainfsm/runner";
        declare const sessionRunner: Runner<
-         import("@braingridai/brainfsm").Machine<"ACTIVE" | "ARCHIVED", "TURN_COMPLETED", { turnFence: number }, never, "ARCHIVED", { TURN_COMPLETED: null }>,
+         import("@braingrid/brainfsm").Machine<"ACTIVE" | "ARCHIVED", "TURN_COMPLETED", { turnFence: number }, never, "ARCHIVED", { TURN_COMPLETED: null }>,
          { tenantId: string; id: string },
          number,
          { turnFence: number }
@@ -713,16 +713,16 @@ export const r = createRunner(m, {
     );
     virtualFiles.set(
       resolve(virtualDir, "docs-adapters-defer.ts"),
-      `import type { Runner } from "@braingridai/brainfsm/runner";
+      `import type { Runner } from "@braingrid/brainfsm/runner";
        declare const db: { transaction<T>(fn: (tx: object) => Promise<T>): Promise<T> };
        declare const attemptRunner: Runner<
-         import("@braingridai/brainfsm").Machine<"DEPLOY_TRIGGERED" | "READY", "PROBE_OK", object, never, "READY", { PROBE_OK: null }>,
+         import("@braingrid/brainfsm").Machine<"DEPLOY_TRIGGERED" | "READY", "PROBE_OK", object, never, "READY", { PROBE_OK: null }>,
          { tx: object; tenantId: string; id: string },
          number,
          object
        >;
        declare const workspaceRunner: Runner<
-         import("@braingridai/brainfsm").Machine<"PUBLISHING" | "BUILDING", "ATTEMPT_READY", object, never, "BUILDING", { ATTEMPT_READY: null }>,
+         import("@braingrid/brainfsm").Machine<"PUBLISHING" | "BUILDING", "ATTEMPT_READY", object, never, "BUILDING", { ATTEMPT_READY: null }>,
          { tx: object; tenantId: string; id: string },
          number,
          object
@@ -879,8 +879,8 @@ export const r = createRunner(m, {
     // Execute the README node:sqlite recipe against a real in-memory DatabaseSync instance
     const { DatabaseSync } = await import("node:sqlite");
     const sqliteSource = (snippets.get("adapter-sqlite") ?? "")
-      .replace('from "@braingridai/brainfsm"', 'from "./dist/index.mjs"')
-      .replace('from "@braingridai/brainfsm/runner"', 'from "./dist/runner/index.mjs"');
+      .replace('from "@braingrid/brainfsm"', 'from "./dist/index.mjs"')
+      .replace('from "@braingrid/brainfsm/runner"', 'from "./dist/runner/index.mjs"');
     const sqliteBundle = buildSync({
       stdin: {
         contents: `${sqliteSource}\nimport { createRunner } from "./dist/runner/index.mjs";\nexport function makeSqliteTaskRunner(db: Parameters<typeof makeSqliteAdapter>[0]) { return createRunner(sqliteTaskMachine, { adapter: makeSqliteAdapter(db), effects: {} }); }`,
@@ -921,8 +921,8 @@ export const r = createRunner(m, {
 
     // Execute the README durable-workflow recipe against a crash-before-checkpoint replay harness
     const wfSource = (snippets.get("adapter-workflow") ?? "")
-      .replace('from "@braingridai/brainfsm"', 'from "./dist/index.mjs"')
-      .replace('from "@braingridai/brainfsm/runner"', 'from "./dist/runner/index.mjs"');
+      .replace('from "@braingrid/brainfsm"', 'from "./dist/index.mjs"')
+      .replace('from "@braingrid/brainfsm/runner"', 'from "./dist/runner/index.mjs"');
     const wfBundle = buildSync({
       stdin: {
         contents: wfSource,
@@ -1279,12 +1279,12 @@ export const r = createRunner(m, {
     rmSync(tmpDir, { recursive: true, force: true });
     mkdirSync(join(tmpDir, "node_modules"), { recursive: true });
     try {
-      mkdirSync(join(tmpDir, "node_modules", "@braingridai"), { recursive: true });
-      symlinkSync(ROOT, join(tmpDir, "node_modules", "@braingridai", "brainfsm"), "dir");
+      mkdirSync(join(tmpDir, "node_modules", "@braingrid"), { recursive: true });
+      symlinkSync(ROOT, join(tmpDir, "node_modules", "@braingrid", "brainfsm"), "dir");
 
       writeFileSync(
         join(tmpDir, "machine.mts"),
-        `import { context, defineMachine, payload } from "@braingridai/brainfsm";
+        `import { context, defineMachine, payload } from "@braingrid/brainfsm";
 export interface OrderCorrelation { readonly orderId: string; }
 export const orderMachine = defineMachine({
   name: "order",
@@ -1314,10 +1314,10 @@ export const orderMachine = defineMachine({
 
       writeFileSync(
         join(tmpDir, "worker.cts"),
-        `import type { AnyMachine } from "@braingridai/brainfsm";
-import { createRunner } from "@braingridai/brainfsm/runner";
-import { toMermaid } from "@braingridai/brainfsm/mermaid";
-import { verifyMachine } from "@braingridai/brainfsm/testing";
+        `import type { AnyMachine } from "@braingrid/brainfsm";
+import { createRunner } from "@braingrid/brainfsm/runner";
+import { toMermaid } from "@braingrid/brainfsm/mermaid";
+import { verifyMachine } from "@braingrid/brainfsm/testing";
 import type { orderMachine as OrderMachineType } from "./machine.mjs";
 
 export function startCjsWorker(m: typeof OrderMachineType) {
@@ -1352,7 +1352,7 @@ export function startCjsWorker(m: typeof OrderMachineType) {
 
       writeFileSync(
         join(tmpDir, "cjs-machine.cts"),
-        `import { context, defineMachine, payload } from "@braingridai/brainfsm";
+        `import { context, defineMachine, payload } from "@braingrid/brainfsm";
 export const cjsMachine = defineMachine({
   name: "cjsM",
   context: context<{ readonly id: string }>(),
@@ -1367,10 +1367,10 @@ export const cjsMachine = defineMachine({
 
       writeFileSync(
         join(tmpDir, "esm-worker.mts"),
-        `import type { AnyMachine } from "@braingridai/brainfsm";
-import { createRunner } from "@braingridai/brainfsm/runner";
-import { toMermaid } from "@braingridai/brainfsm/mermaid";
-import { verifyMachine } from "@braingridai/brainfsm/testing";
+        `import type { AnyMachine } from "@braingrid/brainfsm";
+import { createRunner } from "@braingrid/brainfsm/runner";
+import { toMermaid } from "@braingrid/brainfsm/mermaid";
+import { verifyMachine } from "@braingrid/brainfsm/testing";
 import type { cjsMachine as CjsMachineType } from "./cjs-machine.cjs";
 
 export function startEsmWorker(m: typeof CjsMachineType) {
@@ -1416,8 +1416,8 @@ export function startEsmWorker(m: typeof CjsMachineType) {
       // Verify `strict: false` / `strictNullChecks: false` consumer code compiles `null` events cleanly too
       writeFileSync(
         join(tmpDir, "non-strict.mts"),
-        `import { defineMachine, payload } from "@braingridai/brainfsm";
-import { createRunner, type AdapterFor } from "@braingridai/brainfsm/runner";
+        `import { defineMachine, payload } from "@braingrid/brainfsm";
+import { createRunner, type AdapterFor } from "@braingrid/brainfsm/runner";
 export const correlateDoc = (ctx: { id: string }) => ({ docId: ctx.id });
 export const docMachine = defineMachine({
   name: "doc",

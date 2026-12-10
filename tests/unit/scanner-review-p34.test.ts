@@ -6,8 +6,8 @@ import { scanCorrelatedMachines } from "../../src/testing/index.js";
 import { runtimeReadingsOf } from "../../src/testing/scanner-ts-erase.js";
 
 function linkBrainfsm(target: string, nodeModulesDir: string): void {
-  mkdirSync(join(nodeModulesDir, "@braingridai"), { recursive: true });
-  symlinkSync(target, join(nodeModulesDir, "@braingridai", "brainfsm"));
+  mkdirSync(join(nodeModulesDir, "@braingrid"), { recursive: true });
+  symlinkSync(target, join(nodeModulesDir, "@braingrid", "brainfsm"));
 }
 
 // The scanner loads `typescript` through the CommonJS cache of the working directory. A counting
@@ -37,7 +37,7 @@ let transpileCalls = 0;
 const SCRATCH_BASE = join(process.cwd(), ".context", "scanner-review-p34");
 
 const machineCjs = (spec: string): string =>
-  `require(${JSON.stringify(spec)})\nconst { defineMachine } = require("@braingridai/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
+  `require(${JSON.stringify(spec)})\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
 const evil =
   'Object.defineProperty(module.parent.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n';
 

@@ -246,9 +246,9 @@ export function isStaticAssetSpecifier(spec: string): boolean {
 }
 
 /** The npm name this package publishes under; every scanner name check reads it from here. */
-export const BRAINFSM_PACKAGE_NAME = "@braingridai/brainfsm";
+export const BRAINFSM_PACKAGE_NAME = "@braingrid/brainfsm";
 
-/** True for the package name itself or one of its subpaths (`@braingridai/brainfsm/runner`). */
+/** True for the package name itself or one of its subpaths (`@braingrid/brainfsm/runner`). */
 export function isBrainfsmPackageSpecifier(spec: string): boolean {
   return spec === BRAINFSM_PACKAGE_NAME || spec.startsWith(`${BRAINFSM_PACKAGE_NAME}/`);
 }

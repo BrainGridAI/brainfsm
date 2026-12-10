@@ -7,7 +7,7 @@
 **State machines for TypeScript that keep your database rows correct when many workers change them at once.**
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![npm: @braingridai/brainfsm v0.1.0](https://img.shields.io/badge/npm-%40braingridai%2Fbrainfsm%20v0.1.0-cb3837)](https://www.npmjs.com/package/@braingridai/brainfsm)
+[![npm: @braingrid/brainfsm v0.1.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.1.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
 [![CI: kit/merge-ready](https://img.shields.io/badge/CI-kit%2Fmerge--ready-brightgreen)](CLAUDE.md#verification-gates)
 
 <sub>Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)</sub>
@@ -16,10 +16,10 @@
 
 `brainfsm` runs one state machine definition across Node and Edge backends, React `'use client'` components, API routes, and background workers. Your SQL queries, ORM client, and transactions stay in your own code.
 
-- **Safe writes.** `@braingridai/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
-- **Checked in CI.** `@braingridai/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
+- **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
+- **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
 - **Small and fast.** `0` runtime dependencies. `2,324` B gzipped after tree-shaking, or `3,065` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
-- **Diagrams included.** `@braingridai/brainfsm/mermaid` draws any machine as a Mermaid chart.
+- **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
 
@@ -53,7 +53,7 @@ Your database rows change status all day, often from an API request, a webhook, 
 
 Apps that drive rows with `switch` statements, or with state libraries that keep state in memory and leave the database write to you (`xstate`, `robot3`, `@zag-js/core`), hit five bugs. Here is what `brainfsm` gives you for each one:
 
-- Two webhooks arrive at once and both workers start the same job. `@braingridai/brainfsm/runner` runs effects and writes the log only after your database accepts the write, so only the worker that wins the write runs them.
+- Two webhooks arrive at once and both workers start the same job. `@braingrid/brainfsm/runner` runs effects and writes the log only after your database accepts the write, so only the worker that wins the write runs them.
 - A slow worker finishes after a newer one took over, and overwrites its work. Pass `isOwned` and the runner checks ownership before every write, then stops the old worker with `OWNERSHIP_LOST`.
 - One transaction moves two rows. The second update fails, but the first row already sent its webhook. `deferEffects` holds logs and effects until the whole transaction commits.
 - A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both.
@@ -64,7 +64,7 @@ The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests
 ## 60-Second Quickstart
 
 ```bash
-pnpm add @braingridai/brainfsm    # or: npm install @braingridai/brainfsm
+pnpm add @braingrid/brainfsm    # or: npm install @braingrid/brainfsm
 ```
 
 ### 1. Define the machine (`src/machines/research-run.ts`)
@@ -72,7 +72,7 @@ pnpm add @braingridai/brainfsm    # or: npm install @braingridai/brainfsm
 One file, safe to import in `'use client'` React components, Edge routes, and Node workers:
 
 ```ts
-import { context, defineMachine, payload } from "@braingridai/brainfsm";
+import { context, defineMachine, payload } from "@braingrid/brainfsm";
 
 export interface ResearchRunContext {
   readonly id: string;
@@ -142,10 +142,10 @@ const allDeclaredEvents = researchRunMachine.validEvents(run.status);
 const guardPassingEvents = researchRunMachine.validEvents(run.status, run);
 ```
 
-### 3. Save a transition safely in your backend (`@braingridai/brainfsm/runner`)
+### 3. Save a transition safely in your backend (`@braingrid/brainfsm/runner`)
 
 ```ts
-import { createRunner } from "@braingridai/brainfsm/runner";
+import { createRunner } from "@braingrid/brainfsm/runner";
 import { researchRunMachine } from "./machines/research-run.js";
 
 const runRunner = createRunner(researchRunMachine, {
@@ -182,8 +182,8 @@ if (!result.ok) {
 ### 4. Verify the machine in CI
 
 ```ts
-import { toMermaid } from "@braingridai/brainfsm/mermaid";
-import { assertCorrelatedMachines, verifyMachine } from "@braingridai/brainfsm/testing";
+import { toMermaid } from "@braingrid/brainfsm/mermaid";
+import { assertCorrelatedMachines, verifyMachine } from "@braingrid/brainfsm/testing";
 import { researchRunMachine } from "./machines/research-run.js";
 
 verifyMachine(researchRunMachine);
@@ -227,7 +227,7 @@ How the numbers were measured:
 
 The full method is in [docs/comparison.md](./docs/comparison.md#benchmark-methodology-and-reproduction).
 
-Other `@braingridai/brainfsm@0.1.0` hot paths from the same run:
+Other `@braingrid/brainfsm@0.1.0` hot paths from the same run:
 
 - Guarded `SYNTH_FAILED` transition: `46.65` ns/op (`21,437,564` ops/sec).
 - `validEvents("RUNNING")` lookup: `8.88` ns/op (`112,602,088` ops/sec). It returns a frozen array.
@@ -244,9 +244,9 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 
 ### Runtimes, TypeScript, and Bundle Budget
 
-- **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingridai/brainfsm/runner`, and `@braingridai/brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
+- **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, and `@braingrid/brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
-- **Entrypoints**: `@braingridai/brainfsm` (core engine), `@braingridai/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingridai/brainfsm/testing` (CI graph and log-correlation checks), and `@braingridai/brainfsm/mermaid` (`stateDiagram-v2` exporter).
+- **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), and `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter).
 - **Bundle budget**: the unbundled `dist/index.mjs` closure is `3,067` B gzipped. The build fails above `3,072` B.
 
 ## Persistence Adapters
@@ -266,8 +266,8 @@ If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does
 ### `node-postgres` (`pg` with Next.js `after()`)
 
 ```ts snippet="adapter-pg"
-import { context, defineMachine } from "@braingridai/brainfsm";
-import { type AdapterFor, createRunner } from "@braingridai/brainfsm/runner";
+import { context, defineMachine } from "@braingrid/brainfsm";
+import { type AdapterFor, createRunner } from "@braingrid/brainfsm/runner";
 
 type JobState = "QUEUED" | "RUNNING" | "DONE";
 
@@ -367,7 +367,7 @@ How `brainfsm` compares with `xstate`, `ts-pattern` plus hand-written SQL, and d
 | --- | --- | --- | --- | --- |
 | Model | Flat state table + CAS runner | Actor statecharts | Pattern matching | Durable workflow replay |
 | Latency per transition | **`13.84` ns** | `2,208.19` to `5,673.79` ns | `251.86` ns | Not measured (network step) |
-| Safe concurrent writes | **Built in (`@braingridai/brainfsm/runner`)** | None | Hand-written per table | Step retries, no row CAS |
+| Safe concurrent writes | **Built in (`@braingrid/brainfsm/runner`)** | None | Hand-written per table | Step retries, no row CAS |
 | Effects after commit | **Built in (`deferEffects`)** | Actions fire before you save | Hand-written | Durable `step.run` |
 | Trap-state check in CI | **Built in (`verifyMachine`)** | External tools only | None | None |
 | Browser, Edge, and Node | **Yes** | Yes | Yes | Backend workers only |
@@ -391,13 +391,13 @@ The functions most apps call:
 
 | Function | Entrypoint | What it does |
 | --- | --- | --- |
-| `defineMachine` | `@braingridai/brainfsm` | Defines and compiles a machine. Use `context<T>()` and `payload<T>()` to type it. |
-| `machine.transition`, `can`, `validEvents`, `assert` | `@braingridai/brainfsm` | Pure checks. They never log and never touch the database. |
-| `createRunner` | `@braingridai/brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
-| `verifyMachine` | `@braingridai/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. |
-| `assertCorrelatedMachines` | `@braingridai/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
-| `toMermaid` | `@braingridai/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
-| `safeCorrelate` | `@braingridai/brainfsm` | Copies up to `MAX_CORRELATION_KEYS` (`32`) primitive fields for a log line and drops the `21` `PROTECTED_KEYS`. |
+| `defineMachine` | `@braingrid/brainfsm` | Defines and compiles a machine. Use `context<T>()` and `payload<T>()` to type it. |
+| `machine.transition`, `can`, `validEvents`, `assert` | `@braingrid/brainfsm` | Pure checks. They never log and never touch the database. |
+| `createRunner` | `@braingrid/brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
+| `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. |
+| `assertCorrelatedMachines` | `@braingrid/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
+| `toMermaid` | `@braingrid/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
+| `safeCorrelate` | `@braingrid/brainfsm` | Copies up to `MAX_CORRELATION_KEYS` (`32`) primitive fields for a log line and drops the `21` `PROTECTED_KEYS`. |
 
 Every export and type, plus usage notes, is in [docs/api.md](./docs/api.md).
 

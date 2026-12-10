@@ -378,7 +378,7 @@ export function collectDefineMachineAliases(
           }
           if (reExportsDm) {
             evasionReasons.push(
-              're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "@braingridai/brainfsm" where machines are declared',
+              're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "@braingrid/brainfsm" where machines are declared',
             );
           }
         }
@@ -390,7 +390,7 @@ export function collectDefineMachineAliases(
           (directNames.has(rhsTok.text) || namespaceNames.has(rhsTok.text))
         ) {
           evasionReasons.push(
-            're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "@braingridai/brainfsm" where machines are declared',
+            're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "@braingrid/brainfsm" where machines are declared',
           );
         } else if (rhsTok?.text === "{") {
           const closeEqBrace = findMatchingIndex(tokens, idx + 1, "{", "}");
@@ -403,7 +403,7 @@ export function collectDefineMachineAliases(
                 !(tokens[k + 1]?.text === ":" && tokens[k - 1]?.text !== ":")
               ) {
                 evasionReasons.push(
-                  're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "@braingridai/brainfsm" where machines are declared',
+                  're-exporting defineMachine from a barrel/helper module is refused; import defineMachine directly from "@braingrid/brainfsm" where machines are declared',
                 );
                 break;
               }

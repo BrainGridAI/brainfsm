@@ -28,8 +28,8 @@ Every implementation below models the same multi-tenant `researchRun` lifecycle:
 ### 1. `brainfsm` (`0.1.0`)
 
 ```ts
-import { context, defineMachine, payload } from "@braingridai/brainfsm";
-import { createRunner } from "@braingridai/brainfsm/runner";
+import { context, defineMachine, payload } from "@braingrid/brainfsm";
+import { createRunner } from "@braingrid/brainfsm/runner";
 
 interface RunRow {
   id: string;
@@ -337,7 +337,7 @@ export async function runResearchWorkflow(
 
 Suppose `run_42` is in `QUEUED` (`version = 1`) and two webhook deliveries (`Worker A` and `Worker B`) arrive within `1` ms:
 
-| Millisecond | Naive In-Memory FSM + `UPDATE` | `@braingridai/brainfsm/runner` (`createRunner`) |
+| Millisecond | Naive In-Memory FSM + `UPDATE` | `@braingrid/brainfsm/runner` (`createRunner`) |
 | --- | --- | --- |
 | `t = 0 ms` | `A` and `B` both `SELECT` `QUEUED (v1)`. | `A` and `B` both `load()` `QUEUED (v1)` and verify `isOwned`. |
 | `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `13.84` ns (`0` logs, `0` effects). |
@@ -363,7 +363,7 @@ Lines of application code required to ship `researchRun` with UI `can`/`validEve
 | --- | ---: | ---: | ---: |
 | Machine + `can`/`validEvents` | `48` LOC | `55` LOC | `68` LOC (must duplicate `validEvents` map) |
 | Database adapter (`load` + `compareAndSet`) | `32` LOC | `32` LOC | `32` LOC |
-| CAS retry + `isOwned` fence + `deferEffects` + post-commit effects | **`0` LOC (in `@braingridai/brainfsm/runner`)** | `~115` LOC per project | `~115` LOC per project |
+| CAS retry + `isOwned` fence + `deferEffects` + post-commit effects | **`0` LOC (in `@braingrid/brainfsm/runner`)** | `~115` LOC per project | `~115` LOC per project |
 | Trap-state, shadowed-guard, & correlation CI checks | **`2` LOC (`verifyMachine` + `assertCorrelatedMachines`)** | `~220` LOC custom scripts | Not possible on opaque closures |
 | Live Mermaid `stateDiagram-v2` export | **`1` LOC (`toMermaid`)** | External tooling | Manual diagram maintenance |
 | **Total application code** | **`83` LOC** | **`~422` LOC** | **`~215` LOC (without graph CI or Mermaid)** |
@@ -398,7 +398,7 @@ pnpm bench
 | **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
 | **7. Ordered branch guards** | **Yes (`TransitionBranch[]`)** | Yes | Yes (`guard()`) | Guard map strings | Manual `if` in reducers | No built-in multi-branch fallback | Manual `.when()` chains | Manual `if` in code |
 | **8. Shared multi-state edges** | **Yes (`shared: [{ from, on }]`)** | Parent compound state | Duplicated per state | Root `on` only | Manual `if` in reducer | Duplicated `t()` rows | Multi-tuple `.with(...)` | Manual code |
-| **9. Optimistic CAS runner** | **Built-in (`@braingridai/brainfsm/runner`)** | None | None | None | None | None | Hand-rolled per table | Step retries, no row CAS |
+| **9. Optimistic CAS runner** | **Built-in (`@braingrid/brainfsm/runner`)** | None | None | None | None | None | Hand-rolled per table | Step retries, no row CAS |
 | **10. Pre/post fence (`isOwned`)** | **Built-in (`OWNERSHIP_LOST`)** | None | None | None | None | None | Hand-rolled | Cancel-on-event rules |
 | **11. Post-CAS `deferEffects`** | **Built-in (logs + effects)** | Actions fire pre-persistence | `reduce` runs inline | Actions target DOM | Emits synchronously | Callbacks fire inline | Hand-rolled | Durable `step.run` |
 | **12. Static trap verifier** | **Built-in (`verifyMachine`)** | External tooling only | None | None | None | None | None (`exhaustive` checks inputs, not graph traps) | None |

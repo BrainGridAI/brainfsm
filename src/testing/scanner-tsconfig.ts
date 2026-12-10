@@ -1117,7 +1117,7 @@ export async function resolveOwnBrainfsmPackageRoot(
   };
 
   // Evaluate stack frames for either `file://...` URLs (ESM) or filesystem paths (CJS/Vitest),
-  // never trusting writable `globalThis.__dirname` and verifying `package.json` `name === "@braingridai/brainfsm"`.
+  // never trusting writable `globalThis.__dirname` and verifying `package.json` `name === "@braingrid/brainfsm"`.
   const stack = new Error().stack ?? "";
   for (const rawLine of stack.split("\n")) {
     const fileUrlMatch = /file:\/\/[^\s)]+/.exec(rawLine);

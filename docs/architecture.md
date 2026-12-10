@@ -4,10 +4,10 @@
 
 | Subpath | Environment | Purpose |
 | --- | --- | --- |
-| `@braingridai/brainfsm` | Browser, Edge, Node (`"types": []`) | `defineMachine`, `context`, `payload`, `BrainFsmError` hierarchy |
-| `@braingridai/brainfsm/runner` | Browser, Edge, Node (`"types": []`) | `createRunner` Compare-And-Set engine, `isOwned` fences, `deferEffects` |
-| `@braingridai/brainfsm/mermaid` | Browser, Edge, Node (`"types": []`) | `inspectGraph` and `toMermaid` `stateDiagram-v2` renderer |
-| `@braingridai/brainfsm/testing` | Node CI & unit suites | `analyzeMachine`, `verifyMachine`, `scanCorrelatedMachines`, `assertCorrelatedMachines` |
+| `@braingrid/brainfsm` | Browser, Edge, Node (`"types": []`) | `defineMachine`, `context`, `payload`, `BrainFsmError` hierarchy |
+| `@braingrid/brainfsm/runner` | Browser, Edge, Node (`"types": []`) | `createRunner` Compare-And-Set engine, `isOwned` fences, `deferEffects` |
+| `@braingrid/brainfsm/mermaid` | Browser, Edge, Node (`"types": []`) | `inspectGraph` and `toMermaid` `stateDiagram-v2` renderer |
+| `@braingrid/brainfsm/testing` | Node CI & unit suites | `analyzeMachine`, `verifyMachine`, `scanCorrelatedMachines`, `assertCorrelatedMachines` |
 
 See [README.md](../README.md) for quickstart usage, [docs/adapters.md](./adapters.md) for database adapter contracts, and [docs/comparison.md](./comparison.md) for benchmarks and side-by-side comparisons.
 
@@ -54,7 +54,7 @@ State index s in [0..S-1]      Event index e in [0..E-1]
 
 ## Cross-Module Symbol Boundary
 
-`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `@braingridai/brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
+`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `@braingrid/brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
 
 `brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto non-configurable, non-writable `Symbol.for("brainfsm.internal")` descriptors (`Object.getOwnPropertyDescriptor`, never invoking `Proxy` `get` traps) and registering each frozen `defineMachine` instance in a shared non-writable, non-configurable `WeakSet` at `globalThis[Symbol.for("brainfsm.internal")]` (also pinned onto `defineMachine[Symbol.for("brainfsm.internal")]` so same-graph `verifyMachine` shares the `WeakSet` even if `globalThis` is frozen before import; cross-graph ESM-to-CJS brand sharing requires an extensible `globalThis` when `brainfsm` first loads). Global symbol keys resolve identically across ESM and CJS module graphs inside one trusted V8 isolate (this brand guards against accidental structural or cross-format confusion rather than acting as an intra-process capability boundary against arbitrary JavaScript execution in the same isolate, and `unwrapDefinedMachine` re-verifies structural, immutability, and topology invariants before accepting any machine), while `assertCorrelatedMachines` rejects source-level references to `"brainfsm.internal"` inside `rootDir`. When catching thrown errors across mixed ESM and CJS packages, prefer discriminating on the stable `err.code` (`BrainFsmErrorCode`) string property in addition to `instanceof`.
 
@@ -62,7 +62,7 @@ State index s in [0..S-1]      Event index e in [0..E-1]
 
 Pure `machine.transition` and `machine.assert` calls emit zero log lines because an in-memory transition check has not persisted anything. Logging `"Transitioned QUEUED -> DISPATCHING"` before a database Compare-And-Set write creates phantom transition records whenever two workers race and one loses the CAS check.
 
-Only `@braingridai/brainfsm/runner` emits transition telemetry:
+Only `@braingrid/brainfsm/runner` emits transition telemetry:
 
 - **`info` (`[<name>] Transition committed: <from> ->(<event>)-> <to>`, plus `[<name>] NoTransition from "<from>" on "<event>"` on retry attempts `> 1`)**: commit log emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
 - **`warn` (`[<name>] NoTransition from "<from>" on "<event>"` on attempt `1`, `[<name>] Guard blocked from "<from>" on "<event>"`, `[<name>] Ownership lost on "<event>"`, `[<name>] Ownership check threw`, `[<name>] Retryable CAS contention on "<event>"`, `[<name>] Transition conflict exhausted`, `[<name>] deferEffects registration failed after CAS write`)**: emitted for rejected transitions, lost fences, throwing `isOwned` predicates, CAS retry contention, exhausted CAS retries (`guardError` is attached on `Guard blocked` when a synchronous guard threw), and `deferEffects` registration faults.
@@ -79,7 +79,7 @@ Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed cor
 
 ## Static Graph Verification
 
-`verifyMachine(machine)` in `@braingridai/brainfsm/testing` runs in CI and throws `MachineVerificationError` on `4` kinds of graph defect. `analyzeMachine(machine)` returns the same violations as data.
+`verifyMachine(machine)` in `@braingrid/brainfsm/testing` runs in CI and throws `MachineVerificationError` on `4` kinds of graph defect. `analyzeMachine(machine)` returns the same violations as data.
 
 1. **`UNREACHABLE_STATE`.** A forward BFS from `initial` never reaches the state. List deprecated database values in `allowUnreachable` to accept them.
 2. **`TRAP_STATE`.** When the machine declares `terminal` states, a reverse BFS from them finds every state with a path to completion, and any other non-terminal state fails. This catches zero-edge states, self-loop-only `RUNNING -> RUNNING` traps, and closed `A <-> B` cycles. Without `terminal` states, a state fails when it has no edge to another state.

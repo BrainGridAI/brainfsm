@@ -1,6 +1,6 @@
 # Persistence Adapters Guide
 
-`brainfsm` keeps SQL schemas, ORM clients, and transaction boundaries in your application. `@braingridai/brainfsm/runner` coordinates optimistic Compare-And-Set (CAS) retries, ownership fences, post-commit effects, and correlated telemetry over a two-method `BrainFsmAdapter` contract.
+`brainfsm` keeps SQL schemas, ORM clients, and transaction boundaries in your application. `@braingrid/brainfsm/runner` coordinates optimistic Compare-And-Set (CAS) retries, ownership fences, post-commit effects, and correlated telemetry over a two-method `BrainFsmAdapter` contract.
 
 The [README](../README.md#persistence-adapters) has the `node-postgres` (`pg`) recipe. [Copy-Paste Recipes](#copy-paste-recipes) below covers Prisma, Supabase, Drizzle ORM, `node:sqlite`, and durable workflow engines.
 
@@ -119,7 +119,7 @@ If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.tran
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 
-If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `@braingridai/brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.
+If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `@braingrid/brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.
 
 Handle transport timeouts explicitly:
 
@@ -139,8 +139,8 @@ CI extracts every recipe below and compiles it under `tsc --strict`.
 ### Prisma
 
 ```ts snippet="adapter-prisma"
-import { context, defineMachine } from "@braingridai/brainfsm";
-import { type AdapterFor, createRunner } from "@braingridai/brainfsm/runner";
+import { context, defineMachine } from "@braingrid/brainfsm";
+import { type AdapterFor, createRunner } from "@braingrid/brainfsm/runner";
 
 interface RunRow {
   id: string;
@@ -271,8 +271,8 @@ $$;
 ```
 
 ```ts snippet="adapter-supabase"
-import { context, defineMachine } from "@braingridai/brainfsm";
-import type { AdapterFor } from "@braingridai/brainfsm/runner";
+import { context, defineMachine } from "@braingrid/brainfsm";
+import type { AdapterFor } from "@braingrid/brainfsm/runner";
 
 type RunState = "QUEUED" | "RUNNING" | "COMPLETED";
 
@@ -386,8 +386,8 @@ export function makeSupabaseAdapter(
 ### Drizzle ORM
 
 ```ts snippet="adapter-drizzle"
-import { context, defineMachine } from "@braingridai/brainfsm";
-import type { AdapterFor } from "@braingridai/brainfsm/runner";
+import { context, defineMachine } from "@braingrid/brainfsm";
+import type { AdapterFor } from "@braingrid/brainfsm/runner";
 
 type OrderState = "PENDING" | "PAID" | "CANCELLED";
 
@@ -460,8 +460,8 @@ export function makeDrizzleAdapter(
 ### SQLite (`node:sqlite`)
 
 ```ts snippet="adapter-sqlite"
-import { context, defineMachine } from "@braingridai/brainfsm";
-import type { AdapterFor } from "@braingridai/brainfsm/runner";
+import { context, defineMachine } from "@braingrid/brainfsm";
+import type { AdapterFor } from "@braingrid/brainfsm/runner";
 
 type TaskState = "OPEN" | "IN_PROGRESS" | "CLOSED";
 
@@ -549,8 +549,8 @@ export function makeSqliteAdapter(
 Durable workflow engines (`Inngest`, `Temporal`, `Trigger.dev`, `DBOS`) own multi-hour retries, sleeps, and crash replay, while `brainfsm` owns your database entity's valid status graph and atomic CAS writes inside each workflow step:
 
 ```ts snippet="adapter-workflow"
-import { context, defineMachine } from "@braingridai/brainfsm";
-import { type AdapterFor, createRunner } from "@braingridai/brainfsm/runner";
+import { context, defineMachine } from "@braingrid/brainfsm";
+import { type AdapterFor, createRunner } from "@braingrid/brainfsm/runner";
 
 type StepState = "QUEUED" | "RUNNING" | "COMPLETED";
 type WorkflowEffect = "EMIT_STARTED" | "EMIT_COMPLETED";
