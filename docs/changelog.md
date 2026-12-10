@@ -2,6 +2,10 @@
 
 Release history for `brainfsm`. [CHANGELOG.md](../CHANGELOG.md) at the repository root ships in npm tarballs.
 
+## 0.1.1 (2026-12-10)
+
+**Fix: README logo renders on npm.** The package now ships `docs/assets/logo.png` and `docs/assets/logo.svg`, and the README loads the logo from the published package, so it shows on npmjs.com and GitHub.
+
 ## 0.1.0 (2026-12-06)
 
 **Feature: Define, verify, and run fast TypeScript state machines with `brainfsm`.** Install `@braingrid/brainfsm` from npm (`0` runtime dependencies, `2,324` B tree-shaken gzip, `3,065` B bundled ESM closure, `3,067` B `dist/` closure, budget `<= 3,072` B) to run one pure state machine across React client components, Edge handlers, and backend services while keeping database queries in your own app adapter.

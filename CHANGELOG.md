@@ -2,6 +2,12 @@
 
 All notable changes to `brainfsm` are documented in this file.
 
+## 0.1.1 - 2026-12-10
+
+### Fix
+
+- **README logo renders on npm.** The package now ships `docs/assets/logo.png` and `docs/assets/logo.svg`, and the README loads the logo from the published package, so it shows on npmjs.com and GitHub.
+
 ## 0.1.0 - 2026-12-06
 
 ### Feature

@@ -1088,7 +1088,7 @@ export const r = createRunner(m, {
 
     // 9-contender measured benchmark table with exact package versions (byte sync asserted dynamically in AC18 & AC20)
     for (const token of [
-      "0.1.0",
+      (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version,
       "5.33.5",
       "1.4.0",
       "1.49.0",
@@ -1195,6 +1195,10 @@ export const r = createRunner(m, {
       return slugs;
     };
 
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      readonly name: string;
+      readonly files: readonly string[];
+    };
     for (const file of docFiles) {
       expect(existsSync(file), `Missing doc file ${file}`).toBe(true);
       const raw = readFileSync(file, "utf8");
@@ -1217,10 +1221,22 @@ export const r = createRunner(m, {
         }
         if (inFence) continue;
         const strippedInline = line.replace(/`[^`]*`/g, "");
-        // HTML image sources (the README logo) must resolve to a file in the repo
+        // HTML image sources (the README logo) must resolve to a file in the repo. A CDN URL
+        // served from the published package must name a repo file that package.json "files" ships.
         const srcRegex = /<img\b[^>]*\bsrc="([^"]+)"/g;
         for (let s = srcRegex.exec(strippedInline); s !== null; s = srcRegex.exec(strippedInline)) {
           const src = (s[1] ?? "").trim();
+          const cdnPrefix = `https://cdn.jsdelivr.net/npm/${pkg.name}/`;
+          if (src.startsWith(cdnPrefix)) {
+            const shipped = src.slice(cdnPrefix.length);
+            expect(pkg.files, `"${shipped}" missing from package.json files`).toContain(shipped);
+            const shippedFile = join(ROOT, shipped);
+            expect(
+              existsSync(shippedFile) && statSync(shippedFile).isFile(),
+              `Broken image "${src}" in ${file} -> ${shippedFile}`,
+            ).toBe(true);
+            continue;
+          }
           if (/^https?:/.test(src)) continue;
           const srcFile = resolve(dirname(file), src);
           expect(
