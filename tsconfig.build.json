@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "types": [],
+    "declaration": true,
+    "sourceMap": false,
+    "declarationMap": false,
+    "removeComments": true
+  },
+  "include": ["src/index.ts", "src/core/**/*.ts", "src/runner/**/*.ts", "src/mermaid/**/*.ts"],
+  "exclude": ["**/*.test.ts", "node_modules", "dist"]
+}
