@@ -1,8 +1,8 @@
 # Persistence Adapters Guide
 
-`brainfsm` keeps SQL schemas, ORM clients, and transaction boundaries in your application. `brainfsm/runner` coordinates optimistic Compare-And-Set (CAS) retries, ownership fences, post-commit effects, and correlated telemetry over a two-method `BrainFsmAdapter` contract.
+`brainfsm` keeps SQL schemas, ORM clients, and transaction boundaries in your application. `@braingrid/brainfsm/runner` coordinates optimistic Compare-And-Set (CAS) retries, ownership fences, post-commit effects, and correlated telemetry over a two-method `BrainFsmAdapter` contract.
 
-See [README.md](../README.md#persistence-adapters) for full copy-paste recipes across Prisma, Supabase RPC, Drizzle ORM, `node-postgres` (`pg`), `node:sqlite`, and durable workflow steps (`Inngest` / `Temporal`).
+The [README](../README.md#persistence-adapters) has the `node-postgres` (`pg`) recipe. [Copy-Paste Recipes](#copy-paste-recipes) below covers Prisma, Supabase, Drizzle ORM, `node:sqlite`, and durable workflow engines.
 
 ## The Two-Method Adapter Contract
 
@@ -113,11 +113,13 @@ if (effectFailures.length > 0) {
 }
 ```
 
+Each staged `run` thunk rejects with `EffectsFailedError` when a post-commit effect handler throws, and again on every repeat `await run()` call. Keep the `try/catch` around each `run` so one failure never skips the callbacks after it.
+
 If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` runs on every committed transition (even when `effects` is `[]`, because it also stages the `"Transition committed"` log) and must register synchronously (`(run: () => Promise<void>) => void`): throwing or returning a `Promise` or generator iterator from `deferEffects` disarms the staged thunk (any later call to `run()` resolves `undefined` as a no-op) and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async or generator return). On autocommit adapters (`pool.query`), the CAS write has already landed and its staged commit log and effects are skipped if `deferEffects` fails; rollback on a `deferEffects` throw occurs only when `compareAndSet` ran inside an open SQL transaction, so reconcile out-of-band (transactional outbox or idempotent re-dispatch) on autocommit and wrap background schedulers in a block (`deferEffects: (run) => { void queue.add(run); }`) so `deferEffects` returns `void`.
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 
-If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.
+If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `@braingrid/brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.
 
 Handle transport timeouts explicitly:
 
@@ -130,3 +132,515 @@ Handle transport timeouts explicitly:
 1. **Retiring legacy status values safely.** `runner.dispatch` treats `null` (or `undefined`) from `adapter.load` as `NOT_FOUND`, validates every returned `LoadedSnapshot` from both `adapter.load` and conflicting `adapter.compareAndSet` `current` snapshots (`state` in `machine.states` plus own properties `state`, `ctx`, and `row` via `Object.hasOwn`, snapshotting each property once), and rejects undeclared database strings with `TypeError` naming the undeclared state (logging `"Adapter failed"`). Once all transitions into a deprecated status are removed (`0` incoming edges), keep its key in `transitions` (`LEGACY_ACTIVE: {}`) and pass `allowUnreachable: ["LEGACY_ACTIVE"]` to `verifyMachine` while backfilling rows (if mapping legacy strings in `adapter.load` to `null` for `NOT_FOUND`, omit `current` on conflicting `compareAndSet` for legacy rows rather than returning `current: null` unless row deletion semantics are intended); remove the state key only after `SELECT COUNT(*) FROM runs WHERE status = 'LEGACY_ACTIVE'` returns `0`.
 2. **Adding a `version` CAS column across two deploys.** Follow Pattern `1`: in deploy `1`, run `ALTER TABLE runs ADD COLUMN version INTEGER NOT NULL DEFAULT 0` (atomic on PostgreSQL 11+; on engines without instant `NOT NULL DEFAULT`, add `version INTEGER DEFAULT 0` first so concurrent inserts default to `0`, backfill `UPDATE runs SET version = 0 WHERE version IS NULL`, and then apply `NOT NULL`) while existing workers still CAS on `WHERE status = $from`. Once all rows carry `version`, deploy `2` updates `load` to read `token: row.version` and `compareAndSet` to write `SET status = $to, version = version + 1 WHERE status = $from AND version = $token`. During the rolling overlap between deploy `1` and deploy `2`, deploy-`1` workers still match only `WHERE status = $from` (leaving `S -> S` self-edges and `A -> B -> A` cycles unversioned on deploy-`1` pods), so finish draining deploy-`1` pods before relying on fleet-wide versioned CAS.
 
+## Copy-Paste Recipes
+
+CI extracts every recipe below and compiles it under `tsc --strict`.
+
+### Prisma
+
+```ts snippet="adapter-prisma"
+import { context, defineMachine } from "@braingrid/brainfsm";
+import { type AdapterFor, createRunner } from "@braingrid/brainfsm/runner";
+
+interface RunRow {
+  id: string;
+  tenantId: string;
+  status: "QUEUED" | "RUNNING" | "COMPLETED";
+  version: number;
+  leaseToken: number;
+}
+
+interface PrismaTx {
+  researchRun: {
+    findFirst(args: { where: { id: string; tenantId: string } }): Promise<RunRow | null>;
+  };
+  $queryRaw<T = unknown>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
+}
+
+interface PrismaClientLike extends PrismaTx {
+  $transaction<T>(fn: (tx: PrismaTx) => Promise<T>): Promise<T>;
+}
+
+export const correlatePrismaRun = (row: RunRow) => ({
+  runId: row.id,
+  leaseToken: row.leaseToken,
+});
+
+export const runMachine = defineMachine({
+  name: "prismaRun",
+  context: context<RunRow>(),
+  correlate: correlatePrismaRun,
+  events: { START: null, FINISH: null },
+  initial: "QUEUED",
+  terminal: ["COMPLETED"],
+  transitions: {
+    QUEUED: { START: [{ to: "RUNNING", effects: ["NOTIFY_START"] }] },
+    RUNNING: { FINISH: [{ to: "COMPLETED", effects: ["NOTIFY_DONE"] }] },
+    COMPLETED: {},
+  },
+});
+
+export function makePrismaAdapter(
+  db: PrismaTx,
+): AdapterFor<typeof runMachine, { tenantId: string; id: string }, number, RunRow> {
+  return {
+    async load(key) {
+      const row = await db.researchRun.findFirst({
+        where: { id: key.id, tenantId: key.tenantId },
+      });
+      return row ? { state: row.status, ctx: row, token: row.version, row } : null;
+    },
+    async compareAndSet({ key, from, to, token, row }) {
+      const updatedRows = await db.$queryRaw<RunRow[]>`
+        UPDATE research_runs
+        SET status = ${to}, version = version + 1
+        WHERE id = ${key.id}
+          AND tenant_id = ${key.tenantId}
+          AND status = ${from}
+          AND version = ${token ?? 0}
+          AND lease_token = ${row.leaseToken}
+        RETURNING id, tenant_id AS "tenantId", status, version, lease_token AS "leaseToken"
+      `;
+      const updated = updatedRows[0];
+      return updated ? { applied: true, row: updated } : { applied: false };
+    },
+  };
+}
+
+export async function runInPrismaTransaction(
+  prisma: PrismaClientLike,
+  key: { tenantId: string; id: string },
+  expectedLease: number,
+): Promise<void> {
+  let committedCallbacks: Array<() => Promise<void>> = [];
+  await prisma.$transaction(async (tx) => {
+    const attemptCallbacks: Array<() => Promise<void>> = [];
+    const runner = createRunner(runMachine, {
+      adapter: makePrismaAdapter(tx),
+      maxAttempts: 3,
+      effects: {
+        NOTIFY_START: async () => {},
+        NOTIFY_DONE: async () => {},
+      },
+    });
+    await runner.dispatchOrThrow(key, "START", {
+      isOwned: (snap) => snap.ctx.leaseToken === expectedLease,
+      deferEffects: (thunk) => attemptCallbacks.push(thunk),
+    });
+    committedCallbacks = attemptCallbacks;
+  });
+  const effectFailures: unknown[] = [];
+  for (const flush of committedCallbacks) {
+    try {
+      await flush();
+    } catch (err) {
+      effectFailures.push(err);
+    }
+  }
+  if (effectFailures.length > 0) {
+    throw new AggregateError(effectFailures, "Post-commit deferred effects failed");
+  }
+}
+```
+
+### Supabase
+
+Because PostgREST `PATCH` responses do not distinguish `0` rows matched on CAS conflict from `0` rows visible under RLS without an extra query, pair a `20`-line `plpgsql` function with `.rpc()`:
+
+```sql
+CREATE OR REPLACE FUNCTION cas_research_run(
+  p_tenant_id uuid, p_id uuid, p_from text, p_to text, p_version int, p_lease_token int
+) RETURNS TABLE(applied boolean, status text, version int, lease_token int)
+LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY
+  UPDATE research_runs AS r
+     SET status = p_to, version = r.version + 1
+   WHERE r.tenant_id = p_tenant_id AND r.id = p_id
+     AND r.status = p_from AND r.version = p_version AND r.lease_token = p_lease_token
+  RETURNING true, r.status, r.version, r.lease_token;
+
+  IF NOT FOUND THEN
+    RETURN QUERY
+    SELECT false, r.status, r.version, r.lease_token
+      FROM research_runs AS r
+     WHERE r.tenant_id = p_tenant_id AND r.id = p_id;
+  END IF;
+END;
+$$;
+```
+
+```ts snippet="adapter-supabase"
+import { context, defineMachine } from "@braingrid/brainfsm";
+import type { AdapterFor } from "@braingrid/brainfsm/runner";
+
+type RunState = "QUEUED" | "RUNNING" | "COMPLETED";
+
+interface SupabaseRunRow {
+  id: string;
+  tenant_id: string;
+  status: RunState;
+  version: number;
+  lease_token: number;
+}
+
+interface CasRpcRow {
+  applied: boolean;
+  status: RunState;
+  version: number;
+  lease_token: number;
+}
+
+interface SupabaseClientLike {
+  from(table: "research_runs"): {
+    select(columns: string): {
+      eq(col: string, val: string): {
+        eq(col2: string, val2: string): {
+          maybeSingle(): Promise<{ data: SupabaseRunRow | null; error: Error | null }>;
+        };
+      };
+    };
+  };
+  rpc(
+    fn: "cas_research_run",
+    params: {
+      p_tenant_id: string;
+      p_id: string;
+      p_from: RunState;
+      p_to: RunState;
+      p_version: number;
+      p_lease_token: number;
+    },
+  ): Promise<{ data: CasRpcRow[] | null; error: Error | null }>;
+}
+
+export const correlateSupabaseRun = (row: SupabaseRunRow) => ({
+  runId: row.id,
+  leaseToken: row.lease_token,
+});
+
+export const supabaseRunMachine = defineMachine({
+  name: "supabaseRun",
+  context: context<SupabaseRunRow>(),
+  correlate: correlateSupabaseRun,
+  events: { START: null, COMPLETE: null },
+  initial: "QUEUED",
+  terminal: ["COMPLETED"],
+  transitions: {
+    QUEUED: { START: [{ to: "RUNNING" }] },
+    RUNNING: { COMPLETE: [{ to: "COMPLETED" }] },
+    COMPLETED: {},
+  },
+});
+
+export function makeSupabaseAdapter(
+  supabase: SupabaseClientLike,
+): AdapterFor<typeof supabaseRunMachine, { tenantId: string; id: string }, number, SupabaseRunRow> {
+  return {
+    async load(key) {
+      const { data, error } = await supabase
+        .from("research_runs")
+        .select("id, tenant_id, status, version, lease_token")
+        .eq("tenant_id", key.tenantId)
+        .eq("id", key.id)
+        .maybeSingle();
+      if (error) throw error;
+      return data ? { state: data.status, ctx: data, token: data.version, row: data } : null;
+    },
+    async compareAndSet({ key, from, to, token, row }) {
+      const { data, error } = await supabase.rpc("cas_research_run", {
+        p_tenant_id: key.tenantId,
+        p_id: key.id,
+        p_from: from,
+        p_to: to,
+        p_version: token ?? 0,
+        p_lease_token: row.lease_token,
+      });
+      if (error) throw error;
+      const rpcRow = data?.[0];
+      if (!rpcRow) return { applied: false, current: null };
+      const entityRow: SupabaseRunRow = {
+        id: key.id,
+        tenant_id: key.tenantId,
+        status: rpcRow.status,
+        version: rpcRow.version,
+        lease_token: rpcRow.lease_token,
+      };
+      if (!rpcRow.applied) {
+        return {
+          applied: false,
+          current: {
+            state: rpcRow.status,
+            ctx: entityRow,
+            token: rpcRow.version,
+            row: entityRow,
+          },
+        };
+      }
+      return { applied: true, row: entityRow };
+    },
+  };
+}
+```
+
+### Drizzle ORM
+
+```ts snippet="adapter-drizzle"
+import { context, defineMachine } from "@braingrid/brainfsm";
+import type { AdapterFor } from "@braingrid/brainfsm/runner";
+
+type OrderState = "PENDING" | "PAID" | "CANCELLED";
+
+interface OrderRow {
+  id: string;
+  tenantId: string;
+  status: OrderState;
+  version: number;
+}
+
+interface DrizzleDbLike {
+  findOrder(tenantId: string, id: string): Promise<OrderRow | undefined>;
+  casUpdateOrder(input: {
+    tenantId: string;
+    id: string;
+    from: OrderState;
+    to: OrderState;
+    version: number;
+  }): Promise<OrderRow[]>;
+}
+
+export const correlateDrizzleOrder = (row: OrderRow) => ({ orderId: row.id });
+
+export const drizzleOrderMachine = defineMachine({
+  name: "drizzleOrder",
+  context: context<OrderRow>(),
+  correlate: correlateDrizzleOrder,
+  events: { PAY: null, CANCEL: null },
+  initial: "PENDING",
+  terminal: ["PAID", "CANCELLED"],
+  transitions: {
+    PENDING: {
+      PAY: [{ to: "PAID", effects: ["SEND_RECEIPT"] }],
+      CANCEL: [{ to: "CANCELLED" }],
+    },
+    PAID: {},
+    CANCELLED: {},
+  },
+});
+
+export function makeDrizzleAdapter(
+  db: DrizzleDbLike,
+): AdapterFor<typeof drizzleOrderMachine, { tenantId: string; id: string }, number, OrderRow> {
+  return {
+    async load(key) {
+      const row = await db.findOrder(key.tenantId, key.id);
+      return row ? { state: row.status, ctx: row, token: row.version, row } : null;
+    },
+    async compareAndSet({ key, from, to, token }) {
+      // Maps directly to:
+      // db.update(orders)
+      //   .set({ status: to, version: (token ?? 0) + 1 })
+      //   .where(and(eq(orders.tenantId, key.tenantId), eq(orders.id, key.id), eq(orders.status, from), eq(orders.version, token ?? 0)))
+      //   .returning()
+      const updated = await db.casUpdateOrder({
+        tenantId: key.tenantId,
+        id: key.id,
+        from,
+        to,
+        version: token ?? 0,
+      });
+      const row = updated[0];
+      if (!row) return { applied: false };
+      return { applied: true, row };
+    },
+  };
+}
+```
+
+### SQLite (`node:sqlite`)
+
+```ts snippet="adapter-sqlite"
+import { context, defineMachine } from "@braingrid/brainfsm";
+import type { AdapterFor } from "@braingrid/brainfsm/runner";
+
+type TaskState = "OPEN" | "IN_PROGRESS" | "CLOSED";
+
+interface SqliteTaskRow {
+  id: string;
+  tenant_id: string;
+  status: TaskState;
+  version: number;
+}
+
+interface SqliteStatementLike {
+  get(...params: Array<string | number>): Record<string, unknown> | undefined;
+}
+
+interface SqliteDbLike {
+  prepare(sql: string): SqliteStatementLike;
+}
+
+function parseSqliteTaskRow(raw: Record<string, unknown> | undefined): SqliteTaskRow | null {
+  if (!raw) return null;
+  const { id, tenant_id, status, version } = raw;
+  if (
+    typeof id !== "string" ||
+    typeof tenant_id !== "string" ||
+    (status !== "OPEN" && status !== "IN_PROGRESS" && status !== "CLOSED") ||
+    typeof version !== "number"
+  ) {
+    throw new TypeError("Invalid tasks row returned by SQLite statement");
+  }
+  return { id, tenant_id, status, version };
+}
+
+export const correlateSqliteTask = (row: SqliteTaskRow) => ({ taskId: row.id });
+
+export const sqliteTaskMachine = defineMachine({
+  name: "sqliteTask",
+  context: context<SqliteTaskRow>(),
+  correlate: correlateSqliteTask,
+  events: { START: null, CLOSE: null },
+  initial: "OPEN",
+  terminal: ["CLOSED"],
+  transitions: {
+    OPEN: { START: [{ to: "IN_PROGRESS" }] },
+    IN_PROGRESS: { CLOSE: [{ to: "CLOSED" }] },
+    CLOSED: {},
+  },
+});
+
+export function makeSqliteAdapter(
+  db: SqliteDbLike,
+): AdapterFor<typeof sqliteTaskMachine, { tenantId: string; id: string }, number, SqliteTaskRow> {
+  const selectStmt = db.prepare(
+    "SELECT id, tenant_id, status, version FROM tasks WHERE tenant_id = ? AND id = ?",
+  );
+  const updateStmt = db.prepare(
+    "UPDATE tasks SET status = ?, version = version + 1 WHERE tenant_id = ? AND id = ? AND status = ? AND version = ? RETURNING id, tenant_id, status, version",
+  );
+
+  return {
+    async load(key) {
+      const row = parseSqliteTaskRow(selectStmt.get(key.tenantId, key.id));
+      return row ? { state: row.status, ctx: row, token: row.version, row } : null;
+    },
+    async compareAndSet({ key, from, to, token }) {
+      const updated = parseSqliteTaskRow(
+        updateStmt.get(to, key.tenantId, key.id, from, token ?? 0),
+      );
+      if (!updated) {
+        const latest = parseSqliteTaskRow(selectStmt.get(key.tenantId, key.id));
+        return {
+          applied: false,
+          current: latest
+            ? { state: latest.status, ctx: latest, token: latest.version, row: latest }
+            : null,
+        };
+      }
+      return { applied: true, row: updated };
+    },
+  };
+}
+```
+
+### Durable Workflow Engines (Inngest and Temporal)
+
+Durable workflow engines (`Inngest`, `Temporal`, `Trigger.dev`, `DBOS`) own multi-hour retries, sleeps, and crash replay, while `brainfsm` owns your database entity's valid status graph and atomic CAS writes inside each workflow step:
+
+```ts snippet="adapter-workflow"
+import { context, defineMachine } from "@braingrid/brainfsm";
+import { type AdapterFor, createRunner } from "@braingrid/brainfsm/runner";
+
+type StepState = "QUEUED" | "RUNNING" | "COMPLETED";
+type WorkflowEffect = "EMIT_STARTED" | "EMIT_COMPLETED";
+
+interface WorkflowRunReceipt {
+  stepId: string;
+  version: number;
+  effects: readonly WorkflowEffect[];
+}
+
+interface WorkflowRunRow {
+  id: string;
+  tenantId: string;
+  status: StepState;
+  version: number;
+  leaseToken: number;
+  lastReceipt: WorkflowRunReceipt | null;
+}
+
+interface WorkflowStepTools {
+  run<T>(stepId: string, fn: () => Promise<T>): Promise<T>;
+}
+
+export const correlateWorkflowRun = (row: WorkflowRunRow) => ({
+  runId: row.id,
+  leaseToken: row.leaseToken,
+});
+
+export const workflowEntityMachine = defineMachine({
+  name: "workflowEntity",
+  context: context<WorkflowRunRow>(),
+  correlate: correlateWorkflowRun,
+  events: { START: null, COMPLETE: null },
+  initial: "QUEUED",
+  terminal: ["COMPLETED"],
+  transitions: {
+    QUEUED: { START: [{ to: "RUNNING", effects: ["EMIT_STARTED"] }] },
+    RUNNING: { COMPLETE: [{ to: "COMPLETED", effects: ["EMIT_COMPLETED"] }] },
+    COMPLETED: {},
+  },
+});
+
+export async function executeWorkflowSteps(
+  step: WorkflowStepTools,
+  adapter: AdapterFor<
+    typeof workflowEntityMachine,
+    { tenantId: string; id: string },
+    number,
+    WorkflowRunRow
+  >,
+  key: { tenantId: string; id: string },
+  leaseToken: number,
+): Promise<void> {
+  // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
+  // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects }`
+  // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
+  const runner = createRunner(workflowEntityMachine, {
+    adapter,
+    maxAttempts: 3,
+    effects: {
+      EMIT_STARTED: async () => {},
+      EMIT_COMPLETED: async () => {},
+    },
+  });
+
+  const stepId = "cas-queued-to-running";
+  const receipt = await step.run("cas-queued-to-running", async (): Promise<WorkflowRunReceipt> => {
+    const existing = await adapter.load(key);
+    if (
+      existing &&
+      existing.ctx.leaseToken === leaseToken &&
+      existing.row.lastReceipt?.stepId === stepId
+    ) {
+      return existing.row.lastReceipt;
+    }
+    const transitioned = await runner.dispatchOrThrow(key, "START", {
+      isOwned: (snap) => snap.ctx.leaseToken === leaseToken,
+    });
+    return {
+      stepId,
+      version: transitioned.row.version,
+      effects: transitioned.effects,
+    };
+  });
+
+  for (const effect of receipt.effects) {
+    await step.run(`effect-${effect}-${receipt.version}`, async () => {
+      // Key downstream calls by (key.id, effect, version) for idempotency.
+      return `${key.id}:${effect}:${receipt.version}`;
+    });
+  }
+}
+```

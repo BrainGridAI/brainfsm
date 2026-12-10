@@ -245,13 +245,17 @@ export function isStaticAssetSpecifier(spec: string): boolean {
   );
 }
 
+/** The npm name this package publishes under; every scanner name check reads it from here. */
+export const BRAINFSM_PACKAGE_NAME = "@braingrid/brainfsm";
+
+/** True for the package name itself or one of its subpaths (`@braingrid/brainfsm/runner`). */
+export function isBrainfsmPackageSpecifier(spec: string): boolean {
+  return spec === BRAINFSM_PACKAGE_NAME || spec.startsWith(`${BRAINFSM_PACKAGE_NAME}/`);
+}
+
 export function isDirectBrainfsmModuleSpecifier(spec: string): boolean {
   const clean = stripModuleQueryAndHash(spec);
-  return (
-    clean === "brainfsm" ||
-    clean.startsWith("brainfsm/") ||
-    /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(clean)
-  );
+  return isBrainfsmPackageSpecifier(clean) || /(?:^|[\\/])node_modules[\\/].*brainfsm/i.test(clean);
 }
 
 export function isLikelyPathAliasSpecifier(spec: string): boolean {

@@ -35,7 +35,7 @@ const ROOT = process.cwd();
 const { context, defineMachine } = await import(join(ROOT, "dist", "index.mjs"));
 
 function readInstalledVersion(pkgName) {
-  if (pkgName === "brainfsm") {
+  if (pkgName === "@braingrid/brainfsm") {
     return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
   }
   if (pkgName === "node:worker_threads") {
@@ -807,8 +807,8 @@ const contenders = [
   {
     id: "brainfsm-transition",
     label: "brainfsm (transition, unguarded)",
-    packageName: "brainfsm",
-    version: readInstalledVersion("brainfsm"),
+    packageName: "@braingrid/brainfsm",
+    version: readInstalledVersion("@braingrid/brainfsm"),
     ...brainUnguardedPerf,
     treeShakenMinifiedBytes: brainBundle.minifiedBytes,
     treeShakenGzipBytes: brainBundle.gzipBytes,

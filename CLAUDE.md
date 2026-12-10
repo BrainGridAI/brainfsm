@@ -11,7 +11,7 @@ this file with it.
 |---|---|
 | Repo | `BrainGridAI/brainfsm` |
 | Tracker | radial.build, workspace `braingrid`, team **`FSM`** |
-| Package | npm `brainfsm` (`brainfsm`, `brainfsm/runner`, `brainfsm/testing`, `brainfsm/mermaid`) |
+| Package | npm `@braingrid/brainfsm` (public; subpaths `/runner`, `/testing`, `/mermaid`). The scanner reads the name from `BRAINFSM_PACKAGE_NAME` in `src/testing/scanner-rules.ts` |
 
 Root `orca.yaml` calls the shared kit for setup and archive and waits for setup before agent startup.
 Provisioning runs through `.kit/kit.sh` and `.kit/kit.env`; read failures in `.context/kit-errors.log`.

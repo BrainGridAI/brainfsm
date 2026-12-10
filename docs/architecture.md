@@ -4,10 +4,10 @@
 
 | Subpath | Environment | Purpose |
 | --- | --- | --- |
-| `brainfsm` | Browser, Edge, Node (`"types": []`) | `defineMachine`, `context`, `payload`, `BrainFsmError` hierarchy |
-| `brainfsm/runner` | Browser, Edge, Node (`"types": []`) | `createRunner` Compare-And-Set engine, `isOwned` fences, `deferEffects` |
-| `brainfsm/mermaid` | Browser, Edge, Node (`"types": []`) | `inspectGraph` and `toMermaid` `stateDiagram-v2` renderer |
-| `brainfsm/testing` | Node CI & unit suites | `analyzeMachine`, `verifyMachine`, `scanCorrelatedMachines`, `assertCorrelatedMachines` |
+| `@braingrid/brainfsm` | Browser, Edge, Node (`"types": []`) | `defineMachine`, `context`, `payload`, `BrainFsmError` hierarchy |
+| `@braingrid/brainfsm/runner` | Browser, Edge, Node (`"types": []`) | `createRunner` Compare-And-Set engine, `isOwned` fences, `deferEffects` |
+| `@braingrid/brainfsm/mermaid` | Browser, Edge, Node (`"types": []`) | `inspectGraph` and `toMermaid` `stateDiagram-v2` renderer |
+| `@braingrid/brainfsm/testing` | Node CI & unit suites | `analyzeMachine`, `verifyMachine`, `scanCorrelatedMachines`, `assertCorrelatedMachines` |
 
 See [README.md](../README.md) for quickstart usage, [docs/adapters.md](./adapters.md) for database adapter contracts, and [docs/comparison.md](./comparison.md) for benchmarks and side-by-side comparisons.
 
@@ -30,6 +30,19 @@ At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call p
 
 When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ ctx, event, payload })` in declaration order and picks the first branch returning `true`. If a guard throws an exception, evaluation stops at once without running later fallback guards and returns `{ ok: false, reason: "GUARD_BLOCKED", from, event }`, surfacing the raw error through `evaluate` on `Symbol.for("brainfsm.internal")` for `assert` and `runner` diagnostics.
 
+The compiled layout:
+
+```text
+State index s in [0..S-1]      Event index e in [0..E-1]
+        |                                |
+        +------> cell = s * E + e <------+
+                        |
+                        v
+        cells[cell]: Frozen Branch[]
+          [0] { guard?: fn, result: Frozen<{ ok: true, from, to, event, effects }> }
+          [1] { guard?: undefined, result: Frozen<{ ok: true, ... }> }
+```
+
 ## Strict TypeScript Inference and NoInfer
 
 `defineMachine` uses four design choices to catch graph mistakes at compile time without forcing manual generic annotations:
@@ -41,7 +54,7 @@ When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ 
 
 ## Cross-Module Symbol Boundary
 
-`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
+`brainfsm` ships dual ESM (`.mjs` + `.d.mts`) and CommonJS (`.cjs` + `.d.cts`) artifacts. If a Next.js or monorepo build loads `brainfsm` via ESM and a CJS helper loads `@braingrid/brainfsm/runner` via `require()`, `WeakMap` registries or `instanceof` checks across separate module graphs can fail when duplicated.
 
 `brainfsm` avoids module-local `WeakMap` state by attaching compiled graph metadata (`correlate`, `edges`, and `evaluate`) onto non-configurable, non-writable `Symbol.for("brainfsm.internal")` descriptors (`Object.getOwnPropertyDescriptor`, never invoking `Proxy` `get` traps) and registering each frozen `defineMachine` instance in a shared non-writable, non-configurable `WeakSet` at `globalThis[Symbol.for("brainfsm.internal")]` (also pinned onto `defineMachine[Symbol.for("brainfsm.internal")]` so same-graph `verifyMachine` shares the `WeakSet` even if `globalThis` is frozen before import; cross-graph ESM-to-CJS brand sharing requires an extensible `globalThis` when `brainfsm` first loads). Global symbol keys resolve identically across ESM and CJS module graphs inside one trusted V8 isolate (this brand guards against accidental structural or cross-format confusion rather than acting as an intra-process capability boundary against arbitrary JavaScript execution in the same isolate, and `unwrapDefinedMachine` re-verifies structural, immutability, and topology invariants before accepting any machine), while `assertCorrelatedMachines` rejects source-level references to `"brainfsm.internal"` inside `rootDir`. When catching thrown errors across mixed ESM and CJS packages, prefer discriminating on the stable `err.code` (`BrainFsmErrorCode`) string property in addition to `instanceof`.
 
@@ -49,7 +62,7 @@ When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ 
 
 Pure `machine.transition` and `machine.assert` calls emit zero log lines because an in-memory transition check has not persisted anything. Logging `"Transitioned QUEUED -> DISPATCHING"` before a database Compare-And-Set write creates phantom transition records whenever two workers race and one loses the CAS check.
 
-Only `brainfsm/runner` emits transition telemetry:
+Only `@braingrid/brainfsm/runner` emits transition telemetry:
 
 - **`info` (`[<name>] Transition committed: <from> ->(<event>)-> <to>`, plus `[<name>] NoTransition from "<from>" on "<event>"` on retry attempts `> 1`)**: commit log emitted only after `adapter.compareAndSet` returns `{ applied: true }`. When `deferEffects` is supplied, this log line is staged inside the deferred callback alongside post-commit effects, so rolling back an outer SQL transaction emits `0` commit logs.
 - **`warn` (`[<name>] NoTransition from "<from>" on "<event>"` on attempt `1`, `[<name>] Guard blocked from "<from>" on "<event>"`, `[<name>] Ownership lost on "<event>"`, `[<name>] Ownership check threw`, `[<name>] Retryable CAS contention on "<event>"`, `[<name>] Transition conflict exhausted`, `[<name>] deferEffects registration failed after CAS write`)**: emitted for rejected transitions, lost fences, throwing `isOwned` predicates, CAS retry contention, exhausted CAS retries (`guardError` is attached on `Guard blocked` when a synchronous guard threw), and `deferEffects` registration faults.
@@ -63,3 +76,18 @@ Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed cor
 2. **Protected and prototype key stripping (`K3` + `Object.prototype` + runner envelope).** `safeCorrelate` drops any key in the `21` reserved tenancy, envelope, and engine keys (`requestId`, `route`, `method`, `action`, `userId`, `organizationId`, `clientAgent`, `timestamp`, `level`, `message`, `component`, `service`, `env`, `_time`, `from`, `event`, `to`, `machineName`, `effects`, `guardError`, `attempts`) or `Object.getOwnPropertyNames(Object.prototype)` (`__proto__`, `constructor`, `toString`, `valueOf`, `hasOwnProperty`, and legacy accessor methods), while `createRunner` and `assertCorrelatedMachines` additionally reserve `error` and `effect` before spreading onto `{}` via `CreateDataProperty` so row data cannot forge tenant fields, spoof error alerts, or trigger `Object.prototype` setters.
 3. **Flat JSON primitives only.** Only `string`, finite `number` (`Number.isFinite`), `boolean`, and `null` values are copied onto a fresh shallow object (`{}`). Objects, arrays, functions, symbols, `undefined`, `BigInt`, `NaN`, and `Infinity` are dropped without calling `JSON.stringify`.
 4. **Static source enforcement.** In CI, `assertCorrelatedMachines({ rootDir, include, exclude })` lexes `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` files by default, resolves relative, `tsconfig.json` (`paths`, `extends` arrays, composite `references`), `jsconfig.json`, and `package.json#imports` module graphs, fails closed on broken configs, unterminated strings, or unlinked workspace packages, and verifies that every first-party machine module, reachable local/workspace helper, and direct `brainfsm` wrapper passes an exported named projection returning static member-access keys free of `K3` and `Object.prototype` collisions (third-party `node_modules` internals are outside static R7 source scope).
+
+## Static Graph Verification
+
+`verifyMachine(machine)` in `@braingrid/brainfsm/testing` runs in CI and throws `MachineVerificationError` on `4` kinds of graph defect. `analyzeMachine(machine)` returns the same violations as data.
+
+1. **`UNREACHABLE_STATE`.** A forward BFS from `initial` never reaches the state. List deprecated database values in `allowUnreachable` to accept them.
+2. **`TRAP_STATE`.** When the machine declares `terminal` states, a reverse BFS from them finds every state with a path to completion, and any other non-terminal state fails. This catches zero-edge states, self-loop-only `RUNNING -> RUNNING` traps, and closed `A <-> B` cycles. Without `terminal` states, a state fails when it has no edge to another state.
+3. **`SHADOWED_BRANCH`.** An unguarded branch wins every time on its `(state, event)` pair, so any branch after it never runs. The common case is a guarded retry branch placed after an unguarded fallback.
+4. **`UNUSED_EVENT`.** A declared event has `0` transitions.
+
+## Why the Engine Runs on the Calling Thread
+
+1. **Pure V8 table lookup costs `13.84` ns.** Crossing a Node N-API boundary with JS object and string marshaling costs an estimated tens to hundreds of nanoseconds before Rust runs one instruction (not measured here). Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+2. **Cross-thread IPC costs `12,921.53` ns per step.** Passing `{ state, event, synthAttempts }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) across the `5`-step `researchRun` lifecycle is **`933.6x` slower** than evaluating the transition inline on the calling V8 thread.
+3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads.

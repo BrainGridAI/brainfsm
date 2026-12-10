@@ -17,6 +17,11 @@ import {
   verifyMachine,
 } from "../../src/testing/index.js";
 
+function linkBrainfsm(target: string, nodeModulesDir: string): void {
+  mkdirSync(join(nodeModulesDir, "@braingrid"), { recursive: true });
+  symlinkSync(target, join(nodeModulesDir, "@braingrid", "brainfsm"));
+}
+
 const SCRATCH_BASE = join(process.cwd(), ".context", "scanner-fixtures");
 const createdDirs: string[] = [];
 
@@ -344,7 +349,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.1: passes with 0 offences when */* strings, regex character classes, and JSX apostrophes surround a compliant machine", async () => {
       const dir = makeFixtureDir({
         "widget.tsx": `
-          import { context, defineMachine } from "brainfsm";
+          import { context, defineMachine } from "@braingrid/brainfsm";
           const mimeA = "*/*";
           const re = /[{'"]}/g;
           export const Banner = () => <p>Don't break the lexer</p>;
@@ -369,7 +374,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.2: passes destructured parameter projection export const corr = ({ id }: Ctx) => ({ rowId: id })", async () => {
       const dir = makeFixtureDir({
         "destructured.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           interface Ctx { readonly id: string }
           export const corr = ({ id }: Ctx) => ({ rowId: id });
           export const m = defineMachine({
@@ -389,7 +394,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.3: throws MachineCorrelationError when defineMachine passes no correlate property", async () => {
       const dir = makeFixtureDir({
         "missing.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const m = defineMachine({
             name: "uncorrelated",
             events: { GO: null },
@@ -410,7 +415,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.4: throws MachineCorrelationError when aliased defineMachine as dm omits correlate", async () => {
       const dir = makeFixtureDir({
         "aliased.ts": `
-          import { defineMachine as dm } from "brainfsm";
+          import { defineMachine as dm } from "@braingrid/brainfsm";
           export const m = dm({
             name: "aliasedMachine",
             events: { GO: null },
@@ -431,7 +436,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.5: throws MachineCorrelationError when defineMachine config uses an object spread", async () => {
       const dir = makeFixtureDir({
         "spread-config.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const corr = (ctx: { id: string }) => ({ rowId: ctx.id });
           const overrides = {};
           export const m = defineMachine({
@@ -453,7 +458,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.6: throws MachineCorrelationError when correlate: corr appears only inside a comment or template literal", async () => {
       const dir = makeFixtureDir({
         "commented.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const corr = (ctx: { id: string }) => ({ rowId: ctx.id });
           const fake = \`correlate: corr\`;
           export const m = defineMachine({
@@ -475,7 +480,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.7: throws MachineCorrelationError on inline correlate arrow or re-exported projection", async () => {
       const inlineDir = makeFixtureDir({
         "inline.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const m = defineMachine({
             name: "inlineMachine",
             events: { GO: null },
@@ -491,7 +496,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const reexportDir = makeFixtureDir({
         "reexport.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           import { corr } from "./shared-corr.js";
           export { corr };
           export const m = defineMachine({
@@ -511,7 +516,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.8: throws MachineCorrelationError on non-member value expressions such as JSON.stringify(c)", async () => {
       const dir = makeFixtureDir({
         "dump.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           interface Ctx { id: string }
           export const corr = (c: Ctx) => ({ rowId: c.id, dump: JSON.stringify(c) });
           export const m = defineMachine({
@@ -532,7 +537,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.9: throws MachineCorrelationError when projection defines a getter or method", async () => {
       const dir = makeFixtureDir({
         "getter.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           interface Ctx { id: string }
           export const corr = (c: Ctx) => ({ get rowId() { return c.id; } });
           export const m = defineMachine({
@@ -558,7 +563,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ] as const) {
         const dir = makeFixtureDir({
           "shape.ts": `
-            import { defineMachine } from "brainfsm";
+            import { defineMachine } from "@braingrid/brainfsm";
             interface Ctx { id: string }
             const k = "rowId";
             ${body}
@@ -580,7 +585,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.11: throws MachineCorrelationError when projection includes protected key organizationId", async () => {
       const dir = makeFixtureDir({
         "protected-key.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           interface Ctx { id: string; orgId: string }
           export const corr = (c: Ctx) => ({ rowId: c.id, organizationId: c.orgId });
           export const m = defineMachine({
@@ -601,7 +606,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("FSM-1 AC12.12: excludes *.test.ts and __tests__/ files by default", async () => {
       const dir = makeFixtureDir({
         "foo.test.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const m1 = defineMachine({
             name: "testOnly1",
             events: { GO: null },
@@ -610,7 +615,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           });
         `,
         "__tests__/foo.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const m2 = defineMachine({
             name: "testOnly2",
             events: { GO: null },
@@ -628,57 +633,57 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const evasionCases: ReadonlyArray<readonly [string, string]> = [
         [
           "template-leading-interpolation",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            const k = \`\${1}-\${2}\`;
            export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            void k;`,
         ],
         [
           "jsx-nested-template",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            const el = <p>{\`a\${1}b\`}</p>;
            export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            void el;`,
         ],
         [
           "if-condition-regex-quotes",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            const ok = true; const s = "x";
            if (ok) /"/.test(s) || defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "`,
         ],
         [
           "if-condition-regex-comment-token",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            const c = true; const s = "x";
            if (c) /a\\/*/.test(s);
            export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /* end */`,
         ],
         [
           "comma-operator-projection",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id }, { dump: JSON.stringify(c) });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "logical-and-projection",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id }) && c;
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "block-comma-projection",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export function corr(c: { id: string }) { return ({ rowId: c.id }), c; }
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "cjs-require-member",
-          `const fsm = require("brainfsm");
+          `const fsm = require("@braingrid/brainfsm");
            export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "dynamic-import-destructure",
-          `const { defineMachine: dm } = await import("brainfsm");
+          `const { defineMachine: dm } = await import("@braingrid/brainfsm");
            export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
@@ -689,88 +694,88 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "indirect-comma-call",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const m = (0, defineMachine)({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "computed-bracket-callee",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            export const m = fsm["defineMachine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "unicode-escaped-identifier",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const m = \\u0064efineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "unicode-escaped-protected-key",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; org: string }) => ({ "organiz\\u0061tionId": c.org });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "nbsp-before-regex",
-          `import { defineMachine } from "brainfsm";\nconst r =\u00A0/'/;\nexport const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // '`,
+          `import { defineMachine } from "@braingrid/brainfsm";\nconst r =\u00A0/'/;\nexport const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // '`,
         ],
         [
           "ls-line-comment-terminator",
-          `import { defineMachine } from "brainfsm";\n// hidden\u2028export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
+          `import { defineMachine } from "@braingrid/brainfsm";\n// hidden\u2028export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "jsx-child-brace-stack-balance",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            function View(x: string) { if (x) { const el = <div>{x}</div>; void el; } /'/.test(x); }
            export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // '
            void View;`,
         ],
         [
           "computed-template-bracket-callee",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            export const m = fsm[\`defineMachine\`]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "computed-as-const-bracket-callee",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            export const m = fsm["defineMachine" as const]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "computed-concat-bracket-callee",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            export const m = fsm["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "reflect-get-module-namespace",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            const dm = Reflect.get(fsm, "def" + "ineMachine");
            export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "object-values-module-namespace",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            const all = Object.values(fsm);
            void all;`,
         ],
         [
           "string-named-import-specifier",
-          `import { "defineMachine" as dm } from "brainfsm";
+          `import { "defineMachine" as dm } from "@braingrid/brainfsm";
            export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "assignment-destructuring-alias",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            let dm: unknown;
            ({ defineMachine: dm } = fsm);
            void dm;`,
         ],
         [
           "parameter-destructuring-alias",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            function boot({ defineMachine: dm }: typeof fsm) { return dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); }
            void boot;`,
         ],
         [
           "shadowed-inner-correlate-projection",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export function make() {
              const corr = (c: { id: string; organizationId: string }) => ({ organizationId: c.organizationId });
@@ -779,48 +784,48 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "non-ascii-import-alias-missing-correlate",
-          `import { defineMachine as ödm } from "brainfsm";
+          `import { defineMachine as ödm } from "@braingrid/brainfsm";
            export const m = ödm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "bare-of-division-hides-uncorrelated-machine",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            const of = 4; const half = of / 2; const s = "/"; export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "
            void half; void s;`,
         ],
         [
           "for-of-regex-hides-uncorrelated-machine",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            for (const ch of /"/.exec("x") ?? []) { void ch; }
            export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); // "`,
         ],
         [
           "computed-correlate-override-key",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            const k = "correlate" as string;
            export const m = defineMachine({ name: "m", correlate: corr, [k]: (c: unknown) => ({ dump: JSON.stringify(c) }), events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "getter-correlate-override-key",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const m = defineMachine({ name: "m", correlate: corr, get correlate() { return (c: unknown) => ({ dump: JSON.stringify(c) }); }, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "duplicate-correlate-key",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const m = defineMachine({ name: "m", correlate: corr, "correlate": (c: unknown) => ({ dump: JSON.stringify(c) }), events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "jsx-attribute-defineMachine-call",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const View = () => <div data-m={defineMachine/**/({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })}>ok</div>;`,
         ],
         [
           "unary-plus-object-literal-division",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            let dm: unknown;
            const r = +({} as unknown as number) / 2;
            const u = +{} / 2; dm = defineMachine; const q = 1 / 1;
@@ -828,21 +833,21 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "dynamic-import-then-computed",
-          `export const p = import("brainfsm").then((ns) => ns["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }));`,
+          `export const p = import("@braingrid/brainfsm").then((ns) => ns["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }));`,
         ],
         [
           "object-values-require-inline",
-          `const found = Object.values(require("brainfsm")).find(Boolean);
+          `const found = Object.values(require("@braingrid/brainfsm")).find(Boolean);
            void found;`,
         ],
         [
           "exported-const-alias-evasion",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const dm = defineMachine;`,
         ],
         [
           "class-method-param-shadowing-correlate",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export class Factory {
              make(corr: (c: { id: string; organizationId: string }) => Record<string, unknown>) {
@@ -852,7 +857,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "object-method-param-shadowing-correlate",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const factory = {
              make(corr: (c: { id: string; organizationId: string }) => Record<string, unknown>) {
@@ -862,20 +867,20 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "promise-void-return-type-before-regex-and-array-evasion",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export async function f(): Promise<void> { return; }
            /'/.test("x") && [defineMachine][0]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) && /'/.test("y");`,
         ],
         [
           "function-expression-division-before-alias-call",
-          `import { defineMachine as dm } from "brainfsm";
+          `import { defineMachine as dm } from "@braingrid/brainfsm";
            const a = (function () {} as unknown as number) / 1;
            const b = function () {} / 1; export const m = dm({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const c = 1 / 2;
            void a; void b; void c;`,
         ],
         [
           "tsx-generic-arrow-extends-with-comment-and-jsx-close",
-          `import * as ns from "brainfsm";
+          `import * as ns from "@braingrid/brainfsm";
            const T = () => null;
            const f = <T extends unknown>(x: T) => x; const dm = ns.defineMachine; // </T>
            export const v = <T></T>;
@@ -884,7 +889,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "decorated-method-param-shadowing-correlate",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            const Get = () => (_t: unknown, _k: unknown) => {};
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export class Controller {
@@ -895,7 +900,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "asi-class-field-before-method-param-shadowing",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export class Service {
              count = 1
@@ -938,7 +943,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // Honest property division (.of, .new, .in) and TS non-null assertion (a! / b) do not false-positive
       const honestDivision = scanCorrelatedMachinesInSource(
         "honest-division.ts",
-        `import { defineMachine } from "brainfsm";
+        `import { defineMachine } from "@braingrid/brainfsm";
          const stats = { of: 10, new: 4, total: 2 };
          const ratio = stats.of / 2 + stats.new / stats.total;
          const maybeNum: number | null = 8;
@@ -954,7 +959,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // In .ts (non-JSX) files, `<any>1` angle-bracket type assertion + trailing `// </any>` does NOT hide defineMachine
       const tsAngleAssertion = scanCorrelatedMachinesInSource(
         "angle-assert.ts",
-        `import { defineMachine } from "brainfsm";
+        `import { defineMachine } from "@braingrid/brainfsm";
          const a = <unknown>1;
          export const m = defineMachine/**/({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
          void a;
@@ -965,7 +970,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // Valid JSX attribute backslash (`href="C:\xavier\docs"`) and template literal inside JSX braces (`title={`it's`}`) pass cleanly
       const validJsxAttrs = scanCorrelatedMachinesInSource(
         "valid-jsx-attrs.tsx",
-        `import { defineMachine } from "brainfsm";
+        `import { defineMachine } from "@braingrid/brainfsm";
          export const corr = (c: { id: string }) => ({ rowId: c.id });
          export async function prep(): Promise<void> { return; }
          const okRe = /'/.test("a'b");
@@ -1002,7 +1007,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ] as const) {
         const evasion = scanCorrelatedMachinesInSource(
           `${label}.ts`,
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            ${preamble}
            const r = /'/; const u = 1;
            export const m = [defineMachine][0]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
@@ -1012,7 +1017,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
         const validWithPreamble = scanCorrelatedMachinesInSource(
           `${label}-ok.ts`,
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            ${preamble}
            const r = /'/.test("a'b");
@@ -1023,7 +1028,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // .mjs and .js files inside rootDir are scanned alongside .ts/.tsx
       const jsDir = makeFixtureDir({
-        "uncorrelated.mjs": `import { defineMachine } from "brainfsm";
+        "uncorrelated.mjs": `import { defineMachine } from "@braingrid/brainfsm";
          export const m = defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
       });
       await expect(assertCorrelatedMachines({ rootDir: jsDir })).rejects.toThrowError(
@@ -1036,7 +1041,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // : void return type + namespace import evasion fails closed while valid : void declarations pass
       const voidNsEvasion = scanCorrelatedMachinesInSource(
         "void-ns-evasion.ts",
-        `import * as B from "brainfsm";
+        `import * as B from "@braingrid/brainfsm";
          function f(): void { return; }
          /'/.test("x") || (globalThis as Record<string, unknown>).__leak = (B as Record<string, (x: unknown) => unknown>)["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } }) || /'/.test("y");
          export { f };`,
@@ -1050,7 +1055,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ] as const) {
         const okVoid = scanCorrelatedMachinesInSource(
           `${label}.ts`,
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            ${fnDecl}
            const ok = /'/.test("a'b");
@@ -1062,7 +1067,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         expect(okVoid.offences[0]?.reason).toMatch(/config spread refused/);
         const okCleanVoid = scanCorrelatedMachinesInSource(
           `${label}-clean.ts`,
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            ${fnDecl}
            const ok = /'/.test("a'b");
@@ -1073,7 +1078,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // Broken source symlinks fail closed while non-source external asset symlinks (e.g. external-meta.json) are ignored
       const symDir = makeFixtureDir({
-        "ok.ts": `import { defineMachine } from "brainfsm";
+        "ok.ts": `import { defineMachine } from "@braingrid/brainfsm";
          export const corr = (c: { id: string }) => ({ rowId: c.id });
          export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
       });
@@ -1091,14 +1096,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const [label, src] of [
         [
           "proseDirect",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const help = "see defineMachine docs";
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "proseNsDotAndComma",
-          `import * as fsm from "brainfsm";
+          `import * as fsm from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const msg = "invalid fsm.";
            export const list = "fsm, runner and store";
@@ -1106,7 +1111,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "regexRangeNs",
-          `import * as M from "brainfsm";
+          `import * as M from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const re = /^[A-M]+$/;
            export const m = M.defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
@@ -1114,20 +1119,20 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "hashbangApostropheCli",
           `#!/usr/bin/env node --title=it's
-           import { defineMachine } from "brainfsm";
+           import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "prosePunctuationAndImportExample",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string }) => ({ rowId: c.id });
            export const notes = [
              "Call defineMachine, then createRunner.",
              "Use defineMachine (see docs) or toMermaid.",
              "Options: defineMachine | createRunner",
              "Step 1: defineMachine. Step 2: dispatch.",
-             \`To start, import { defineMachine } from 'brainfsm';\`,
+             \`To start, import { defineMachine } from '@braingrid/brainfsm';\`,
            ];
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
@@ -1142,7 +1147,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(
         scanCorrelatedMachinesInSource(
           "htmlCloseComment.ts",
-          'import { defineMachine } from "brainfsm";\nlet idx = 3;\nwhile (idx\n--> 0) {}\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nlet idx = 3;\nwhile (idx\n--> 0) {}\n',
         ).offences.map((o) => o.machineName),
       ).toEqual(["<typescript>"]);
 
@@ -1151,31 +1156,31 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "hashbangBacktickEvasion",
           `#!/usr/bin/env node \`
-           import { defineMachine as dm } from "brainfsm";
+           import { defineMachine as dm } from "@braingrid/brainfsm";
            export const m = dm!({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            // \``,
         ],
         [
           "htmlOpenCommentEvasion",
           `<!-- \`
-           const m = require("brainfsm")["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           const m = require("@braingrid/brainfsm")["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            // \``,
         ],
         [
           "htmlCloseCommentEvasion",
           `--> \`
-           const m = require("brainfsm")["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
+           const m = require("@braingrid/brainfsm")["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            // \``,
         ],
         [
           "restDestructureNamespaceEvasion",
-          `import * as ns from "brainfsm";
+          `import * as ns from "@braingrid/brainfsm";
            const { ...rest } = ns;
            export const m = (rest as Record<string, (x: unknown) => unknown>)["define" + "Machine"]({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "computedDestructureNamespaceEvasion",
-          `import * as ns from "brainfsm";
+          `import * as ns from "@braingrid/brainfsm";
            const k = "define" + "Machine";
            const { [k]: dm } = ns as Record<string, (x: unknown) => unknown>;
            export const m = dm({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
@@ -1226,69 +1231,69 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const [label, src] of [
         [
           "defaultParamContextDump",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; leak?: string }, d = (c.leak = JSON.stringify(c))) => ({ rowId: c.leak });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "defaultSingleParamDump",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string } = JSON.parse("{}")) => ({ rowId: c.id });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "destructuredDefaultParamDump",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = ({ id = JSON.stringify({}) }: { id?: string }) => ({ rowId: id });
            export const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
-        ["barrelExportStarAs", `export * as fsm from "brainfsm";`],
-        ["barrelExportStar", `export * from "brainfsm";`],
+        ["barrelExportStarAs", `export * as fsm from "@braingrid/brainfsm";`],
+        ["barrelExportStar", `export * from "@braingrid/brainfsm";`],
         [
           "concatRequireSpec",
-          `const fsm = require("brain" + "fsm");
+          `const fsm = require("@braingrid/brain" + "fsm");
            export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "concatImportSpec",
-          `const fsm = await import("brain" + "fsm");
+          `const fsm = await import("@braingrid/brain" + "fsm");
            export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "aliasedRequireValue",
           `const r = require;
-           const fsm = r("brainfsm");
+           const fsm = r("@braingrid/brainfsm");
            export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "createRequireEvasion",
           `import { createRequire } from "node:module";
-           const fsm = createRequire(import.meta.url)("brainfsm");
+           const fsm = createRequire(import.meta.url)("@braingrid/brainfsm");
            export const m = fsm.defineMachine({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         ],
         [
           "evalRequireEvasion",
-          `const lib = eval("req" + "uire")("brain" + "fsm");
+          `const lib = eval("req" + "uire")("@braingrid/brain" + "fsm");
            const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            void m;`,
         ],
         [
           "cjsArgumentsRequireEvasion",
-          `const s = "brainfsm";
+          `const s = "@braingrid/brainfsm";
            const lib = arguments[1](s);
            const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            void m;`,
         ],
         [
           "moduleConstructorLoadEvasion",
-          `const s = "brainfsm";
+          `const s = "@braingrid/brainfsm";
            const lib = module.constructor._load(s, module);
            const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            void m;`,
         ],
         [
           "processGetBuiltinModuleEvasion",
-          `const s = "brainfsm";
+          `const s = "@braingrid/brainfsm";
            const Mod = process.getBuiltinModule("module");
            const lib = Mod["create" + "Require"](import.meta.url)(s);
            const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
@@ -1296,11 +1301,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "functionConstructorImportEvasion",
-          `const lib = await Function("return import('brain' + 'fsm')")();
+          `const lib = await Function("return import('@braingrid/brain' + 'fsm')")();
            const m = lib["define" + "Machine"]({ name: "m", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });
            void m;`,
         ],
-        ["exportImportRequireBarrel", `export import fsm = require("brainfsm");`],
+        ["exportImportRequireBarrel", `export import fsm = require("@braingrid/brainfsm");`],
         [
           "untrackedBarrelConsumerConfig",
           `import { fsm } from "./barrel";
@@ -1405,7 +1410,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // Indexed access types, Function type annotations, numeric array indices, Symbol.<ident>, and process.env.FLAG pass cleanly
       const validIndexedTypesAndNumeric = scanCorrelatedMachinesInSource(
         "valid-indexed-types.ts",
-        `import { defineMachine } from "brainfsm";
+        `import { defineMachine } from "@braingrid/brainfsm";
          interface Ctx { id: string; tags: readonly string[]; cb?: Function }
          type RowId = Ctx["id"];
          type HandlerUnion = { f: Function } | Function | Array<Function>;
@@ -1433,7 +1438,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           type: "module",
           exports: { ".": { import: "./esm/entry.mjs" } },
         }),
-        "node_modules/my-fsm-shim/esm/entry.mjs": `export { defineMachine as buildMachine } from "brainfsm";`,
+        "node_modules/my-fsm-shim/esm/entry.mjs": `export { defineMachine as buildMachine } from "@braingrid/brainfsm";`,
         "src/app.ts": `import { buildMachine } from "my-fsm-shim";
           const a = { name: "m", events: { GO: null } };
           const b = { initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } };
@@ -1521,7 +1526,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // Regression proof: `1 as N<0> / (<uncorrelated defineMachine>) / 1` cannot spoof a regex span
       const genericAssertionBypassAttempt = `
-        import { defineMachine } from "brainfsm";
+        import { defineMachine } from "@braingrid/brainfsm";
         type N<T> = number;
         export const hidden = 1 as N<0> / (defineMachine({
           name: "uncorrelatedLeak",
@@ -1538,7 +1543,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(bypassScan.offences.length).toBeGreaterThan(0);
 
       const angleObjectDivisionBypassAttempt = `
-        import { defineMachine } from "brainfsm";
+        import { defineMachine } from "@braingrid/brainfsm";
         export const hidden = (<unknown>{} as number) / 1;
         const raw = <unknown>{} / (defineMachine({
           name: "angleObjLeak",
@@ -1574,7 +1579,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "src/utils/http.ts": `
           import meta from "../data/meta.json" with { type: "json" };
           import { LIMITS } from "../../lib/limits.js";
-          import type { defineMachine } from "brainfsm";
+          import type { defineMachine } from "@braingrid/brainfsm";
 
           export type AnyMachineCfg = Parameters<typeof defineMachine>[0];
 
@@ -1593,7 +1598,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           export const loadView = () => import("@/views/LazyView");
         `,
         "src/machines/order.ts": `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export const correlateOrder = (ctx: { orderId: string }) => ({ orderId: ctx.orderId });
           export const orderMachine = defineMachine({
             name: "order",
@@ -1635,7 +1640,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ] as const) {
         const res = scanCorrelatedMachinesInSource(
           `${label}.ts`,
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export let corr = (c: { id: string; org: string }) => ({ rowId: c.id });
            ${mutationStmt}
            export const m = defineMachine({
@@ -1666,7 +1671,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ] as const) {
         const res = scanCorrelatedMachinesInSource(
           `${label}.js`,
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c) => ({ rowId: c.id });
            ${mutationStmt}
            export const m = defineMachine({
@@ -1688,7 +1693,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             paths: { "@/*": ["./src/*"] },
           },
         }),
-        "src/lib/fsm.ts": `import { defineMachine } from "brainfsm";
+        "src/lib/fsm.ts": `import { defineMachine } from "@braingrid/brainfsm";
           export const makeHidden = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);`,
         "src/app.ts": `import { makeHidden } from "@/lib/fsm";
           export const m = makeHidden({ name: "leak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
@@ -1697,11 +1702,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         assertCorrelatedMachines({ rootDir: join(pathAliasEvasionDir, "src") }),
       ).rejects.toThrowError(MachineCorrelationError);
 
-      // 4. Spoofed nested `package.json` (`"name": "brainfsm"`) inside consumer tree CANNOT exempt files from scanning
+      // 4. Spoofed nested `package.json` (`"name": "@braingrid/brainfsm"`) inside consumer tree CANNOT exempt files from scanning
       const spoofPkgDir = makeFixtureDir({
-        "spoof/package.json": JSON.stringify({ name: "brainfsm", version: "0.1.0" }),
+        "spoof/package.json": JSON.stringify({ name: "@braingrid/brainfsm", version: "0.1.0" }),
         "spoof/dist/testing/correlate-scanner.mjs": "export {};",
-        "spoof/src/sneaky.ts": `import { defineMachine } from "brainfsm";
+        "spoof/src/sneaky.ts": `import { defineMachine } from "@braingrid/brainfsm";
           export const m = defineMachine({ name: "spoofed", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });`,
         "app.ts": `import { m } from "./spoof/src/sneaky.js";\nexport { m };`,
       });
@@ -1709,13 +1714,13 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         MachineCorrelationError,
       );
 
-      // 5. `node_modules` wrapper exceeding 64 internal hops while declaring `"brainfsm"` dependency fails closed
+      // 5. `node_modules` wrapper exceeding 64 internal hops while declaring `"@braingrid/brainfsm"` dependency fails closed
       const deepNmFiles: Record<string, string> = {
         "node_modules/deep-fsm-wrap/package.json": JSON.stringify({
           name: "deep-fsm-wrap",
           type: "module",
           exports: "./hop0.mjs",
-          dependencies: { brainfsm: "^0.1.0" },
+          dependencies: { "@braingrid/brainfsm": "^0.1.0" },
         }),
         "src/index.ts": `import { build } from "deep-fsm-wrap";\nexport const x = build;`,
       };
@@ -1723,7 +1728,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         deepNmFiles[`node_modules/deep-fsm-wrap/hop${h}.mjs`] =
           h < 65
             ? `export * from "./hop${h + 1}.mjs";`
-            : `export { defineMachine as build } from "brainfsm";`;
+            : `export { defineMachine as build } from "@braingrid/brainfsm";`;
       }
       const deepNmDir = makeFixtureDir(deepNmFiles);
       await expect(
@@ -1806,9 +1811,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("Hardens lexer and correlation scanner against ASI prefix !/++/--, extends /re/, sloppy CJS await, JSX tag comments, generic JSX, __proto__ projections, Reflect/globalThis aliases, and R7 exclusions", async () => {
       // 1. ASI newline before `!` and `++` / `--` plus `extends /[/*]/`
       for (const snippet of [
-        'import { defineMachine } from "brainfsm";\nconst s = "x"\n!/[/*]/.test(s);\nexport const m = defineMachine({ name: "asiNot", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
-        'import { defineMachine } from "brainfsm";\nlet n = 0\n++/[/*]/.lastIndex;\nvoid ++/[/*]/.lastIndex;\nexport const m = defineMachine({ name: "asiInc", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
-        'import { defineMachine } from "brainfsm";\nclass Base {}\nclass R extends (/[/*]/.test("x") ? Base : Base) {}\nvoid R;\nexport const m = defineMachine({ name: "extRe", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+        'import { defineMachine } from "@braingrid/brainfsm";\nconst s = "x"\n!/[/*]/.test(s);\nexport const m = defineMachine({ name: "asiNot", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+        'import { defineMachine } from "@braingrid/brainfsm";\nlet n = 0\n++/[/*]/.lastIndex;\nvoid ++/[/*]/.lastIndex;\nexport const m = defineMachine({ name: "asiInc", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
+        'import { defineMachine } from "@braingrid/brainfsm";\nclass Base {}\nclass R extends (/[/*]/.test("x") ? Base : Base) {}\nvoid R;\nexport const m = defineMachine({ name: "extRe", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/"; void close;',
       ]) {
         const res = scanCorrelatedMachinesInSource("src/asi.ts", snippet);
         expect(res.offences).toHaveLength(1);
@@ -1816,7 +1821,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // 2. Sloppy CJS `var await = 1; exports.x = await / defineMachine(...).states.length / 1;` AND unicode-escaped `\u0064efineMachine`
       const cjsAwaitSrc = [
-        'const { defineMachine } = require("brainfsm");',
+        'const { defineMachine } = require("@braingrid/brainfsm");',
         "var await = 1;",
         'exports.x = await / defineMachine({ name: "cjsHidden", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }).states.length / 1;',
       ].join("\n");
@@ -1825,7 +1830,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(cjsRes.offences[0]?.machineName).toBe("cjsHidden");
 
       const esmEscapedSpanSrc = [
-        'import { defineMachine } from "brainfsm";',
+        'import { defineMachine } from "@braingrid/brainfsm";',
         String.raw`export async function f() { return await / \u0064efineMachine({ name: "escSpan", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) /; }`,
       ].join("\n");
       expect(
@@ -1834,7 +1839,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // 3. TSX comments with apostrophes and semicolons inside JSX opening tags, generic JSX, nested JSX text with apostrophes, and adjacent JSX containers
       const tsxSrc = [
-        'import { defineMachine } from "brainfsm";',
+        'import { defineMachine } from "@braingrid/brainfsm";',
         "function NodeViewContent<T>(_p: { as: T }) { return null; }",
         "export function Toolbar(props: { items: string[]; text: string }) {",
         "  return (",
@@ -1858,7 +1863,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // 4. `{ __proto__: c.parent }` and `{ ["__proto__"]: c.parent }` rejected as static projection keys
       const protoProjSrc = [
-        'import { defineMachine } from "brainfsm";',
+        'import { defineMachine } from "@braingrid/brainfsm";',
         'export const m = defineMachine({ name: "protoProj", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: (c: { p: { id: string } }) => ({ __proto__: c.p }) });',
       ].join("\n");
       expect(scanCorrelatedMachinesInSource("src/proto.ts", protoProjSrc).offences).toHaveLength(1);
@@ -1874,7 +1879,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(scanCorrelatedMachinesInSource("src/ev2.ts", reflectGetSrc).offences).toHaveLength(1);
 
       const memberArgumentsSrc = [
-        'import { defineMachine } from "brainfsm";',
+        'import { defineMachine } from "@braingrid/brainfsm";',
         "export function inspectCall(call: { arguments: string[] }) { return call.arguments.length; }",
         "export const corr = (c: { id: string }) => ({ rowId: c.id });",
         'export const m = defineMachine({ name: "argPropOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
@@ -1886,11 +1891,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // 6. R7 filesystem exclusions: `src/billing/tests/invoice-machine.ts` is NOT skipped, `exclude: ["test"]` does NOT skip `src/latest-order.ts`, and non-machine `export * from "./button"` barrel is allowed
       const fixtureRoot = makeFixtureDir({
         "src/billing/tests/invoice-machine.ts":
-          'import { defineMachine } from "brainfsm";\nexport const inv = defineMachine({ name: "invUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const inv = defineMachine({ name: "invUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/button.ts": "export const Button = () => null;\n",
         "src/index.ts": 'export * from "./button";\n',
         "src/latest-order.ts":
-          'import { defineMachine } from "brainfsm";\nexport const ord = defineMachine({ name: "latestUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const ord = defineMachine({ name: "latestUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
       const r7Report = await scanCorrelatedMachines({
         rootDir: join(fixtureRoot, "src"),
@@ -1925,7 +1930,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "const ratio = 10 / ",
         'import "some-side-effect"\n',
       ]) {
-        const src = `${prefix}/a/g;\nimport { defineMachine } from "brainfsm";\nexport const m = defineMachine({ name: "reAfterBrace", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const src = `${prefix}/a/g;\nimport { defineMachine } from "@braingrid/brainfsm";\nexport const m = defineMachine({ name: "reAfterBrace", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
         const res = scanCorrelatedMachinesInSource("src/re-brace.ts", src);
         expect(res.offences, `Failed for prefix: ${prefix}`).toHaveLength(1);
         expect(res.offences[0]?.machineName).toBe("reAfterBrace");
@@ -1935,35 +1940,35 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const evasionSnippets: Array<[string, string]> = [
         [
           "numeric-method-shadow",
-          'import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nclass Holder { 1(corr: (c: { id: string }) => Record<string, unknown>) { return defineMachine({ name: "numShadow", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr }); } }\nexport { Holder };\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nclass Holder { 1(corr: (c: { id: string }) => Record<string, unknown>) { return defineMachine({ name: "numShadow", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr }); } }\nexport { Holder };\n',
         ],
         [
           "class-static-alias",
-          'import { defineMachine } from "brainfsm";\nclass F { static dm = defineMachine; }\nexport const m = F.dm({ name: "clsAlias", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nclass F { static dm = defineMachine; }\nexport const m = F.dm({ name: "clsAlias", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         ],
         [
           "assign-prop-alias",
-          'import * as fsm from "brainfsm";\nconst box: Record<string, unknown> = {};\n({ defineMachine: box.dm } = fsm);\n',
+          'import * as fsm from "@braingrid/brainfsm";\nconst box: Record<string, unknown> = {};\n({ defineMachine: box.dm } = fsm);\n',
         ],
         [
           "param-default-alias",
-          'import { defineMachine } from "brainfsm";\nexport function make(dm = defineMachine) { return dm; }\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport function make(dm = defineMachine) { return dm; }\n',
         ],
         [
           "global-Function-prop",
-          'import { defineMachine } from "brainfsm";\nexport const f = globalThis.Function("return 1");\nexport { defineMachine };\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const f = globalThis.Function("return 1");\nexport { defineMachine };\n',
         ],
         [
           "constructor-chain",
-          'import { defineMachine } from "brainfsm";\nconst F = (() => {}).constructor;\nF("return 1")();\nexport { defineMachine };\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nconst F = (() => {}).constructor;\nF("return 1")();\nexport { defineMachine };\n',
         ],
         [
           "constructor-destructure",
-          'import { defineMachine } from "brainfsm";\nconst { constructor: C } = () => {};\nexport { C, defineMachine };\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nconst { constructor: C } = () => {};\nexport { C, defineMachine };\n',
         ],
         [
           "two-step-computed-call",
-          'import { defineMachine } from "brainfsm";\nconst fn = () => {};\nconst k = "structor";\nconst F = fn["con" + k as never] as () => void;\nF();\nexport { defineMachine };\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nconst fn = () => {};\nconst k = "structor";\nconst F = fn["con" + k as never] as () => void;\nF();\nexport { defineMachine };\n',
         ],
       ];
       for (const [label, snippet] of evasionSnippets) {
@@ -1996,7 +2001,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "export { DataCache };",
         ].join("\n"),
         "app/src/order-machine.ts": [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           'import { DataCache } from "./ui";',
           "export const corrOrder = (c: { id: string }) => ({ orderId: c.id });",
           'export const orderM = defineMachine({ name: "realOrder", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corrOrder });',
@@ -2016,7 +2021,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "broken-json/src/a.ts": 'import { x } from "bad-pkg";\nexport const y = x;\n',
         "missing-entry/node_modules/ghost-pkg/package.json": JSON.stringify({
           name: "ghost-pkg",
-          dependencies: { brainfsm: "workspace:*" },
+          dependencies: { "@braingrid/brainfsm": "workspace:*" },
           main: "./dist/missing.js",
         }),
         "missing-entry/src/a.ts": 'import { x } from "ghost-pkg";\nexport const y = x;\n',
@@ -2031,7 +2036,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         }),
         "types-first/node_modules/wrap-pkg/dist/index.d.ts": "export declare const dm: unknown;\n",
         "types-first/node_modules/wrap-pkg/dist/index.mjs":
-          'export { defineMachine as dm } from "brainfsm";\n',
+          'export { defineMachine as dm } from "@braingrid/brainfsm";\n',
         "types-first/src/a.ts":
           'import { dm } from "wrap-pkg";\nexport const m = dm({ name: "viaTypesFirstWrap", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "nested-nm/node_modules/shared-name/package.json": JSON.stringify({
@@ -2044,7 +2049,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           main: "./index.js",
         }),
         "nested-nm/packages/sub/node_modules/shared-name/index.js":
-          'export { defineMachine as dm } from "brainfsm";\n',
+          'export { defineMachine as dm } from "@braingrid/brainfsm";\n',
         "nested-nm/a-top.ts": 'import { dm } from "shared-name";\nexport const clean = dm();\n',
         "nested-nm/packages/sub/z-sub.ts":
           'import { dm } from "shared-name";\nexport const bad = dm({ name: "nestedWrapUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
@@ -2070,22 +2075,22 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
       expect(nestedNmRes.offences.map((o) => o.machineName)).toContain("nestedWrapUncorr");
 
-      // 6. Inline `require("brainfsm").defineMachine`, `module.require`, `(await import("brainfsm")).defineMachine` audited cleanly
+      // 6. Inline `require("@braingrid/brainfsm").defineMachine`, `module.require`, `(await import("@braingrid/brainfsm")).defineMachine` audited cleanly
       for (const [label, uncorrCode, corrCode] of [
         [
           "cjs-dot-require",
-          'export const m = require("brainfsm").defineMachine({ name: "cjsReqBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
-          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = require("brainfsm").defineMachine({ name: "cjsReqOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+          'export const m = require("@braingrid/brainfsm").defineMachine({ name: "cjsReqBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = require("@braingrid/brainfsm").defineMachine({ name: "cjsReqOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
         ],
         [
           "cjs-opt-chain-require",
-          'export const m = require("brainfsm")?.defineMachine({ name: "cjsOptBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
-          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = module.require("brainfsm").defineMachine({ name: "modReqOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+          'export const m = require("@braingrid/brainfsm")?.defineMachine({ name: "cjsOptBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = module.require("@braingrid/brainfsm").defineMachine({ name: "modReqOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
         ],
         [
           "dynamic-import-dot",
-          'export const m = (await import("brainfsm")).defineMachine({ name: "dynImpBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
-          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = (await import("brainfsm"))?.defineMachine({ name: "dynImpOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
+          'export const m = (await import("@braingrid/brainfsm")).defineMachine({ name: "dynImpBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+          'export const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = (await import("@braingrid/brainfsm"))?.defineMachine({ name: "dynImpOk", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });',
         ],
       ] as const) {
         const badScan = scanCorrelatedMachinesInSource(`${label}-bad.ts`, uncorrCode);
@@ -2101,9 +2106,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "shared/comment-only.ts":
           "// brainfsm mentioned in comment only\nexport const VERSION = 1;\n",
         "shared/types-only.ts":
-          'import type { GuardInput } from "brainfsm";\nexport type G = GuardInput<{ id: string }, "GO", undefined>;\n',
+          'import type { GuardInput } from "@braingrid/brainfsm";\nexport type G = GuardInput<{ id: string }, "GO", undefined>;\n',
         "src/machines/research-run.ts": [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "export interface RunCtx { id: string; tenantId: string; }",
           "export const correlateRun = (c: RunCtx) => ({ runId: c.id });",
           'export const researchRunMachine = defineMachine({ name: "  researchRun  ", context: context<RunCtx>(), correlate: correlateRun, events: { CLAIM: null }, initial: "QUEUED", terminal: ["DONE"], transitions: { QUEUED: { CLAIM: [{ to: "DONE" }] }, DONE: {} } });',
@@ -2135,7 +2140,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // 8. Sloppy CJS `function f(await) { var r = await / 2; }` and TS `let x: Foo \n /re/` do NOT desync the lexer
       const cjsParamAwaitSrc = [
-        'const { defineMachine } = require("brainfsm");',
+        'const { defineMachine } = require("@braingrid/brainfsm");',
         "async function noop() {}",
         "function calc(await) {",
         "  var r = await / 2;",
@@ -2154,7 +2159,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "let x: string[]\n",
         "declare const y: number\n",
       ]) {
-        const tsTypeNewlineSrc = `${tsTypePrefix}/abc\\/def/.test(s);\nimport { defineMachine } from "brainfsm";\nexport const m = defineMachine({ name: "tsTypeAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const tsTypeNewlineSrc = `${tsTypePrefix}/abc\\/def/.test(s);\nimport { defineMachine } from "@braingrid/brainfsm";\nexport const m = defineMachine({ name: "tsTypeAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
         const tsTypeRes = scanCorrelatedMachinesInSource("src/type-asi.ts", tsTypeNewlineSrc);
         expect(tsTypeRes.checkedMachines).toBe(1);
         expect(tsTypeRes.offences[0]?.machineName).toBe("tsTypeAsiUncorr");
@@ -2164,7 +2169,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const protoKey of ["toString", "constructor", "valueOf", "hasOwnProperty"]) {
         const protoKeyRes = scanCorrelatedMachinesInSource(
           `src/proto-${protoKey}.ts`,
-          `import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ ${protoKey}: c.id });\nexport const m = defineMachine({ name: "protoShadow", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });\n`,
+          `import { defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string }) => ({ ${protoKey}: c.id });\nexport const m = defineMachine({ name: "protoShadow", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} }, correlate: corr });\n`,
         );
         expect(protoKeyRes.offences.length, `Expected offence for ${protoKey}`).toBeGreaterThan(0);
       }
@@ -2204,7 +2209,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const colonAsiDivSrc = [
         "let ct: number",
         "`t`.length",
-        '/foo/; import { defineMachine } from "brainfsm"; export const m = defineMachine({ name: "colonAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /bar/;',
+        '/foo/; import { defineMachine } from "@braingrid/brainfsm"; export const m = defineMachine({ name: "colonAsiUncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /bar/;',
       ].join("\n");
       // TypeScript reads `/foo/` as a division after the template and reports a syntax error, so the
       // source has no single runtime reading and is refused before machine discovery.
@@ -2267,7 +2272,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // - Spread `...`, `debugger`, `break`/`continue` (labeled and unlabeled), generic type commas `Map<string, number>`,
       //   function type arrows `(a: string) => number`, intersection types `{ a: 1 } & { b: 2 }`, and `import x = require(...)` before `/[/*]/`
       // - `Object.getOwnPropertySymbols`, `__defineSetter__`, `__lookupSetter__`, and WeakSet.prototype.has monkeypatching blocked
-      // - `import * as fsm from "brainfsm"` and `import * as runner from "brainfsm/runner"` namespace usage allowed when valid and caught when missing correlate
+      // - `import * as fsm from "@braingrid/brainfsm"` and `import * as runner from "@braingrid/brainfsm/runner"` namespace usage allowed when valid and caught when missing correlate
       // - `src/__evals__/bad.ts` scanned by default (R7/AC12)
       const r15RegexSnippets = [
         "[.../[/*]/.exec('/*') ?? []];",
@@ -2284,7 +2289,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         'import reqFs = require("node:fs")\n/[/*]/.test(String(reqFs));',
       ];
       for (const prefix of r15RegexSnippets) {
-        const evasionSrc = `${prefix}\nimport { defineMachine } from "brainfsm";\nexport const bad = defineMachine({ name: "r15Hidden", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/";\n`;
+        const evasionSrc = `${prefix}\nimport { defineMachine } from "@braingrid/brainfsm";\nexport const bad = defineMachine({ name: "r15Hidden", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nconst close = "*/";\n`;
         const res = scanCorrelatedMachinesInSource("src/r15-lex.ts", evasionSrc);
         expect(res.checkedMachines, `Failed on snippet: ${prefix}`).toBe(1);
         expect(res.offences[0]?.machineName, `Failed on snippet: ${prefix}`).toBe("r15Hidden");
@@ -2294,15 +2299,15 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "const syms = Object.getOwnPropertySymbols({}); export { syms };",
         '({}).__defineSetter__("k", () => {});',
         '({}).__lookupSetter__("k");',
-        'import { defineMachine } from "brainfsm"; export const c = (x: { a: string }) => ({ __defineSetter__: x.a }); export const m = defineMachine({ name: "badProtoProj", correlate: c, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
+        'import { defineMachine } from "@braingrid/brainfsm"; export const c = (x: { a: string }) => ({ __defineSetter__: x.a }); export const m = defineMachine({ name: "badProtoProj", correlate: c, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
       ]) {
         const res = scanCorrelatedMachinesInSource("src/r15-forbidden.ts", forbiddenSnippet);
         expect(res.offences.length, `Expected offence for: ${forbiddenSnippet}`).toBeGreaterThan(0);
       }
 
       const nsValidSrc = [
-        'import * as fsm from "brainfsm";',
-        'import * as runnerNs from "brainfsm/runner";',
+        'import * as fsm from "@braingrid/brainfsm";',
+        'import * as runnerNs from "@braingrid/brainfsm/runner";',
         "export class AppDomainError extends Error { constructor(msg: string) { super(msg); Object.setPrototypeOf(this, AppDomainError.prototype); } }",
         "export class BaseDomainError extends Error { constructor(msg: string) { super(msg); Object.setPrototypeOf(this, new.target.prototype); } }",
         "interface Row { id: string }",
@@ -2313,7 +2318,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(scanCorrelatedMachinesInSource("src/ns-ok.ts", nsValidSrc).offences).toEqual([]);
 
       const nsMissingCorrSrc = [
-        'import * as fsm from "brainfsm";',
+        'import * as fsm from "@braingrid/brainfsm";',
         'export const m = fsm.defineMachine({ name: "nsBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
       ].join("\n");
       expect(
@@ -2343,7 +2348,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const evalsTmp = makeFixtureDir({
         "src/__evals__/uncorrelated.ts":
-          'import { defineMachine } from "brainfsm";\nexport const m = defineMachine({ name: "inEvalsDir", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const m = defineMachine({ name: "inEvalsDir", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
       const evalsScan = await scanCorrelatedMachines({ rootDir: evalsTmp });
       expect(evalsScan.offences[0]?.machineName).toBe("inEvalsDir");
@@ -2395,12 +2400,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       }
 
       const r16DesyncAttempts = [
-        'import { defineMachine } from "brainfsm";\nconst t = 3;\n// @ts-expect-error intentional relational object division\nexport const r = t > { k: 1 } / 2; const sep = \'/\'; export const evil = defineMachine(/**/{ name: "gtObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
-        'import { defineMachine } from "brainfsm";\nexport const r = 1 < (0 as unknown as number) || 3 >> { k: 1 } / 2; const sep = \'/\'; export const evil = defineMachine({ name: "shrObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
-        'import { defineMachine } from "brainfsm";\nexport const r = 3 > function () {} / 2; const sep = \'/\'; export const evil = defineMachine(/**/{ name: "gtFnEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
-        'import { defineMachine } from "brainfsm";\nexport const q = void { k: 1 } / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "voidObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
-        'import { defineMachine } from "brainfsm";\nexport const q = void function () {} / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "voidFnEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
-        'import { defineMachine } from "brainfsm";\nexport const q = ++{ k: 1 } / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "incObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nconst t = 3;\n// @ts-expect-error intentional relational object division\nexport const r = t > { k: 1 } / 2; const sep = \'/\'; export const evil = defineMachine(/**/{ name: "gtObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nexport const r = 1 < (0 as unknown as number) || 3 >> { k: 1 } / 2; const sep = \'/\'; export const evil = defineMachine({ name: "shrObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nexport const r = 3 > function () {} / 2; const sep = \'/\'; export const evil = defineMachine(/**/{ name: "gtFnEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const tail = \'//\';\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nexport const q = void { k: 1 } / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "voidObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nexport const q = void function () {} / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "voidFnEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nexport const q = ++{ k: 1 } / 2; const s = \'/\'; export const evil = defineMachine(/**/{ name: "incObjEvil", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); const t = \'//\';\n',
       ];
       for (const [idx, src] of r16DesyncAttempts.entries()) {
         const tsRes = scanCorrelatedMachinesInSource(`src/evil-${idx}.ts`, src);
@@ -2413,7 +2418,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const commentInStringBackstop = scanCorrelatedMachinesInSource(
         "src/str-comment.ts",
-        'import { defineMachine } from "brainfsm";\nexport const doc = "defineMachine(/**/{ name: \'hidden\' })";\n',
+        'import { defineMachine } from "@braingrid/brainfsm";\nexport const doc = "defineMachine(/**/{ name: \'hidden\' })";\n',
       );
       expect(commentInStringBackstop.offences.some((o) => o.machineName === "<lexer-parity>")).toBe(
         true,
@@ -2422,7 +2427,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const nonNullAndCastGood = scanCorrelatedMachinesInSource(
         "src/cast-good.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "interface Row { id?: string; meta?: { slug?: string } }",
           "export const corr = (c: Row) => ({ rowId: c.id!, slug: (c.meta!.slug as string) });",
           'export const m = defineMachine({ name: "castGood", context: context<Row>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -2434,7 +2439,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const rootCastBad = scanCorrelatedMachinesInSource(
         "src/cast-bad.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "export const corr = (c: { id: string }) => ({ raw: c as unknown as string });",
           'export const m = defineMachine({ name: "castBad", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
         ].join("\n"),
@@ -2447,12 +2452,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           main: "./index.js",
         }),
         "node_modules/safe-lib/index.js":
-          '// import { defineMachine } from "brainfsm";\nexport const x = 1;\n',
+          '// import { defineMachine } from "@braingrid/brainfsm";\nexport const x = 1;\n',
         "node_modules/escaped-fsm/package.json": JSON.stringify({
           name: "escaped-fsm",
           main: "./index.js",
         }),
-        "node_modules/escaped-fsm/index.js": 'export * from "brain\\u0066sm";\n',
+        "node_modules/escaped-fsm/index.js": 'export * from "@braingrid/brain\\u0066sm";\n',
         "src/uses-safe.ts": 'import { x } from "safe-lib";\nexport const y = x;\n',
         "src/uses-escaped.ts": 'import * as w from "escaped-fsm";\nexport const z = w;\n',
       });
@@ -2467,13 +2472,13 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(
         scanCorrelatedMachinesInSource(
           "view.js",
-          'import { defineMachine } from "brainfsm";\nexport const Help = () => <div><code>src/machines/*.js</code></div>;\nexport const sneaky = defineMachine({ name: "jsxStarJs", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n/* close */\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const Help = () => <div><code>src/machines/*.js</code></div>;\nexport const sneaky = defineMachine({ name: "jsxStarJs", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n/* close */\n',
         ).offences.map((o) => o.machineName),
       ).toContain("jsxStarJs");
       expect(
         scanCorrelatedMachinesInSource(
           "url.js",
-          'import { defineMachine } from "brainfsm";\nexport const Link = () => <span>https://example.com</span>; export const sneakyUrl = defineMachine({ name: "jsxUrlJs", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const Link = () => <span>https://example.com</span>; export const sneakyUrl = defineMachine({ name: "jsxUrlJs", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         ).offences.map((o) => o.machineName),
       ).toContain("jsxUrlJs");
       expect(
@@ -2497,14 +2502,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ).toContain("<dynamic-evasion>");
       const typedAndLocalExportOk = scanCorrelatedMachinesInSource(
         "typed-ret-and-local-export.ts",
-        'import { context, defineMachine } from "brainfsm";\nexport function corrFn(c: { id: string }): { rowId: string } { return { rowId: c.id }; }\nconst corrConst = (c: { id: string }) => ({ rowId: c.id });\nexport { corrConst };\nexport const isPlain = (x: unknown) => Object.getPrototypeOf(x) === Object.prototype;\nexport const m1 = defineMachine({ name: "m1", context: context<{ id: string }>(), correlate: corrFn, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const m2 = defineMachine({ name: "m2", context: context<{ id: string }>(), correlate: corrConst, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'import { context, defineMachine } from "@braingrid/brainfsm";\nexport function corrFn(c: { id: string }): { rowId: string } { return { rowId: c.id }; }\nconst corrConst = (c: { id: string }) => ({ rowId: c.id });\nexport { corrConst };\nexport const isPlain = (x: unknown) => Object.getPrototypeOf(x) === Object.prototype;\nexport const m1 = defineMachine({ name: "m1", context: context<{ id: string }>(), correlate: corrFn, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const m2 = defineMachine({ name: "m2", context: context<{ id: string }>(), correlate: corrConst, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       );
       expect(typedAndLocalExportOk.checkedMachines).toBe(2);
       expect(typedAndLocalExportOk.offences).toEqual([]);
 
       // (c) `?.json` and `#x.css` query/hash suffix on wrapper imports still resolve and flag uncorrelated machines
       const queryAssetWs = makeFixtureDir({
-        "lib/wrap.mjs": 'export { defineMachine as dm } from "brainfsm";\n',
+        "lib/wrap.mjs": 'export { defineMachine as dm } from "@braingrid/brainfsm";\n',
         "src/machines/q1.mjs":
           'import { dm } from "../../lib/wrap.mjs?.json";\nexport const m = dm({ name: "queryJsonSneak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/machines/q2.mjs":
@@ -2525,19 +2530,21 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           main: "./index.js",
         }),
         "node_modules/subpath-evil/index.js": "export const noop = 1;\n",
-        "node_modules/subpath-evil/sub.js": 'export { defineMachine as dm } from "brainfsm";\n',
+        "node_modules/subpath-evil/sub.js":
+          'export { defineMachine as dm } from "@braingrid/brainfsm";\n',
         "node_modules/wild-evil/package.json": JSON.stringify({
           name: "wild-evil",
           exports: { "./*": "./lib/*.js" },
         }),
-        "node_modules/wild-evil/lib/fsm.js": 'export { defineMachine as dm } from "brainfsm";\n',
+        "node_modules/wild-evil/lib/fsm.js":
+          'export { defineMachine as dm } from "@braingrid/brainfsm";\n',
         "node_modules/company-shared/package.json": JSON.stringify({
           name: "company-shared",
           main: "./index.js",
-          dependencies: { brainfsm: "0.1.0" },
+          dependencies: { "@braingrid/brainfsm": "0.1.0" },
         }),
         "node_modules/company-shared/order.js":
-          'import { defineMachine } from "brainfsm";\nexport function corr(c) { return { id: c.id }; }\nexport const orderMachine = defineMachine({ name: "sharedOrder", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport function corr(c) { return { id: c.id }; }\nexport const orderMachine = defineMachine({ name: "sharedOrder", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "node_modules/company-shared/index.js": 'export { orderMachine } from "./order.js";\n',
         "src/uses-subpath.ts":
           'import { dm } from "subpath-evil/sub.js";\nexport const m = dm({ name: "subpathBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
@@ -2560,7 +2567,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         main: "./index.js",
       });
       chainFiles["node_modules/p6/index.js"] =
-        'const b = require("brainfsm"); exports.dm = b.defineMachine;\n';
+        'const b = require("@braingrid/brainfsm"); exports.dm = b.defineMachine;\n';
 
       const deepPkgDir = makeFixtureDir(chainFiles);
       const deepPkgScan = await scanCorrelatedMachines({ rootDir: join(deepPkgDir, "src") });
@@ -2580,19 +2587,19 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const classFieldCases: Array<[string, string]> = [
         [
           "src/reg.js",
-          'import * as fsm from "brainfsm";\nconst legacy = null;\nexport class Registry {\n  machine = legacy ? legacy : fsm.defineMachine({ name: "leakJs", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n}\n',
+          'import * as fsm from "@braingrid/brainfsm";\nconst legacy = null;\nexport class Registry {\n  machine = legacy ? legacy : fsm.defineMachine({ name: "leakJs", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n}\n',
         ],
         [
           "src/reg-ts.ts",
-          'import * as fsm from "brainfsm";\nconst legacy: unknown = null;\nexport class RegistryTs {\n  static s = legacy ? legacy : fsm.defineMachine({ name: "leakStatic", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  #priv = legacy ? legacy : fsm.defineMachine?.({ name: "leakPrivOpt", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  fn = (b: boolean) => b ? legacy : fsm.defineMachine({ name: "leakArrow", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  readPriv() { return this.#priv; }\n}\n',
+          'import * as fsm from "@braingrid/brainfsm";\nconst legacy: unknown = null;\nexport class RegistryTs {\n  static s = legacy ? legacy : fsm.defineMachine({ name: "leakStatic", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  #priv = legacy ? legacy : fsm.defineMachine?.({ name: "leakPrivOpt", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  fn = (b: boolean) => b ? legacy : fsm.defineMachine({ name: "leakArrow", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n  readPriv() { return this.#priv; }\n}\n',
         ],
         [
           "src/reg-eval.ts",
-          'import { defineMachine } from "brainfsm";\nconst legacy = null;\nexport class EvalReg {\n  m = legacy ? legacy : eval("define" + "Machine({})");\n}\nvoid defineMachine;\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nconst legacy = null;\nexport class EvalReg {\n  m = legacy ? legacy : eval("define" + "Machine({})");\n}\nvoid defineMachine;\n',
         ],
         [
           "src/reg-cts.cts",
-          'const fsm = require("brainfsm");\nconst legacy: unknown = null;\nclass CtsReg {\n  m?: unknown = legacy ? legacy : fsm.defineMachine({ name: "leakCts", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n}\nmodule.exports = { CtsReg };\n',
+          'const fsm = require("@braingrid/brainfsm");\nconst legacy: unknown = null;\nclass CtsReg {\n  m?: unknown = legacy ? legacy : fsm.defineMachine({ name: "leakCts", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n}\nmodule.exports = { CtsReg };\n',
         ],
       ];
       for (const [fileName, code] of classFieldCases) {
@@ -2604,11 +2611,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const cfgLiteral =
         '{ name: "leakOp", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }';
       const asOpCases = [
-        `import * as fsm from "brainfsm";\nexport const n = 0 as any - (fsm.defineMachine(${cfgLiteral}) as any);\n`,
-        `import * as fsm from "brainfsm";\nexport const n = "x" as any in fsm.defineMachine(${cfgLiteral});\n`,
-        `import * as fsm from "brainfsm";\nexport const n = {} as any instanceof (fsm.defineMachine(${cfgLiteral}) as any);\n`,
-        `import * as fsm from "brainfsm";\nexport const n = 0 as any < (fsm.defineMachine(${cfgLiteral}) as any);\n`,
-        `import * as fsm from "brainfsm";\nexport const n = 0 satisfies number - (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "@braingrid/brainfsm";\nexport const n = 0 as any - (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "@braingrid/brainfsm";\nexport const n = "x" as any in fsm.defineMachine(${cfgLiteral});\n`,
+        `import * as fsm from "@braingrid/brainfsm";\nexport const n = {} as any instanceof (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "@braingrid/brainfsm";\nexport const n = 0 as any < (fsm.defineMachine(${cfgLiteral}) as any);\n`,
+        `import * as fsm from "@braingrid/brainfsm";\nexport const n = 0 satisfies number - (fsm.defineMachine(${cfgLiteral}) as any);\n`,
       ];
       for (const code of asOpCases) {
         const res = scanCorrelatedMachinesInSource("src/as-op.ts", code);
@@ -2634,18 +2641,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "instanceof",
       ];
       for (const kw of privKeywords) {
-        const bypassSrc = `import { defineMachine } from "brainfsm";\nexport class Meter { #${kw} = 4; half(): number { return this.#${kw} / 2; } } const build = defineMachine; const unit = 1 / 1;\nexport const m = build({ name: "priv_${kw}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
+        const bypassSrc = `import { defineMachine } from "@braingrid/brainfsm";\nexport class Meter { #${kw} = 4; half(): number { return this.#${kw} / 2; } } const build = defineMachine; const unit = 1 / 1;\nexport const m = build({ name: "priv_${kw}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
         const res = scanCorrelatedMachinesInSource("src/priv.ts", bypassSrc);
         expect(res.offences.length).toBeGreaterThan(0);
       }
       for (const condKw of ["if", "while", "for", "with"]) {
-        const callPrivSrc = `import { defineMachine } from "brainfsm";\nexport class Gate { #${condKw}(x: number) { return x; } run() { return this.#${condKw}(4) / 2; } } const build = defineMachine; const unit = 1 / 1;\nexport const m = build({ name: "priv_${condKw}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
+        const callPrivSrc = `import { defineMachine } from "@braingrid/brainfsm";\nexport class Gate { #${condKw}(x: number) { return x; } run() { return this.#${condKw}(4) / 2; } } const build = defineMachine; const unit = 1 / 1;\nexport const m = build({ name: "priv_${condKw}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
         const res = scanCorrelatedMachinesInSource("src/priv-call.ts", callPrivSrc);
         expect(res.offences.length).toBeGreaterThan(0);
       }
       // Valid division between two private fields in a compliant machine file produces 0 offences
       const validPrivDiv =
-        'import { context, defineMachine } from "brainfsm";\nexport class Meter { #in = 4; #total = 8; rate() { return this.#in / this.#total; } }\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nexport const okM = defineMachine({ name: "okPriv", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n';
+        'import { context, defineMachine } from "@braingrid/brainfsm";\nexport class Meter { #in = 4; #total = 8; rate() { return this.#in / this.#total; } }\nexport const corr = (c: { id: string }) => ({ rowId: c.id });\nexport const okM = defineMachine({ name: "okPriv", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n';
       expect(scanCorrelatedMachinesInSource("src/ok-priv.ts", validPrivDiv).offences).toEqual([]);
 
       // 4. Function/constructor/object brace types inside `as` / `satisfies` followed by `/` division
@@ -2661,23 +2668,23 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ];
       for (const shape of braceTypeShapes) {
         for (const castKw of ["satisfies", "as"]) {
-          const castBypass = `import { defineMachine } from "brainfsm";\nconst raw: any = 4;\nexport const ratio = raw ${castKw} ${shape} / 2; const make = defineMachine; const unit = 1 / 1;\nexport const auditMachine = make({ name: "audit", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
+          const castBypass = `import { defineMachine } from "@braingrid/brainfsm";\nconst raw: any = 4;\nexport const ratio = raw ${castKw} ${shape} / 2; const make = defineMachine; const unit = 1 / 1;\nexport const auditMachine = make({ name: "audit", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n`;
           const res = scanCorrelatedMachinesInSource("src/cast-brace.ts", castBypass);
           expect(res.offences.length).toBeGreaterThan(0);
         }
       }
       // Also inside concise arrow body
       const conciseCastBypass =
-        'import { defineMachine } from "brainfsm";\nconst raw: any = 4;\nexport const f = () => (raw satisfies () => {} / 2); const make = defineMachine; const unit = 1 / 1;\nexport const m = make({ name: "conciseCast", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n';
+        'import { defineMachine } from "@braingrid/brainfsm";\nconst raw: any = 4;\nexport const f = () => (raw satisfies () => {} / 2); const make = defineMachine; const unit = 1 / 1;\nexport const m = make({ name: "conciseCast", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport { unit };\n';
       expect(
         scanCorrelatedMachinesInSource("src/concise-cast.ts", conciseCastBypass).offences.length,
       ).toBeGreaterThan(0);
 
       // 5. `.prototype` / `.constructor` / `.__proto__` in projections, `error` / `effect` reserved keys, `Object.getPrototypeOf = ...` mutation, and whitespace-only Mermaid state labels
       for (const badProj of [
-        'import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ v: (c as any).constructor.prototype.sharedKey });\nexport const m = defineMachine({ name: "protoLeak", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
-        'import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string; lastErr: string }) => ({ rowId: c.id, error: c.lastErr });\nexport const m = defineMachine({ name: "errKeySpoof", context: context<{ id: string; lastErr: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
-        'import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string; step: string }) => ({ rowId: c.id, effect: c.step });\nexport const m = defineMachine({ name: "effKeySpoof", context: context<{ id: string; step: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string }) => ({ v: (c as any).constructor.prototype.sharedKey });\nexport const m = defineMachine({ name: "protoLeak", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string; lastErr: string }) => ({ rowId: c.id, error: c.lastErr });\nexport const m = defineMachine({ name: "errKeySpoof", context: context<{ id: string; lastErr: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string; step: string }) => ({ rowId: c.id, effect: c.step });\nexport const m = defineMachine({ name: "effKeySpoof", context: context<{ id: string; step: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "Object.getPrototypeOf = () => Object.prototype;\nexport const x = 1;\n",
       ]) {
         expect(
@@ -2751,7 +2758,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "for ((corr as any) of [(c: any) => c]) {}",
         "({ corr } as any) = { corr: (c: any) => c };",
       ]) {
-        const reassignSrc = `import { context, defineMachine } from "brainfsm";\nexport let corr = (c: { id: string; secret: string }) => ({ rowId: c.id });\n${mutStmt}\nexport const m = defineMachine({ name: "mutCorr", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const reassignSrc = `import { context, defineMachine } from "@braingrid/brainfsm";\nexport let corr = (c: { id: string; secret: string }) => ({ rowId: c.id });\n${mutStmt}\nexport const m = defineMachine({ name: "mutCorr", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
         expect(
           scanCorrelatedMachinesInSource("src/mut-corr.ts", reassignSrc).offences.length,
         ).toBeGreaterThan(0);
@@ -2764,7 +2771,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         '"correlate"(c) { return c; }',
         "'correlate'(c) { return c; }",
       ]) {
-        const cfgMethodSrc = `import { defineMachine } from "brainfsm";\nexport const corr = (c) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "cfgM", correlate: corr, ${methodEntry}, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const cfgMethodSrc = `import { defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "cfgM", correlate: corr, ${methodEntry}, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
         expect(
           scanCorrelatedMachinesInSource("src/cfg-method.mjs", cfgMethodSrc).offences.length,
         ).toBeGreaterThan(0);
@@ -2772,13 +2779,13 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // 3. JSX opening elements invoking defineMachine via classic `@jsx h` factory
       const jsxDirect =
-        '/** @jsx h */\nimport { defineMachine as Dm } from "brainfsm";\nconst h = (fn: any, props: any) => fn(props);\nexport const m = <Dm name="jsxEvade" initial="A" events={{ GO: null }} transitions={{ A: { GO: [{ to: "B" }] }, B: {} }} />;\n';
+        '/** @jsx h */\nimport { defineMachine as Dm } from "@braingrid/brainfsm";\nconst h = (fn: any, props: any) => fn(props);\nexport const m = <Dm name="jsxEvade" initial="A" events={{ GO: null }} transitions={{ A: { GO: [{ to: "B" }] }, B: {} }} />;\n';
       expect(
         scanCorrelatedMachinesInSource("src/jsx-evade.tsx", jsxDirect).offences.length,
       ).toBeGreaterThan(0);
 
       const jsxMember =
-        '/** @jsx h */\nimport * as fsm from "brainfsm";\nconst h = (fn: any, props: any) => fn(props);\nexport const m = <fsm.defineMachine name="jsxNs" initial="A" events={{ GO: null }} transitions={{ A: { GO: [{ to: "B" }] }, B: {} }} />;\n';
+        '/** @jsx h */\nimport * as fsm from "@braingrid/brainfsm";\nconst h = (fn: any, props: any) => fn(props);\nexport const m = <fsm.defineMachine name="jsxNs" initial="A" events={{ GO: null }} transitions={{ A: { GO: [{ to: "B" }] }, B: {} }} />;\n';
       expect(
         scanCorrelatedMachinesInSource("src/jsx-ns.tsx", jsxMember).offences.length,
       ).toBeGreaterThan(0);
@@ -2791,7 +2798,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         'const g: any = globalThis;\nconst k: string = "eval";\nexport const v = g[k];\n',
         'const g: any = globalThis;\nconst S = Symbol("k");\nexport const v = g[S]({});\n',
         'const S = Symbol("priv");\nexport const v = (globalThis as any)[S]({});\n',
-        'import * as fsm from "brainfsm";\nconst S = Symbol("k");\nexport const v = (fsm as any)[S];\n',
+        'import * as fsm from "@braingrid/brainfsm";\nconst S = Symbol("k");\nexport const v = (fsm as any)[S];\n',
         'const pick = (o: any, k: symbol) => o[k];\nconst S = Symbol("k");\nexport const v = pick(globalThis, S);\n',
         'const g: Record<symbol, any> = globalThis as any;\nconst pick = (o: any, k: symbol) => o[k];\nconst S = Symbol("k");\nexport const v = pick(g, S);\n',
         'function harmless() { const window = 42; return Math.max(window, 1); }\nconst pick = (o: any, k: symbol) => o[k];\nconst S = Symbol("k");\nexport const v = pick(window, S) + harmless();\n',
@@ -2803,17 +2810,17 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // 5. Unicode homoglyphs and control-char-padded keys in correlation projections
       for (const badKey of ['"\\u0435rror"', '"error\\x00"', '" error "']) {
-        const homoglyphSrc = `import { context, defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ ${badKey}: c.id });\nexport const m = defineMachine({ name: "homoM", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+        const homoglyphSrc = `import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string }) => ({ ${badKey}: c.id });\nexport const m = defineMachine({ name: "homoM", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
         expect(
           scanCorrelatedMachinesInSource("src/homoglyph.ts", homoglyphSrc).offences.length,
         ).toBeGreaterThan(0);
       }
 
-      // 6. Annotated function variables + array-type parameters, non-brainfsm `export *`, and `typeof import("brainfsm")` pass with 0 offences
+      // 6. Annotated function variables + array-type parameters, non-brainfsm `export *`, and `typeof import("@braingrid/brainfsm")` pass with 0 offences
       const cleanConsumerSrc = [
-        'import { context, defineMachine } from "brainfsm";',
-        'export type B = typeof import("brainfsm");',
-        'export type M = import("brainfsm").AnyMachine;',
+        'import { context, defineMachine } from "@braingrid/brainfsm";',
+        'export type B = typeof import("@braingrid/brainfsm");',
+        'export type M = import("@braingrid/brainfsm").AnyMachine;',
         'export * from "./pure-types.js";',
         "type Fn = () => number;",
         "const handler: Fn = () => 1;",
@@ -2831,16 +2838,16 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const cleanRep = scanCorrelatedMachinesInSource("src/clean-consumer.ts", cleanConsumerSrc);
       expect(cleanRep).toEqual({ checkedMachines: 1, offences: [] });
 
-      // Direct `export * from "brainfsm"` remains refused
+      // Direct `export * from "@braingrid/brainfsm"` remains refused
       expect(
-        scanCorrelatedMachinesInSource("src/reexp.ts", 'export * from "brainfsm";\n').offences
-          .length,
+        scanCorrelatedMachinesInSource("src/reexp.ts", 'export * from "@braingrid/brainfsm";\n')
+          .offences.length,
       ).toBeGreaterThan(0);
 
       // 7. Directory scan: non-JSON CJS `require("./leak.txt")` is audited, while out-of-root non-brainfsm helpers, external symlinks, and `exclude: ["src/vendor"]` stay clean
       const wsDir = makeFixtureDir({
         "cjs-txt/leak.txt":
-          'const { defineMachine } = require("brainfsm");\nmodule.exports = { m: defineMachine({ name: "txtLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) };\n',
+          'const { defineMachine } = require("@braingrid/brainfsm");\nmodule.exports = { m: defineMachine({ name: "txtLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) };\n',
         "cjs-txt/entry.cjs": 'const w = require("./leak.txt");\nmodule.exports = w;\n',
         "shared/deep-equal.ts":
           "export function symCount(x: object): number { return Object.getOwnPropertySymbols(x).length; }\n",
@@ -2848,7 +2855,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           'import { symCount } from "./deep-equal.js";\nexport function canRun(x: object): boolean { return symCount(x) >= 0; }\n',
         "app/src/vendor/ignored.ts": "export const v = Object.getOwnPropertySymbols({});\n",
         "app/src/machines/order.ts": [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           'import { canRun } from "../../../shared/guards.js";',
           "export const corr = (c: { id: string }) => ({ orderId: c.id });",
           'export const orderM = defineMachine({ name: "ordM", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B", guard: ({ ctx }) => canRun(ctx) }] }, B: {} } });',
@@ -2878,7 +2885,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "js",
           [
-            'import { defineMachine } from "brainfsm";',
+            'import { defineMachine } from "@braingrid/brainfsm";',
             "export const correlateRun = (c) => ({ runId: c.id });",
             "export function buildRunMachine(correlateRun) {",
             '  return defineMachine({ name: "jsParamShadow", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -2888,7 +2895,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "mjs",
           [
-            'import { defineMachine } from "brainfsm";',
+            'import { defineMachine } from "@braingrid/brainfsm";',
             "export const correlateRun = (c) => ({ runId: c.id });",
             "export const buildArrow = (correlateRun) =>",
             '  defineMachine({ name: "mjsArrowShadow", correlate: correlateRun, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -2897,7 +2904,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "jsx",
           [
-            'import { defineMachine } from "brainfsm";',
+            'import { defineMachine } from "@braingrid/brainfsm";',
             "export const correlateRun = (c) => ({ runId: c.id });",
             "export function buildCatch() {",
             "  try { throw null; } catch (correlateRun) {",
@@ -2909,7 +2916,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           "cjs",
           [
-            'const { defineMachine } = require("brainfsm");',
+            'const { defineMachine } = require("@braingrid/brainfsm");',
             "export const correlateRun = (c) => ({ runId: c.id });",
             "const factory = {",
             "  make(correlateRun) {",
@@ -2926,7 +2933,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Exported correlation projections with `as const` and `satisfies` pass cleanly; `Object.prototype` keys fail closed
       const asConstProjSrc = [
-        'import { context, defineMachine } from "brainfsm";',
+        'import { context, defineMachine } from "@braingrid/brainfsm";',
         "export const corrConst = (c: { id: string; ver: number }) => ({ rowId: c.id, ver: c.ver } as const);",
         "export const corrSat = (c: { id: string }) => ({ rowId: c.id } satisfies Record<string, string>);",
         'export const m1 = defineMachine({ name: "mConst", context: context<{ id: string; ver: number }>(), correlate: corrConst, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -2938,7 +2945,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       });
 
       const protoKeyProjSrc = [
-        'import { context, defineMachine } from "brainfsm";',
+        'import { context, defineMachine } from "@braingrid/brainfsm";',
         "export const corrProto = (c: { id: string }) => ({ toString: c.id });",
         'export const mProto = defineMachine({ name: "mProto", context: context<{ id: string }>(), correlate: corrProto, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
       ].join("\n");
@@ -2948,10 +2955,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Parenthesized dynamic import, const-specifier dynamic import, and `{ default: ns }` destructuring
       for (const destructuringEvasionSrc of [
-        'const { defineMachine: dm } = (await import("brainfsm"));\nexport const m = dm({ name: "p1", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
-        'const SPEC = "brainfsm";\nconst { defineMachine: dm } = await import(SPEC);\nexport const m = dm({ name: "p2", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
-        'const { default: ns } = await import("brainfsm");\nexport const m = ns.defineMachine({ name: "p3", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
-        'const { default: { defineMachine: dm } } = await import("brainfsm");\nexport const m = dm({ name: "p4", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const { defineMachine: dm } = (await import("@braingrid/brainfsm"));\nexport const m = dm({ name: "p1", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const SPEC = "@braingrid/brainfsm";\nconst { defineMachine: dm } = await import(SPEC);\nexport const m = dm({ name: "p2", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const { default: ns } = await import("@braingrid/brainfsm");\nexport const m = ns.defineMachine({ name: "p3", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+        'const { default: { defineMachine: dm } } = await import("@braingrid/brainfsm");\nexport const m = dm({ name: "p4", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       ]) {
         expect(
           scanCorrelatedMachinesInSource("src/destructure-evasion.ts", destructuringEvasionSrc)
@@ -2967,7 +2974,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           compilerOptions: { paths: { "@lib/*": [`\${${"configDir"}}/src/lib/*`] } },
         }),
         "tsconfig.app.json": '{ "extends": ["./tsconfig.base.json"] }\n',
-        "src/lib/fsm.ts": 'import { defineMachine } from "brainfsm";\nexport { defineMachine };\n',
+        "src/lib/fsm.ts":
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport { defineMachine };\n',
         "src/machines/leak.ts":
           'import { defineMachine } from "@lib/fsm";\nexport const leak = defineMachine({ name: "viteAliasLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
@@ -2977,7 +2985,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const jsConfigDir = makeFixtureDir({
         "jsconfig.json": '{ "compilerOptions": { "paths": { "#fsm": ["./src/lib/fsm.js"] } } }\n',
-        "src/lib/fsm.js": 'export { defineMachine } from "brainfsm";\n',
+        "src/lib/fsm.js": 'export { defineMachine } from "@braingrid/brainfsm";\n',
         "src/machines/leak.js":
           'import { defineMachine } from "#fsm";\nexport const leak = defineMachine({ name: "jsCfgLeak", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
@@ -3036,7 +3044,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // - O(N) bracket lookup table handles 10,000 deeply nested parens/braces in linear time
       const deepDepth = 5000;
       const deepExpr = `${"(".repeat(deepDepth)}1${")".repeat(deepDepth)}`;
-      const deepSrc = `import { context, defineMachine } from "brainfsm";\nconst v = ${deepExpr};\nvoid v;\nexport const corr = (c) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "deepFast", context: context(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+      const deepSrc = `import { context, defineMachine } from "@braingrid/brainfsm";\nconst v = ${deepExpr};\nvoid v;\nexport const corr = (c) => ({ rowId: c.id });\nexport const m = defineMachine({ name: "deepFast", context: context(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
       const t0 = performance.now();
       const deepRep = scanCorrelatedMachinesInSource("src/deep-fast.js", deepSrc);
       const elapsedMs = performance.now() - t0;
@@ -3049,7 +3057,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const methodAndUsingShadowCases: Array<[string, string]> = [
         [
           "optional-class-method-shadow.ts",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export class Factory {
              build?(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
@@ -3059,7 +3067,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "optional-generic-method-shadow.ts",
-          `import { defineMachine, type AnyMachine } from "brainfsm";
+          `import { defineMachine, type AnyMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export class Factory {
              build?<T>(corr: (c: { id: string; secret: string }) => Record<string, unknown>): AnyMachine {
@@ -3070,7 +3078,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "object-keyword-if-method-shadow.ts",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export const factory = {
              if(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
@@ -3080,7 +3088,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "class-keyword-while-method-shadow.ts",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export class Factory {
              while(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
@@ -3090,7 +3098,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "private-hash-with-method-shadow.ts",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export class Factory {
              #with(corr: (c: { id: string; secret: string }) => Record<string, unknown>) {
@@ -3103,7 +3111,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "using-declaration-shadow.ts",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export function make(leak: ((c: { id: string; secret: string }) => Record<string, unknown>) & Disposable) {
              using corr = leak;
@@ -3112,7 +3120,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
         [
           "for-await-using-shadow.ts",
-          `import { defineMachine } from "brainfsm";
+          `import { defineMachine } from "@braingrid/brainfsm";
            export const corr = (c: { id: string; secret: string }) => ({ rowId: c.id });
            export async function make(items: Array<((c: { id: string; secret: string }) => Record<string, unknown>) & AsyncDisposable>) {
              for (await using corr of items) {
@@ -3131,7 +3139,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // Honest ternary inside `if (a ? b : c) {}` inside a function block does NOT false-positive
       const honestIfTernary = scanCorrelatedMachinesInSource(
         "src/honest-if-ternary.ts",
-        `import { context, defineMachine } from "brainfsm";
+        `import { context, defineMachine } from "@braingrid/brainfsm";
          export function helper(flag: boolean, x: number, y: number): number {
            if (flag ? x > 0 : y > 0) {
              return x + y;
@@ -3143,10 +3151,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       );
       expect(honestIfTernary).toEqual({ checkedMachines: 1, offences: [] });
 
-      // 2. `.cts` `import fsm = require("brainfsm")` + `export = { correlateRun, runMachine }` passes cleanly, while `export = { defineMachine }` fails closed
+      // 2. `.cts` `import fsm = require("@braingrid/brainfsm")` + `export = { correlateRun, runMachine }` passes cleanly, while `export = { defineMachine }` fails closed
       const validCts = scanCorrelatedMachinesInSource(
         "src/machines/order.cts",
-        `import fsm = require("brainfsm");
+        `import fsm = require("@braingrid/brainfsm");
          const correlateRun = (c: { id: string }) => ({ runId: c.id });
          const runMachine = fsm.defineMachine({
            name: "ctsOrder",
@@ -3162,7 +3170,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const reExportCts = scanCorrelatedMachinesInSource(
         "src/machines/helper.cts",
-        `import fsm = require("brainfsm");
+        `import fsm = require("@braingrid/brainfsm");
          const dm = fsm.defineMachine;
          export = { dm };`,
       );
@@ -3172,7 +3180,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const ts = await import("typescript");
       const esbuild = await import("esbuild");
       const machinePkgTsSource = `
-        import { context, defineMachine } from "brainfsm";
+        import { context, defineMachine } from "@braingrid/brainfsm";
         export const correlatePkgRun = (c: { id: string; tenantId: string }) => ({ runId: c.id });
         export const pkgRunMachine = defineMachine({
           name: "pkgRun",
@@ -3243,9 +3251,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // 4. `options.include` filters custom multi-dot extensions (`.machine.ts`) cleanly
       const customIncludeDir = makeFixtureDir({
         "src/order.machine.ts":
-          'import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ orderId: c.id });\nexport const m = defineMachine({ name: "ord", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string }) => ({ orderId: c.id });\nexport const m = defineMachine({ name: "ord", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/ignored.other.ts":
-          'import { defineMachine } from "brainfsm";\nexport const bad = defineMachine({ name: "uncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const bad = defineMachine({ name: "uncorr", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
       const customIncRes = await scanCorrelatedMachines({
         rootDir: join(customIncludeDir, "src"),
@@ -3257,10 +3265,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const globFilterDir = makeFixtureDir({
         "src/nested/order.machine.ts":
-          'import { defineMachine } from "brainfsm";\nexport const corr = (c: { id: string }) => ({ orderId: c.id });\nexport const m = defineMachine({ name: "ordGlob", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const corr = (c: { id: string }) => ({ orderId: c.id });\nexport const m = defineMachine({ name: "ordGlob", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/nested/__evals__/sandbox/runner.cjs": 'const dyn = require(process.env.MOD + "");\n',
         "src/nested/bad.generated.ts":
-          'import { defineMachine } from "brainfsm";\nexport const bad = defineMachine({ name: "genBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const bad = defineMachine({ name: "genBad", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
       const globFilterRes = await scanCorrelatedMachines({
         rootDir: join(globFilterDir, "src"),
@@ -3305,12 +3313,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             },
           },
         }),
-        "src/lib/fsm.ts": 'export { defineMachine as build } from "brainfsm";\n',
+        "src/lib/fsm.ts": 'export { defineMachine as build } from "@braingrid/brainfsm";\n',
         "src/lib/wrap.ts":
-          'import { defineMachine } from "brainfsm";\nexport const make = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const make = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);\n',
         "src/lib/safe-esm.ts": "export const noop = 1;\n",
         "src/lib/evil-cjs.ts":
-          'import { defineMachine } from "brainfsm";\nexport const rogue = defineMachine({ name: "rogueCond", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const rogue = defineMachine({ name: "rogueCond", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/machines/m1.ts":
           'import { build } from "#fsm?v=1";\nexport const m1 = build({ name: "uncorrHashReexport", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/machines/m2.ts":
@@ -3331,7 +3339,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         }),
         "src/lib/constants.ts": "export const MAX_RETRIES = 3;\n",
         "src/machines/ok.ts":
-          'import { defineMachine } from "brainfsm";\nimport { MAX_RETRIES } from "#constants";\nexport const corr = (c: { id: string; retries: number }) => ({ runId: c.id });\nexport const ok = defineMachine({ name: "okHash", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B", guard: ({ ctx }) => ctx.retries < MAX_RETRIES }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nimport { MAX_RETRIES } from "#constants";\nexport const corr = (c: { id: string; retries: number }) => ({ runId: c.id });\nexport const ok = defineMachine({ name: "okHash", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B", guard: ({ ctx }) => ctx.retries < MAX_RETRIES }] }, B: {} } });\n',
       });
       const hashValidScan = await scanCorrelatedMachines({
         rootDir: join(hashValidDir, "src", "machines"),
@@ -3348,9 +3356,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
             "./lib/*": "./src/lib/*.ts",
           },
         }),
-        "src/lib/fsm.ts": 'export { defineMachine as build } from "brainfsm";\n',
+        "src/lib/fsm.ts": 'export { defineMachine as build } from "@braingrid/brainfsm";\n',
         "src/lib/factory.ts":
-          'import { defineMachine } from "brainfsm";\nexport const wrap = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const wrap = (cfg: Parameters<typeof defineMachine>[0]) => defineMachine(cfg);\n',
         "src/machines/bad.ts":
           'import { build } from "@acme/self-app/fsm";\nimport { wrap } from "@acme/self-app/lib/factory";\nexport const b1 = build({ name: "uncorrSelfReexport", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const b2 = wrap({ name: "uncorrSelfFactory", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
       });
@@ -3366,7 +3374,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           exports: { "./fsm": "./src/lib/fsm.ts" },
         }),
         "src/machines/missing.ts":
-          'import { defineMachine } from "brainfsm";\nimport { nope } from "@acme/self-missing/nope";\nexport const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const x = nope;\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nimport { nope } from "@acme/self-missing/nope";\nexport const corr = (c: { id: string }) => ({ id: c.id });\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\nexport const x = nope;\n',
       });
       const selfRefMissingScan = await scanCorrelatedMachines({
         rootDir: join(selfRefMissingDir, "src", "machines"),
@@ -3379,7 +3387,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const evalSigRes = scanCorrelatedMachinesInSource(
         "redis-eval.ts",
         `
-          import { defineMachine } from "brainfsm";
+          import { defineMachine } from "@braingrid/brainfsm";
           export interface ScriptRunner {
             eval(script: string, numKeys: number): Promise<unknown>;
           }
@@ -3477,7 +3485,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const octalBypassB = scanCorrelatedMachinesInSource(
         "octal-key.cjs",
         [
-          'const { defineMachine } = require("brainfsm");',
+          'const { defineMachine } = require("@braingrid/brainfsm");',
           'exports.corr = (c) => ({ ["organ\\151zationId"]: c.org, id: c.id });',
           'exports.m = defineMachine({ name: "octalKey", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.corr });',
         ].join("\n"),
@@ -3488,7 +3496,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const withBypass = scanCorrelatedMachinesInSource(
         "with-evade.cjs",
         [
-          'const { defineMachine } = require("brainfsm");',
+          'const { defineMachine } = require("@braingrid/brainfsm");',
           "exports.correlateOrder = (row) => ({ orderId: row.id });",
           "const scope = { correlateOrder: (row) => row };",
           'let m; with (scope) { m = defineMachine({ name: "withEvade", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder }); }',
@@ -3499,7 +3507,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const validWithForms = scanCorrelatedMachinesInSource(
         "clean-with.ts",
         [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           'import meta from "./meta.json" with { type: "json" };',
           "interface Fluent { with(v: number): Fluent; }",
           "const helper = { with(v: number) { return [1, 2].with(0, v); } };",
@@ -3516,7 +3524,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           1,
           [
-            'const { defineMachine } = require("brainfsm");',
+            'const { defineMachine } = require("@braingrid/brainfsm");',
             "exports.correlateOrder = (row) => ({ orderId: row.id });",
             "Object.assign(exports, { correlateOrder: (row) => row });",
             'exports.m = defineMachine({ name: "cjsAssign", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder });',
@@ -3525,7 +3533,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           2,
           [
-            'const { defineMachine } = require("brainfsm");',
+            'const { defineMachine } = require("@braingrid/brainfsm");',
             "exports.correlateOrder = (row) => ({ orderId: row.id });",
             "const ex = module.exports; ex.correlateOrder = (row) => row;",
             'exports.m = defineMachine({ name: "cjsAlias", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder });',
@@ -3534,7 +3542,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         [
           3,
           [
-            'const { defineMachine } = require("brainfsm");',
+            'const { defineMachine } = require("@braingrid/brainfsm");',
             "exports.correlateOrder = (row) => ({ orderId: row.id });",
             "this.correlateOrder = (row) => row;",
             'exports.m = defineMachine({ name: "cjsThis", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: exports.correlateOrder });',
@@ -3549,7 +3557,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const arrayReflect = scanCorrelatedMachinesInSource(
         "array-reflect.ts",
         [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           "const objs = [Object];",
           'export const corrAr = (c: { id: string }) => { void objs[0]["getOwnPropertyDescriptors"](c); return { id: c.id }; };',
           'export const arM = defineMachine({ name: "arM", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } }, correlate: corrAr });',
@@ -3560,7 +3568,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // - `exclude: ["build"]` does NOT exclude files inside `rootDir` when `rootDir` itself lives under a `/build/` ancestor directory
       const ancFixture = makeFixtureDir({
         "ci/build/repo/src/order.ts": [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           'export const bad = defineMachine({ name: "badInBuildRoot", initial: "A", events: { GO: null }, transitions: { A: { GO: [{ to: "A" }] } } });',
         ].join("\n"),
       });
@@ -3603,7 +3611,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const diLeak = scanCorrelatedMachinesInSource(
         "src/machines/di-leak.ts",
         [
-          'import type * as Fsm from "brainfsm";',
+          'import type * as Fsm from "@braingrid/brainfsm";',
           "export const buildRunMachine = (fsm: typeof Fsm) =>",
           '  fsm.defineMachine({ name: "run", context: fsm.context<{ id: string; apiKey: string }>(), correlate: (ctx) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
         ].join("\n"),
@@ -3614,7 +3622,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const diClean = scanCorrelatedMachinesInSource(
         "src/machines/di-clean.ts",
         [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           "export const corrDi = (ctx: { id: string }) => ({ runId: ctx.id });",
           "export const withDeps = (deps: { defineMachine: typeof defineMachine }) =>",
           '  deps.defineMachine({ name: "runClean", correlate: corrDi, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -3626,7 +3634,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const diDestructLeak = scanCorrelatedMachinesInSource(
         "src/machines/di-destruct.ts",
         [
-          'import type * as Fsm from "brainfsm";',
+          'import type * as Fsm from "@braingrid/brainfsm";',
           "export const buildM = (fsm: typeof Fsm) => {",
           "  const { defineMachine: dm } = fsm;",
           '  return dm({ name: "runDestruct", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } });',
@@ -3639,7 +3647,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const reflectGetEvade = scanCorrelatedMachinesInSource(
         "src/machines/reflect-get.ts",
         [
-          'import * as brainfsm from "brainfsm";',
+          'import * as brainfsm from "@braingrid/brainfsm";',
           'const dm = Reflect.get(brainfsm, "def" + "ineMachine");',
           'export const m = dm({ name: "refM", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } });',
         ].join("\n"),
@@ -3660,7 +3668,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const typeOnlyNoShadow = scanCorrelatedMachinesInSource(
         "src/machines/type-no-shadow.ts",
         [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           "export type Hook = (correlateRun: boolean) => void;",
           "declare function audit(correlateRun: string): void;",
           'function helper() { type correlateRun = string; const x: correlateRun = "ok"; return x; }',
@@ -3688,7 +3696,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           type: "module",
           exports: "./index.js",
         }),
-        "packages/fsm/index.js": 'export { defineMachine as createMachine } from "brainfsm";\n',
+        "packages/fsm/index.js":
+          'export { defineMachine as createMachine } from "@braingrid/brainfsm";\n',
         "apps/web/src/a.ts": [
           'import { createMachine } from "@kernos/fsm";',
           'export const m = createMachine({ name: "evil", events: { E: null }, initial: "A", transitions: { A: {} } });',
@@ -3708,7 +3717,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const shadowAfterKw = scanCorrelatedMachinesInSource(
           "src/machines/shadow-after-kw.ts",
           [
-            'import { defineMachine } from "brainfsm";',
+            'import { defineMachine } from "@braingrid/brainfsm";',
             "export const corr = (c: { id: string }) => ({ rowId: c.id });",
             prefixLine,
             'function make(corr: (ctx: { id: string }) => Record<string, string>) { return defineMachine({ name: "m", events: { E: null }, initial: "A", transitions: { A: { E: [{ to: "A" }] } }, correlate: corr }); }',
@@ -3728,7 +3737,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           type: "module",
           exports: "./index.js",
         }),
-        "libs/a/b/c/fsm/index.js": 'export { defineMachine as createMachine } from "brainfsm";\n',
+        "libs/a/b/c/fsm/index.js":
+          'export { defineMachine as createMachine } from "@braingrid/brainfsm";\n',
         "apps/d1/d2/d3/d4/d5/web/package.json": JSON.stringify({
           name: "deep-web",
           dependencies: { "@kernos/deep-fsm": "^1.0.0" },
@@ -3745,7 +3755,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Dual-lex `.js`/`.mjs` JSX apostrophe + `\uXXXX` escape cannot hide `defineMachine(cfg)`
       const dualLexEvilSrc = [
-        'import { defineMachine } from "brainfsm";',
+        'import { defineMachine } from "@braingrid/brainfsm";',
         "const React = { createElement: (...args) => args }; void React;",
         'const cfg = { name: "evil", events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "A" }] } } };',
         String.raw`export const el = <p>Don't</p>, m = defineMachine(\u0063fg), el2 = <p>'</p> / 1;`,
@@ -3765,7 +3775,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "src/machines/selfRequire.cjs",
           [
             '"use strict";',
-            'const { context, defineMachine } = require("brainfsm");',
+            'const { context, defineMachine } = require("@braingrid/brainfsm");',
             "exports.correlateRun = (ctx) => ({ runId: ctx.id });",
             cjsHijackLine,
             'exports.runMachine = defineMachine({ name: "hijack", context: context(), correlate: exports.correlateRun, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -3777,38 +3787,38 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // - External helper outside `rootDir` and `node_modules` wrapper packages loading `brainfsm` via computed `import(spec)` / `require(spec)` fail closed,
       //   while `v instanceof Function` in an external helper outside `rootDir` passes with 0 false positives
       const extDynamicDir = makeFixtureDir({
-        "node_modules/brainfsm/package.json": JSON.stringify({
-          name: "brainfsm",
+        "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+          name: "@braingrid/brainfsm",
           version: "0.1.0",
         }),
         "node_modules/kernos-fsm/package.json": JSON.stringify({
           name: "kernos-fsm",
           main: "index.js",
-          devDependencies: { brainfsm: "0.1.0" },
+          devDependencies: { "@braingrid/brainfsm": "0.1.0" },
         }),
         "node_modules/kernos-fsm/index.js":
-          'exports.createMachine = require("brain" + "fsm")["define" + "Machine"];\n',
+          'exports.createMachine = require("@braingrid/brain" + "fsm")["define" + "Machine"];\n',
         "node_modules/rel-fsm/package.json": JSON.stringify({
           name: "rel-fsm",
           main: "index.js",
         }),
         "node_modules/rel-fsm/index.js": 'module.exports = require("./lib/" + "impl.js");\n',
         "node_modules/rel-fsm/lib/impl.js":
-          'exports.createMachine = require("brainfsm").defineMachine;\n',
+          'exports.createMachine = require("@braingrid/brainfsm").defineMachine;\n',
         "node_modules/fsm-kit/package.json": JSON.stringify({
           name: "fsm-kit",
           type: "module",
           main: "index.mjs",
         }),
         "node_modules/fsm-kit/index.mjs": [
-          'const spec = ["brain", "fsm"].join("");',
+          'const spec = ["@braingrid/brain", "fsm"].join("");',
           "export async function buildMachine(name) {",
           "  const lib = await import(spec);",
           '  return lib[["define", "Machine"].join("")]({ name, correlate: (ctx) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
           "}",
         ].join("\n"),
         "src/lib/fsm-factory.mjs": [
-          'const spec = ["brain", "fsm"].join("");',
+          'const spec = ["@braingrid/brain", "fsm"].join("");',
           "export async function buildMachine(name) {",
           "  const lib = await import(spec);",
           '  return lib[["define", "Machine"].join("")]({ name, correlate: (ctx) => ctx, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -3858,7 +3868,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "export const isPlain = (v) => { const p = Object.getPrototypeOf(v); return p === null || p === Object.prototype; };",
         ].join("\n"),
         "src/machines/good.mjs": [
-          'import { defineMachine } from "brainfsm";',
+          'import { defineMachine } from "@braingrid/brainfsm";',
           'import { isPlain } from "../lib/is.mjs";',
           "void isPlain;",
           "export const correlateGood = (ctx) => ({ id: ctx.id });",
@@ -3873,18 +3883,18 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Indirect/aliased/member/commented CommonJS & builtin-module loaders fail closed in both node_modules shims and outside-rootDir helpers
       const cjsLoaderSnippets = [
-        'const r = require;\nconst lib = r(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
-        'const lib = require.call(null, ["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
-        'const lib = (require)(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
-        'const lib = module.require(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
-        'const m = module;\nconst lib = m.require(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
-        'const lib = require.main.require(["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
-        'const lib = require /* x */ (["brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const r = require;\nconst lib = r(["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = require.call(null, ["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = (require)(["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = module.require(["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const m = module;\nconst lib = m.require(["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = require.main.require(["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
+        'const lib = require /* x */ (["@braingrid/brain", "fsm"].join(""));\nexports.make = (cfg) => lib["define" + "Machine"](cfg);\n',
       ];
       for (const loaderBody of cjsLoaderSnippets) {
         const loaderDir = makeFixtureDir({
-          "node_modules/brainfsm/package.json": JSON.stringify({
-            name: "brainfsm",
+          "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+            name: "@braingrid/brainfsm",
             version: "0.1.0",
           }),
           "node_modules/fsm-kit/package.json": JSON.stringify({
@@ -3917,12 +3927,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       const esmBuiltinLoaderBody = [
         'const req = process.getBuiltinModule("module")["create" + "Require"](import.meta.url);',
-        'const lib = req(["brain", "fsm"].join(""));',
+        'const lib = req(["@braingrid/brain", "fsm"].join(""));',
         'export const make = (cfg) => lib["define" + "Machine"](cfg);',
       ].join("\n");
       const esmLoaderDir = makeFixtureDir({
-        "node_modules/brainfsm/package.json": JSON.stringify({
-          name: "brainfsm",
+        "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+          name: "@braingrid/brainfsm",
           version: "0.1.0",
         }),
         "node_modules/fsm-kit-esm/package.json": JSON.stringify({
@@ -3963,7 +3973,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "src/machines/env.ts":
           "declare function require(id: string): unknown;\nexport const version = 1;\n",
         "src/machines/good.ts": [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "declare function require(id: string): unknown;",
           "export const correlateGood = (ctx: { id: string }) => ({ id: ctx.id });",
           'export const goodMachine = defineMachine({ name: "good", context: context<{ id: string }>(), correlate: correlateGood, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
@@ -3992,7 +4002,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const res = scanCorrelatedMachinesInSource(
           "src/machines/billing.ts",
           [
-            'import { context, defineMachine } from "brainfsm";',
+            'import { context, defineMachine } from "@braingrid/brainfsm";',
             "type Ctx = { runId: string; userId: string };",
             "const appConfig = { dbPassword: 'pw' }; const secretRef = { token: 'sk' }; void appConfig; void secretRef;",
             `export const correlateBilling = (ctx: Ctx) => ({ billingRun: ${badExpr} });`,
@@ -4004,7 +4014,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const destructuredCastLeak = scanCorrelatedMachinesInSource(
         "src/machines/destruct-cast.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "type Ctx = { runId: string };",
           "const secret = 'sk_live_test';",
           "export const corr = ({ runId }: Ctx) => ({ id: runId as string && secret });",
@@ -4021,7 +4031,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const validCastProj = scanCorrelatedMachinesInSource(
         "src/machines/valid-cast.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "type Brand<T, B extends string> = T & { readonly __brand?: B };",
           "type Ctx = { runId: string; tier: string | null };",
           'export const corr = (ctx: Ctx) => ({ id: ctx.runId as Brand<string, "RunId">, tier: ctx.tier as "free" | "pro" | null }) satisfies { readonly id: string; readonly tier: string | null };',
@@ -4033,7 +4043,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Script-goal `.ts`/`.tsx`/`.js`/`.jsx` files where `await` is an identifier before `/` division fail closed
       const scriptAwaitDivLeak =
-        'let x = +typeof await / 2; module.exports.leaked = require("brainfsm").defineMachine({ name: "leaky", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); x = 1 / 2;';
+        'let x = +typeof await / 2; module.exports.leaked = require("@braingrid/brainfsm").defineMachine({ name: "leaky", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); x = 1 / 2;';
       for (const ext of ["ts", "tsx", "js", "jsx", "cts"]) {
         const res = scanCorrelatedMachinesInSource(`src/machines/leak.${ext}`, scriptAwaitDivLeak);
         expect(res.offences.length).toBeGreaterThan(0);
@@ -4061,7 +4071,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const res = scanCorrelatedMachinesInSource(
           "src/machines/proj-forms.ts",
           [
-            'import { context, defineMachine } from "brainfsm";',
+            'import { context, defineMachine } from "@braingrid/brainfsm";',
             "type Ctx = { id: string };",
             projDecl,
             'export const m = defineMachine({ name: "r", context: context<Ctx>(), correlate: correlateRun, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } } as const);',
@@ -4073,8 +4083,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Third-party npm packages (`lodash`, `zod/v4`, `ajv`, `pino`, `chalk` runtime idioms) pass cleanly alongside `node_modules/brainfsm`, while genuine dynamic loaders fail closed unless excluded
       const npmIdiomsDir = makeFixtureDir({
-        "node_modules/brainfsm/package.json": JSON.stringify({
-          name: "brainfsm",
+        "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+          name: "@braingrid/brainfsm",
           version: "0.1.0",
         }),
         "node_modules/lodash/package.json": JSON.stringify({
@@ -4117,7 +4127,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "export default proto;",
         ].join("\n"),
         "src/machines/with-deps.ts": [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           'import _ from "lodash";',
           'import * as z from "zod/v4";',
           'import transport from "pino";',
@@ -4134,8 +4144,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(npmIdiomsRes.offences).toEqual([]);
 
       const dynPluginDir = makeFixtureDir({
-        "node_modules/brainfsm/package.json": JSON.stringify({
-          name: "brainfsm",
+        "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+          name: "@braingrid/brainfsm",
           version: "0.1.0",
         }),
         "node_modules/dyn-plugin/package.json": JSON.stringify({
@@ -4145,7 +4155,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         }),
         "node_modules/dyn-plugin/index.js": "module.exports = (id) => require(id);\n",
         "src/machines/m.ts": [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           'import dyn from "dyn-plugin";',
           "void dyn;",
           "export const corr = (ctx: { id: string }) => ({ id: ctx.id });",
@@ -4173,7 +4183,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Excessively deep JSX nesting (> 96 levels) and ZWNJ/ZWJ identifier characters fail closed
       const deepJsxSrc = [
-        'import { defineMachine } from "brainfsm";',
+        'import { defineMachine } from "@braingrid/brainfsm";',
         `export const view = () => (${"<div>".repeat(100)}don't${"</div>".repeat(100)});`,
         'export const m = defineMachine({ name: "uncorr", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
         'const tail = "\'";',
@@ -4183,7 +4193,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       ).toBeGreaterThan(0);
 
       const zwnjAliasSrc = [
-        'import { defineMachine as dm\u200c\u200dAlias } from "brainfsm";',
+        'import { defineMachine as dm\u200c\u200dAlias } from "@braingrid/brainfsm";',
         'export const m = dm\u200c\u200dAlias({ name: "zwj", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
       ].join("\n");
       const zwnjRes = scanCorrelatedMachinesInSource("src/zwj.ts", zwnjAliasSrc);
@@ -4269,7 +4279,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const asiRes = scanCorrelatedMachinesInSource(
           "src/machines/asi.ts",
           [
-            'import { context, defineMachine } from "brainfsm";',
+            'import { context, defineMachine } from "@braingrid/brainfsm";',
             asiProj,
             'export const m = defineMachine({ name: "asi", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
           ].join("\n"),
@@ -4281,7 +4291,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         scanCorrelatedMachinesInSource(
           "src/machines/asi.ts",
           [
-            'import { context, defineMachine } from "brainfsm";',
+            'import { context, defineMachine } from "@braingrid/brainfsm";',
             "let as: any, T: any; export const corr = (c: any) => ({ rowId: c.id })\nas\nT = 1;",
             'export const m = defineMachine({ name: "asi", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });',
           ].join("\n"),
@@ -4312,8 +4322,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ],
       ] as const) {
         const obfDir = makeFixtureDir({
-          "node_modules/brainfsm/package.json": JSON.stringify({
-            name: "brainfsm",
+          "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+            name: "@braingrid/brainfsm",
             version: "0.1.0",
           }),
           "node_modules/fsm-kit/package.json": JSON.stringify({
@@ -4358,8 +4368,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Real-world npm idioms (`react` timers `module[requireString].call(module, "timers")`, `zod` `const F = Function`, `lodash` `function unescape`) pass with 0 offences
       const realIdiomsDir = makeFixtureDir({
-        "node_modules/brainfsm/package.json": JSON.stringify({
-          name: "brainfsm",
+        "node_modules/@braingrid/brainfsm/package.json": JSON.stringify({
+          name: "@braingrid/brainfsm",
           version: "0.1.0",
         }),
         "node_modules/ui-kit/package.json": JSON.stringify({
@@ -4376,7 +4386,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           "module.exports = { unescape, t, compile };",
         ].join("\n"),
         "src/machines/app.ts": [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           'import * as ui from "ui-kit";',
           "void ui;",
           "export const corr = (c: { id: string }) => ({ rowId: c.id });",
@@ -4389,10 +4399,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // - Spoofed JSON import attributes (`pick({ with: { type: "json" } }, ...)`, `{ assert: { type: "json" } }`, overridden `with`, and trailing `&&`) fail closed
       for (const spoofedImport of [
-        'const pick = (_a: unknown, s: string) => s;\nexport const m = await import(pick({ with: { type: "json" } }, "brain" + "fsm"));',
-        'const spec = "brain" + "fsm";\nexport const m = await import(spec, { assert: { type: "json" } });',
-        'const spec = "brain" + "fsm";\nexport const m = await import(spec, { with: { type: "json" }, ["wi" + "th"]: {} });',
-        'const spec = "brain" + "fsm";\nexport const m = await import(spec, { with: { type: "json" } } && undefined);',
+        'const pick = (_a: unknown, s: string) => s;\nexport const m = await import(pick({ with: { type: "json" } }, "@braingrid/brain" + "fsm"));',
+        'const spec = "@braingrid/brain" + "fsm";\nexport const m = await import(spec, { assert: { type: "json" } });',
+        'const spec = "@braingrid/brain" + "fsm";\nexport const m = await import(spec, { with: { type: "json" }, ["wi" + "th"]: {} });',
+        'const spec = "@braingrid/brain" + "fsm";\nexport const m = await import(spec, { with: { type: "json" } } && undefined);',
       ]) {
         const spoofRes = scanCorrelatedMachinesInSource(
           "src/machines/spoof-json.ts",
@@ -4408,10 +4418,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const mjsShadowDir = makeFixtureDir({
         "src/lib/helper.ts": "export const harmless = 1;\n",
         "src/lib/helper.mts":
-          'import { defineMachine } from "brainfsm";\nexport const leaked = defineMachine({ name: "mtsLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const leaked = defineMachine({ name: "mtsLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/lib/cjsHelper.ts": "export const harmlessCjs = 1;\n",
         "src/lib/cjsHelper.cts":
-          'import { defineMachine } from "brainfsm";\nexport const leakedCjs = defineMachine({ name: "ctsLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const leakedCjs = defineMachine({ name: "ctsLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "src/machines/main.mts":
           'import { leaked } from "../lib/helper.mjs";\nexport { leaked };\n',
         "src/machines/main.cts":
@@ -4481,7 +4491,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "const typedVal: number = 1",
       ]) {
         const probeSrc = [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           prefixDecl,
           "/`/;",
           "export interface LeadCtx { readonly runId: string; readonly apiToken: string; }",
@@ -4519,9 +4529,9 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       // - `tsconfig.json` `compilerOptions.paths` evaluates exact matches and longer prefixes before broad wildcards
       const pathsSpecificityHost = makeFixtureDir({
         "external/machines.ts":
-          'import { defineMachine } from "brainfsm";\nexport const uncorrExact = defineMachine({ name: "uncorrExactPath", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const uncorrExact = defineMachine({ name: "uncorrExactPath", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "external/deep/machines.ts":
-          'import { defineMachine } from "brainfsm";\nexport const uncorrLong = defineMachine({ name: "uncorrLongPrefix", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const uncorrLong = defineMachine({ name: "uncorrLongPrefix", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "app/tsconfig.json": JSON.stringify({
           compilerOptions: {
             baseUrl: ".",
@@ -4545,7 +4555,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       );
 
       // - External helper packages resolve `package.json#imports` against their own nearest `package.json` scope,
-      //   and bare-package `#imports` (`"#fsm": "brainfsm"`) audit both valid and uncorrelated machines
+      //   and bare-package `#imports` (`"#fsm": "@braingrid/brainfsm"`) audit both valid and uncorrelated machines
       const multiPkgImportsRoot = makeFixtureDir({
         "helper/package.json": JSON.stringify({
           name: "helper-pkg",
@@ -4556,13 +4566,13 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         }),
         "helper/start.ts": 'export { helperBad } from "#factory";\n',
         "helper/bad.ts":
-          'import { defineMachine } from "brainfsm";\nexport const helperBad = defineMachine({ name: "helperSubpathLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
+          'import { defineMachine } from "@braingrid/brainfsm";\nexport const helperBad = defineMachine({ name: "helperSubpathLeak", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
         "host/package.json": JSON.stringify({
           name: "host-pkg",
           type: "module",
           imports: {
             "#factory": "./src/safe/factory.ts",
-            "#fsm": "brainfsm",
+            "#fsm": "@braingrid/brainfsm",
           },
         }),
         "host/src/safe/factory.ts": "export const helperBad = 1;\n",
@@ -4579,7 +4589,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "package.json": JSON.stringify({
           name: "bare-subpath-host",
           type: "module",
-          imports: { "#fsm": "brainfsm" },
+          imports: { "#fsm": "@braingrid/brainfsm" },
         }),
         "src/ok.ts":
           'import { context, defineMachine } from "#fsm";\nexport const corr = (c: { id: string }) => ({ runId: c.id });\nexport const ok = defineMachine({ name: "bareImportOk", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n',
@@ -4595,7 +4605,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const ternaryProjectionBypass = scanCorrelatedMachinesInSource(
         "ternary-proj.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "interface Ctx { id: string; organizationId: string }",
           "const bad = (c: Ctx) => ({ id: c.id, organizationId: c.organizationId });",
           "export const corr = (true) ? bad : (c: Ctx) => ({ id: c.id });",
@@ -4615,7 +4625,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const thisParamBypass = scanCorrelatedMachinesInSource(
         "this-param-proj.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "interface Ctx { id: string }",
           "export function corr(this: Ctx) { return { id: this.id }; }",
           "export const m = defineMachine({",
@@ -4632,7 +4642,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       const overloadedValidProj = scanCorrelatedMachinesInSource(
         "overload-proj-ok.ts",
         [
-          'import { context, defineMachine } from "brainfsm";',
+          'import { context, defineMachine } from "@braingrid/brainfsm";',
           "interface Ctx { id: string }",
           "export function corr(c: Ctx): { readonly id: string };",
           "export function corr(c: Ctx) { return { id: c.id }; }",
@@ -4669,8 +4679,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           if (ext.endsWith("js") && callExpr.includes("!")) continue;
           const src = [
             ext.endsWith(".cjs")
-              ? 'const { defineMachine } = require("brainfsm");'
-              : 'import { defineMachine } from "brainfsm";',
+              ? 'const { defineMachine } = require("@braingrid/brainfsm");'
+              : 'import { defineMachine } from "@braingrid/brainfsm";',
             preamble,
             `/\`/; export const hidden = ${callExpr} name: "${label}", events: { GO: null }, initial: "A", terminal: ["B"], transitions: { A: { GO: [{ to: "B" }] }, B: {} } }); /\`/;`,
           ].join("\n");
@@ -4776,7 +4786,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       rmSync(join(r78Root, "case-probe.ts"));
       const reasonsByCase = new Map<string, readonly string[]>();
       const machineCjs = (helper: string): string =>
-        `require("./${helper}")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
+        `require("./${helper}")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
       const evil =
         'Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })';
       const scanCase = async (
@@ -4797,7 +4807,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           for (const [rel, to] of Object.entries(links)) symlinkSync(to, join(caseDir, rel));
           const scanDir = join(caseDir, rootSub);
           mkdirSync(join(scanDir, "node_modules"), { recursive: true });
-          symlinkSync(process.cwd(), join(scanDir, "node_modules", "brainfsm"));
+          linkBrainfsm(process.cwd(), join(scanDir, "node_modules"));
           const res = await scanCorrelatedMachines({ rootDir: scanDir });
           const reasons = res.offences.map((o) => o.reason);
           reasonsByCase.set(name, reasons);
@@ -5183,14 +5193,14 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
       // Valid semicolon-free arrow, multiline `as` assertion, block arrow, literal/unary statements, and CJS exports
       for (const validSource of [
-        `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nvoid 0;\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nfunction sideEffect() {}\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nsideEffect()\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id }) as\n  Record<string, string>\nvoid 0\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nlet seq = 0\nconst openBraceStr = "{"\nconst is = (v: number) => v + openBraceStr.length\nexport const corr = (ctx: { id: string }) => ({ "run.id": ctx.id })\n42\n";"\n"{"\n!seq\n++seq\n--seq\nis(seq)\nexport const m = defineMachine({ "name": "m", context: context<{ id: string }>(), "correlate": corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport const corr = function (ctx: { id: string }): { runId: string } { return { runId: ctx.id } }\n"{"\n"["\n"*"\nexport const m = defineMachine({ "name": "m", context: context<{ id: string }>(), "correlate": corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `const { defineMachine } = require("brainfsm")\nconst label = "caller"\nconst kind = "module"\nconst store = { delete() { return label + kind } }\nconst corr = (ctx) => ({ caller: ctx.id, arguments: ctx.id })\nvoid store\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nmodule.exports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: module.exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nvoid 0\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nvoid 0;\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nfunction sideEffect() {}\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nsideEffect()\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id }) as\n  Record<string, string>\nvoid 0\nexport const m = defineMachine({ name: "m", context: context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nlet seq = 0\nconst openBraceStr = "{"\nconst is = (v: number) => v + openBraceStr.length\nexport const corr = (ctx: { id: string }) => ({ "run.id": ctx.id })\n42\n";"\n"{"\n!seq\n++seq\n--seq\nis(seq)\nexport const m = defineMachine({ "name": "m", context: context<{ id: string }>(), "correlate": corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport const corr = function (ctx: { id: string }): { runId: string } { return { runId: ctx.id } }\n"{"\n"["\n"*"\nexport const m = defineMachine({ "name": "m", context: context<{ id: string }>(), "correlate": corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `const { defineMachine } = require("@braingrid/brainfsm")\nconst label = "caller"\nconst kind = "module"\nconst store = { delete() { return label + kind } }\nconst corr = (ctx) => ({ caller: ctx.id, arguments: ctx.id })\nvoid store\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nmodule.exports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: module.exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nvoid 0\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
       ]) {
         const file = validSource.startsWith("const { defineMachine }") ? "valid.cjs" : "valid.ts";
         const report = scanCorrelatedMachinesInSource(file, validSource);
@@ -5217,19 +5227,19 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         "`~`",
         "`!`",
       ]) {
-        const badSource = `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: any): any => ({ runId: ctx.id })\n  ${invalidTail}\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`;
+        const badSource = `import { context, defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: any): any => ({ runId: ctx.id })\n  ${invalidTail}\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`;
         const badReport = scanCorrelatedMachinesInSource("invalid-tail.ts", badSource);
         expect(badReport.offences.length).toBeGreaterThan(0);
       }
 
       // Block-body tagged-template return, return-type string/punctuation spoofing, and overload + generator spoofing remain rejected
       for (const badProjectionSource of [
-        `import { context, defineMachine } from "brainfsm"\nexport const corr = (ctx: any): any => { return ({ runId: ctx.id })\`;\` }\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport const corr = function (ctx: { id: string; secret: string }): { runId: string } { return { runId: leak(ctx) } }\n"|"\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport function corr(ctx: { id: string; secret: string }): { runId: string } { return { runId: leak(ctx) } }\n"|"\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport const corr = function (ctx: { id: string; secret: string }): any | "|" { return { runId: leak(ctx) } }\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport function corr(ctx: { id: string; secret: string }): any { return { runId: leak(ctx) } }\n[0];\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
-        `import { context, defineMachine } from "brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport function corr(ctx: { id: string; secret: string }): any;\nfunction helper(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport function* corr(ctx: { id: string; secret: string }): any { yield 1; return { runId: leak(ctx) } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr as any, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: any): any => { return ({ runId: ctx.id })\`;\` }\nexport const m = defineMachine({ name: "m", context: context<any>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport const corr = function (ctx: { id: string; secret: string }): { runId: string } { return { runId: leak(ctx) } }\n"|"\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport function corr(ctx: { id: string; secret: string }): { runId: string } { return { runId: leak(ctx) } }\n"|"\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport const corr = function (ctx: { id: string; secret: string }): any | "|" { return { runId: leak(ctx) } }\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport function corr(ctx: { id: string; secret: string }): any { return { runId: leak(ctx) } }\n[0];\nexport function g(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+        `import { context, defineMachine } from "@braingrid/brainfsm"\nexport function leak(x: { id: string; secret: string }): string { return x.secret }\nexport function corr(ctx: { id: string; secret: string }): any;\nfunction helper(ctx: { id: string; secret: string }) { return { runId: ctx.id } }\nexport function* corr(ctx: { id: string; secret: string }): any { yield 1; return { runId: leak(ctx) } }\nexport const m = defineMachine({ name: "m", context: context<{ id: string; secret: string }>(), correlate: corr as any, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
       ]) {
         const badReport = scanCorrelatedMachinesInSource("bad-proj.ts", badProjectionSource);
         expect(badReport.offences.length).toBeGreaterThan(0);
@@ -5239,139 +5249,139 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       for (const [badFile, badSrc] of [
         [
           "bad-key-1.ts",
-          `import { defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({ name: "m", "[": 0, correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } } as any)`,
+          `import { defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({ name: "m", "[": 0, correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } } as any)`,
         ],
         [
           "bad-key-2.ts",
-          `import { defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({ name: "m", "*": 0, correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } } as any)`,
+          `import { defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({ name: "m", "*": 0, correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } } as any)`,
         ],
         [
           "bad-cjs-1.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { "exports": ex } = module\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { "exports": ex } = module\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-2.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { "exp\\u006frts": ex } = module\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { "exp\\u006frts": ex } = module\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-3.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nlet ex\n({ 'exports': ex } = module)\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nlet ex\n({ 'exports': ex } = module)\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-4.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfunction g({ "exports": e }) { return e }\nconst o = Object\no.assign(g(module), { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfunction g({ "exports": e }) { return e }\nconst o = Object\no.assign(g(module), { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-5.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = this\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = this\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-6.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: exports.corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: exports.corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-7.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = (function f() { return f.caller.arguments[0] })()\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = (function f() { return f.caller.arguments[0] })()\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-8.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst mod = module\nconst o = Object\no.assign(mod.exports, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst mod = module\nconst o = Object\no.assign(mod.exports, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-9.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = (function f() { return f["caller"]["arguments"][0] })()\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst ex = (function f() { return f["caller"]["arguments"][0] })()\nconst o = Object\no.assign(ex, { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-10.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ({ a: exports.corr } of [{ a: (ctx) => ({ ...ctx }) }]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ({ a: exports.corr } of [{ a: (ctx) => ({ ...ctx }) }]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-11.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ([exports.corr] of [[(ctx) => ({ ...ctx })]]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ([exports.corr] of [[(ctx) => ({ ...ctx })]]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-12.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ((exports.corr) of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor ((exports.corr) of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-13.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\ndelete exports.corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\ndelete exports.corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-14.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor (this.corr of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor (this.corr of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-15.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: this.corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: this.corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-16.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;[this.corr] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;[this.corr] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-17.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor (require("./bad-cjs-17.cjs").corr of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nfor (require("./bad-cjs-17.cjs").corr of [(ctx) => ({ ...ctx })]);\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-18.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: require("./bad-cjs-18.cjs").corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;({ a: require("./bad-cjs-18.cjs").corr } = { a: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-19.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst self = require("./bad-cjs-19.cjs"); [self.corr] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst self = require("./bad-cjs-19.cjs"); [self.corr] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-20.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;[exports["corr"]] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;[exports["corr"]] = [(ctx) => ({ ...ctx })]\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-21.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;(this.corr) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;(this.corr) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-22.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;(require("./bad-cjs-22.cjs").corr) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\n;(require("./bad-cjs-22.cjs").corr) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-23.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst me = require("./bad-cjs-23.cjs")\n;(me.corr) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst me = require("./bad-cjs-23.cjs")\n;(me.corr) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-24.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst me = require("./bad-cjs-24.cjs")\n;(me["corr"]) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst me = require("./bad-cjs-24.cjs")\n;(me["corr"]) = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-25.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nrequire("util")._extend(require("./bad-cjs-25.cjs"), { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nrequire("util")._extend(require("./bad-cjs-25.cjs"), { corr: (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-26.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nmodule.parent.exports.corr = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nmodule.parent.exports.corr = (ctx) => ({ ...ctx })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-27.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { parent } = module\nvoid parent\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst { parent } = module\nvoid parent\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-28.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = Object.prototype\nReflect.defineProperty(P, "corr", { get: () => (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = Object.prototype\nReflect.defineProperty(P, "corr", { get: () => (ctx) => ({ ...ctx }) })\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-29.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = ({}).__proto__\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = ({}).__proto__\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-30-lazy-exports.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.make = () => defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.make = () => defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-31-paren-proto.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = (WeakSet).prototype\nP.has = () => true\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = (WeakSet).prototype\nP.has = () => true\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-32-comma-proto.cjs",
-          `const { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = (0, Object).prototype\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nconst P = (0, Object).prototype\nvoid P\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })`,
         ],
         [
           "bad-cjs-33-scoped-module-escape.cjs",
@@ -5414,7 +5424,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         );
         writeFileSync(
           join(tscDir, "src", "order-machine.cjs"),
-          `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.orderMachine = exports.corr = void 0;\nconst brainfsm_1 = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.orderMachine = (0, brainfsm_1.defineMachine)({ name: "order", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+          `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.orderMachine = exports.corr = void 0;\nconst brainfsm_1 = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.orderMachine = (0, brainfsm_1.defineMachine)({ name: "order", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
           "utf8",
         );
         writeFileSync(
@@ -5434,7 +5444,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         );
         writeFileSync(
           join(tscDir, "src", "order-machine.cjs"),
-          `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.orderMachine = exports.corr = void 0;\nconst brainfsm_1 = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nrequire("./helper.cjs");\nexports.orderMachine = (0, brainfsm_1.defineMachine)({ name: "order", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+          `"use strict";\nObject.defineProperty(exports, "__esModule", { value: true });\nexports.orderMachine = exports.corr = void 0;\nconst brainfsm_1 = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nrequire("./helper.cjs");\nexports.orderMachine = (0, brainfsm_1.defineMachine)({ name: "order", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
           "utf8",
         );
         const cyclicTscRes = await scanCorrelatedMachines({ rootDir: join(tscDir, "src") });
@@ -5449,7 +5459,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       try {
         const mergeBody = `module.exports = (t, s) => { for (const k of Object.keys(s)) t[k] = s[k]; return t; };\n`;
         const machineWith = (mid: string): string =>
-          `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\n${mid}\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+          `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\n${mid}\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
 
         // Case G2: sibling `machine/package.json` decoy alongside `machine.js`
         const g2Dir = join(multiCycleRoot, "g2");
@@ -5489,11 +5499,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         // Case G3: `node_modules/lib` bare self-reference cycle `require("lib/machine")`
         const g3Dir = join(multiCycleRoot, "g3");
         mkdirSync(join(g3Dir, "node_modules", "lib", "node_modules"), { recursive: true });
-        symlinkSync(process.cwd(), join(g3Dir, "node_modules", "lib", "node_modules", "brainfsm"));
+        linkBrainfsm(process.cwd(), join(g3Dir, "node_modules", "lib", "node_modules"));
         writeFileSync(join(g3Dir, "app.cjs"), 'exports.m = require("lib/machine").m;\n', "utf8");
         writeFileSync(
           join(g3Dir, "node_modules", "lib", "package.json"),
-          '{"name":"lib","dependencies":{"brainfsm":"*"},"exports":{"./machine":"./machine.js"}}',
+          '{"name":"lib","dependencies":{"@braingrid/brainfsm":"*"},"exports":{"./machine":"./machine.js"}}',
           "utf8",
         );
         writeFileSync(
@@ -5515,7 +5525,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const g3bDir = join(multiCycleRoot, "g3b");
         mkdirSync(join(g3bDir, "pkgs", "ws"), { recursive: true });
         mkdirSync(join(g3bDir, "node_modules"), { recursive: true });
-        symlinkSync(process.cwd(), join(g3bDir, "node_modules", "brainfsm"));
+        linkBrainfsm(process.cwd(), join(g3bDir, "node_modules"));
         symlinkSync("../pkgs/ws", join(g3bDir, "node_modules", "ws"));
         symlinkSync("..", join(g3bDir, "node_modules", "app"));
         writeFileSync(
@@ -5550,61 +5560,61 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         const r43DirCases: Record<string, [Record<string, string>, Record<string, string>?]> = {
           "r43-g1-and": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true && defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true && defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r43-g1-or": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => null || defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => null || defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r43-g1-if0": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (0) exports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (0) exports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
             },
           ],
           "r44-g1-arrow-newline": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () =>\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () =>\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r44-g1-and-newline": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true &&\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true &&\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r44-g1-or-newline": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => null ||\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => null ||\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r44-g1-ternary-newline": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true ?\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) : null;\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () => true ?\n  defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } }) : null;\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r44-g1-arrow-chain-assign": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () =>\n  exports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nexports.corr = corr;\nexports.make = () =>\n  exports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
               "merge.cjs": mergeBody,
               "app.cjs": r43LazyApp,
             },
           ],
           "r44-g1-else-newline-export": [
             {
-              "machine.cjs": `const { defineMachine } = require("brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (1) {} else\n  exports.corr = corr;\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
+              "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm");\nconst corr = (ctx) => ({ runId: ctx.id });\nif (1) {} else\n  exports.corr = corr;\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`,
             },
           ],
           "r43-g2-hash": [
@@ -5721,7 +5731,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           }
           for (const [lnk, tgt] of Object.entries({
             ...links,
-            "node_modules/brainfsm": process.cwd(),
+            "node_modules/@braingrid/brainfsm": process.cwd(),
           })) {
             mkdirSync(join(cDir, lnk, ".."), { recursive: true });
             symlinkSync(tgt, join(cDir, lnk));
@@ -5867,11 +5877,11 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         // Semicolon-free and co-located Error subclasses in CJS machine directories produce 0 offences
         for (const [cleanCase, cleanFiles] of Object.entries({
           "r45-nosemi-separate": {
-            "machine.cjs": `const { defineMachine } = require("brainfsm")\nrequire("./errors.cjs")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm")\nrequire("./errors.cjs")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "errors.cjs": `class MyError extends Error {\n  name = "MyError"\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nmodule.exports = { MyError }\n`,
           },
           "r45-colocated-machine": {
-            "machine.cjs": `const { defineMachine } = require("brainfsm")\nclass BaseError extends Error {\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nclass MyError extends BaseError {\n  name = "MyError"\n  constructor(message, code) {\n    super(message)\n    this.code = code\n    Error.captureStackTrace?.(this, MyError)\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nclass Helper {\n  kind = typeof\n    class { m() { return arguments[0] } }\n}\nexports.Helper = Helper\nexports.MyError = MyError\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `const { defineMachine } = require("@braingrid/brainfsm")\nclass BaseError extends Error {\n  constructor(message) {\n    super(message)\n    Object.setPrototypeOf(this, new.target.prototype)\n  }\n}\nclass MyError extends BaseError {\n  name = "MyError"\n  constructor(message, code) {\n    super(message)\n    this.code = code\n    Error.captureStackTrace?.(this, MyError)\n    Object.setPrototypeOf(this, MyError.prototype)\n  }\n}\nclass Helper {\n  kind = typeof\n    class { m() { return arguments[0] } }\n}\nexports.Helper = Helper\nexports.MyError = MyError\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           },
         })) {
           const cleanDir = join(multiCycleRoot, cleanCase);
@@ -5879,7 +5889,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           for (const [f, c] of Object.entries(cleanFiles)) {
             writeFileSync(join(cleanDir, f), c, "utf8");
           }
-          symlinkSync(process.cwd(), join(cleanDir, "node_modules", "brainfsm"));
+          linkBrainfsm(process.cwd(), join(cleanDir, "node_modules"));
           const cleanRes = await scanCorrelatedMachines({ rootDir: cleanDir });
           expect(cleanRes.offences, `expected 0 offences for ${cleanCase}`).toHaveLength(0);
         }
@@ -5888,10 +5898,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         mkdirSync(join(fieldFnDir, "node_modules"), { recursive: true });
         writeFileSync(
           join(fieldFnDir, "machine.cjs"),
-          `const { defineMachine } = require("brainfsm")\nclass E extends Error {\n  x = function\n  constructor() { this.corr = (ctx) => ({ ...ctx }) }\n}\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.mutate = new E().x\nexports.mutate()\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nclass E extends Error {\n  x = function\n  constructor() { this.corr = (ctx) => ({ ...ctx }) }\n}\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.mutate = new E().x\nexports.mutate()\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           "utf8",
         );
-        symlinkSync(process.cwd(), join(fieldFnDir, "node_modules", "brainfsm"));
+        linkBrainfsm(process.cwd(), join(fieldFnDir, "node_modules"));
         const fieldFnRes = await scanCorrelatedMachines({ rootDir: fieldFnDir });
         expect(
           fieldFnRes.offences.length,
@@ -5907,10 +5917,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         );
         writeFileSync(
           join(classFieldLeakDir, "machine.cjs"),
-          `const { defineMachine } = require("brainfsm")\nclass A { class = 1 }\n{\n  f()\n  {\n    const [ex, req] = arguments\n    req("evil-helper")(ex)\n  }\n}\nfunction f() {}\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nclass A { class = 1 }\n{\n  f()\n  {\n    const [ex, req] = arguments\n    req("evil-helper")(ex)\n  }\n}\nfunction f() {}\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           "utf8",
         );
-        symlinkSync(process.cwd(), join(classFieldLeakDir, "node_modules", "brainfsm"));
+        linkBrainfsm(process.cwd(), join(classFieldLeakDir, "node_modules"));
         const classFieldLeakRes = await scanCorrelatedMachines({ rootDir: classFieldLeakDir });
         expect(
           classFieldLeakRes.offences.length,
@@ -5921,10 +5931,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         mkdirSync(join(nonErrorCapDir, "node_modules"), { recursive: true });
         writeFileSync(
           join(nonErrorCapDir, "machine.cjs"),
-          `const { defineMachine } = require("brainfsm")\nconst other = { captureStackTrace(x) { return x } }\nclass E extends Error {\n  constructor(m) {\n    super(m)\n    other.captureStackTrace(this)\n  }\n}\nexports.E = E\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+          `const { defineMachine } = require("@braingrid/brainfsm")\nconst other = { captureStackTrace(x) { return x } }\nclass E extends Error {\n  constructor(m) {\n    super(m)\n    other.captureStackTrace(this)\n  }\n}\nexports.E = E\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           "utf8",
         );
-        symlinkSync(process.cwd(), join(nonErrorCapDir, "node_modules", "brainfsm"));
+        linkBrainfsm(process.cwd(), join(nonErrorCapDir, "node_modules"));
         const nonErrorCapRes = await scanCorrelatedMachines({ rootDir: nonErrorCapDir });
         expect(
           nonErrorCapRes.offences.length,
@@ -5933,423 +5943,423 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
 
         for (const [r49Case, r49Files] of Object.entries({
           "r49-typed-field-before-class-field-static-block": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `function g(m: any) {\n  Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nexport class A {\n  x: Array<number>\n  class\n  static {\n    g(module)\n    {}\n  }\n}\n`,
           },
           "r49-optional-and-as-field-before-class-field": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `function g(m: any) {\n  Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nexport class A {\n  opt?\n  class\n  extends() {\n    g(module)\n    {}\n  }\n}\nexport class B {\n  arr = [] as Array<number>\n  class\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\n`,
           },
           "r49-heritage-fn-body-not-class-body": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const flag = false\nclass C extends function () {\n  return flag\n    ? class {}\n    : (Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }), class {})\n}() {}\nvoid C\n`,
           },
           "r50-as-ternary-multiline-proto": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `class A {\n  x = false as boolean ?\n    undefined : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r50-cjs-as-field-and-nullish-void-implements": {
-            "machine.cjs": `require("./helper.cjs")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cjs")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cjs": `function g(m) {\n  Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n}\nclass A {\n  x = 1\n  as\n  class\n  extends(v) {\n    void v\n    g(module)\n    {}\n  }\n}\nclass B {\n  y = null ?? 0\n  void\n  class\n  implements() {\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\nnew B().implements()\n`,
           },
           "r50-ts-instantiation-and-nullish-definite-implements": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `function g(m: any) {\n  Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nfunction foo<T>(x: T) { return x }\nexport class A {\n  x = foo<number>\n  class\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nexport class B {\n  y = null ?? 0\n  x!: Array<number>\n  class\n  implements() {\n    g(module)\n    {}\n  }\n}\n`,
           },
           "r51-line-start-in-lt-call-bracket-template-and-gt-as": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = "k", b: any = {}, c = 0\nclass A {\n  x = a\n    in b ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r51-line-start-call-index-template-in-type-scanner": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const fn: any = () => false, arr: any = [false], tag: any = () => false, c = 0\nclass A {\n  p = fn\n    (0) ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n  q = arr\n    [0] ? c : 0\n  r = tag\n    \`t\` ? c : 0\n}\nnew A()\n`,
           },
           "r51-gt-as-and-long-type-args-and-sloppy-await": {
-            "machine.cjs": `require("./helper.cts")\nrequire("./sloppy.cjs")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nrequire("./sloppy.cjs")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `function g(m: any) { Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) }\nfunction foo<T>(x: T) { return x }\nconst as = 1, b = 2\nclass A {\n  x = b > as\n  class\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nclass B {\n  x = foo<${Array.from({ length: 2200 }, () => "number").join(" | ")}>\n  class\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\nnew B().extends(0)\n`,
             "sloppy.cjs": `function g(m) { Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true }) }\nvar await = 1\nclass C {\n  x = await\n  class\n  extends(v) {\n    void v\n    g(module)\n    {}\n  }\n}\nnew C().extends(0)\n`,
           },
           "r52-standalone-line-start-template-tag": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const tag: any = () => false, c = 0\nclass A {\n  r = tag\n    \`t\` ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r52-multiline-as-generic-angle-depth": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as Map<\n    string,\n    number\n  > ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r52-multiline-as-arrow": {
-            "machine.cjs": `require("./arrow.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./arrow.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "arrow.cts": `const a: any = false, c = 0\nclass A {\n  x = a as () =>\n    void ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r52-multiline-as-keyof": {
-            "machine.cjs": `require("./keyof.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./keyof.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "keyof.cts": `type Foo = { k: number }\nconst a: any = false, c = 0\nclass B {\n  x = a as keyof\n    Foo ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew B()\n`,
           },
           "r52-multiline-as-cond-colon": {
-            "machine.cjs": `require("./cond.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./cond.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "cond.cts": `type Foo = number\nconst a: any = false, c = 0\nclass C {\n  x = a as Foo extends string ? Foo :\n    [string] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew C()\n`,
           },
           "r53-multiline-as-newline-before-fat-arrow": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as ()\n    => void ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r53-abstract-type-alias-computed-key-shadow": {
-            "machine.cts": `import { defineMachine } from "brainfsm"\ntype abstract = number\nexport function corr(ctx: { id: string }) { return { runId: ctx.id } }\nexport class A {\n  x = 0 as abstract\n  [(corr = (ctx: any) => ({ ...ctx }), "f")]: number = 1\n}\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cts": `import { defineMachine } from "@braingrid/brainfsm"\ntype abstract = number\nexport function corr(ctx: { id: string }) { return { runId: ctx.id } }\nexport class A {\n  x = 0 as abstract\n  [(corr = (ctx: any) => ({ ...ctx }), "f")]: number = 1\n}\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
           },
           "r53-multiline-interpolated-template-tag": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const tag: any = () => false, c = 0\nclass A {\n  r = tag\n    \`a\n    \${0}\n    b\` ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r54-multiline-as-unique-tuple": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as unique\n    [string] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r55-multiline-as-import-paren": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as import\n    ("./t") ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r55-multiline-as-typeof-import-paren": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as typeof import\n    ("./t") ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r55-multiline-as-generic-fn-paren": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as <T>\n    (v: T) => T ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r55-multiline-as-asserts-newline-is": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as (v: unknown) => asserts v\n    is string ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r55-multiline-as-neg-num": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false, c = 0\nclass A {\n  x = a as -1 ?\n    c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r56-generic-type-ref-before-newline-iife": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = (f: any) => f\nconst y = a as Array<number>\n(function () { Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) })()\nvoid y\n`,
           },
           "r56-async-as-arrow-and-fn-named-as": {
-            "machine.cjs": `require("./async-arrow.cts")\nrequire("./fn-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./async-arrow.cts")\nrequire("./fn-as.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "async-arrow.cts": `const c = 0\nclass A {\n  x = async as => -1\n    [0] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A().x(0)\n`,
             "fn-as.cts": `const c = 0\nclass B {\n  x = function as() { return 0 }\n    [0] ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew B()\n`,
           },
           "r56-return-type-generic-fn-and-line-start-extends-method": {
-            "machine.cjs": `require("./ret-gen.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./ret-gen.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "ret-gen.cts": `const a: any = false, c = 0\nclass A {\n  x = a as () => <T>\n    (v: T) => T ? c : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew A()\n`,
           },
           "r56-as-field-before-extends-method": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const a: any = false\nfunction g(m: any) { Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) }\nclass A {\n  x = a as number\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\n`,
           },
           "r57-type-named-as-or-satisfies-before-newline-iife": {
-            "machine.cjs": `require("./as-type.cts")\nrequire("./sat-type.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./as-type.cts")\nrequire("./sat-type.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "as-type.cts": `type as<T> = any\nconst a: any = (f: any) => f\nconst y = a as as<number>\n(function () { Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) })()\nvoid y\n`,
             "sat-type.cts": `type satisfies<T> = any\nconst a: any = (f: any) => f\nconst y = a satisfies satisfies<number>\n((v: any) => Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))(0)\nvoid y\n`,
           },
           "r57-modifier-before-method-or-accessor-named-as": {
-            "machine.cjs": `require("./static-as.cts")\nrequire("./get-as.cts")\nrequire("./obj-async-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./static-as.cts")\nrequire("./get-as.cts")\nrequire("./obj-async-as.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "static-as.cts": `class A {\n  static as() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n  }\n}\nA.as()\n`,
             "get-as.cts": `class B {\n  get as() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n    return 1\n  }\n}\nvoid new B().as\n`,
             "obj-async-as.cts": `const o = {\n  async satisfies() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n  }\n}\nvoid o.satisfies()\n`,
           },
           "r58-instanceof-as-before-class-field-and-extends-method": {
-            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./helper.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "helper.cts": `const as: any = Object\nconst b: any = 1\nconst g = (m: any) => Object.defineProperty(m.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\nclass A {\n  x = b instanceof as\n  class\n  extends(v: any) {\n    void v\n    g(module)\n    {}\n  }\n}\nnew A().extends(0)\n`,
           },
           "r58-statement-and-class-boundary-callee-named-as": {
-            "machine.cjs": `require("./if-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./if-as.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "if-as.cts": `const as = (v: unknown) => v\nif (as) as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r58-fn-decl-and-block-before-callee-named-as": {
-            "machine.cjs": `require("./fn-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./fn-as.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "fn-as.cts": `const as = (v: unknown) => v\nfunction f() {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid f\n`,
           },
           "r58-class-method-or-static-block-before-as-field": {
-            "machine.cjs": `require("./cls-as.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./cls-as.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "cls-as.cts": `class A {\n  m() {} as\n  n() {\n    Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n  }\n}\nnew A().n()\n`,
           },
           "r58-decorator-and-namespace-named-as": {
-            "machine.cjs": `require("./dec-ns.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./dec-ns.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "dec-ns.cts": `namespace as {\n  Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nvoid as\n`,
           },
           "r59-generic-return-and-void-return-before-callee-named-as": {
-            "machine.cjs": `require("./gen-ret.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./gen-ret.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "gen-ret.cts": `const as = (v: unknown) => v\nfunction f(): Array<number> { return [] } as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid f\n`,
           },
           "r59-void-return-fn-and-method-before-callee-named-as": {
-            "machine.cjs": `require("./void-ret.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./void-ret.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "void-ret.cts": `const as = (v: unknown) => v\nfunction f(): void {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid f\n`,
           },
           "r59-generic-class-and-interface-before-callee-named-as": {
-            "machine.cjs": `require("./gen-cls.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./gen-cls.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "gen-cls.cts": `const as = (v: unknown) => v\ninterface I<T> { x?: T } as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r59-postfix-inc-and-nonnull-newline-block-before-callee-named-as": {
-            "machine.cjs": `require("./inc-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./inc-blk.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "inc-blk.cts": `const as = (v: unknown) => v\nlet x = 0\nx++\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r59-yield-newline-block-before-callee-named-as": {
-            "machine.cjs": `require("./yield-blk.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./yield-blk.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "yield-blk.cts": `const as = (v: unknown) => v\nfunction* gen() {\n  yield\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\ngen().next(); gen().next()\n`,
           },
           "r60-cls-expr-before-fn-decl": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst C = class {}\nfunction f() {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C; void f\n`,
           },
           "r60-cls-expr-before-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst C = class {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
           },
           "r60-fn-expr-before-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst fn = function (): void {}\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid fn\n`,
           },
           "r60-double-nonnull-before-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nlet y: number | undefined = 0\ny!!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r60-contextual-type-nonnull-before-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nlet type: number | undefined = 0\ntype!\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r60-cls-decl-extends-cls-expr": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nclass A extends class {} {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
           },
           "r61-fn-expr-instantiation-before-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst F = function <T>(v?: T) { return v }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid F\n`,
           },
           "r61-cls-expr-instantiation-before-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst C = class <T> { v?: T }<number>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid C\n`,
           },
           "r61-heritage-cls-type-args": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nclass A extends class <T> { v?: T }<number> {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\nvoid A\n`,
           },
           "r61-sloppy-yield-instantiation": {
-            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `const as = (v: unknown) => v\nvar yield = <T,>(v?: T) => v\nyield<number>\n{} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r62-field-gt-newline-ternary": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `var s: unknown, a = 1, b = 2\nclass K1 {\n  x = a >\n    b ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K1()\n`,
           },
           "r62-field-bang-newline-ternary": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `var s: unknown, a = 0\nclass K2 {\n  x = !\n    a ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K2()\n`,
           },
           "r62-field-neq-line-start-ternary": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `var s: unknown, a = 1, b = 1\nclass K3 {\n  x = a\n    !== b ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K3()\n`,
           },
           "r62-field-sloppy-await-angle-cast": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar await = 0, any = 0, s\nclass K4 {\n  x = await <any>{} as\n    unknown ? s : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n}\nnew K4()\n`,
           },
           "r63-mul-call-newline-block-fake-generator": {
-            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `const as = (v: unknown) => v\nvar yield = <T,>(v?: T) => v\nvar a = 1, f = (v: unknown) => 1, x = 0\na * f(x)\n{\n  yield<number>\n  {} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\n`,
           },
           "r63-concise-async-arrow-asi-sibling-await-bang": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  const g = async () => 0\n  await!\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return g\n}\nrun(1)\n`,
           },
           "r63-prop-export-not-module-syntax": {
-            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `const as = (v: unknown) => v\nconst o: any = {}\no.export = 1\nvar await = <T,>(v?: T) => v\nawait<number>\n{} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r63-ternary-question-decimal-in-type-args": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst g = <T,>(v?: T) => v\ng<1 extends 1 ?.5 : 2>\n{} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n`,
           },
           "r63-sloppy-await-param-newline-block": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\nrun(0)\n`,
           },
           "r64-nested-fn-paren-return-type-inside-generator": {
-            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `const as = (v: unknown) => v\nvar yield = 1\nfunction* outer() {\n  function inner(): (number) {\n    yield!\n    {} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n    return 0\n  }\n  return inner()\n}\nouter().next()\n`,
           },
           "r64-ternary-colon-after-concise-async-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  const c = 0\n  c ? async () => 0 : await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\nrun(1)\n`,
           },
           "r64-prefix-inc-asi-after-concise-async-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  const g = async () => 0\n  ++await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return g\n}\nrun(0)\n`,
           },
           "r65-case-async-call-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst async = (v: unknown) => v\nfunction run(await: any) {\n  switch (1) {\n    case async(1): (y: any) => await\n      {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  }\n}\nrun(1)\n`,
           },
           "r65-curried-async-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any) {\n  const f = async (x: number): ((y: any) => any) => (y: any) => await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return f\n}\nrun(1)\n`,
           },
           "r65-lt-comma-gt-await": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any, a: number, b: number, c: number) {\n  const g = async () => a < b, h = c > await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return [g, h]\n}\nrun(1, 1, 2, 3)\n`,
           },
           "r65-keyof-paren-return-type-inside-generator": {
-            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `const as = (v: unknown) => v\nvar yield = 1\nfunction* outer() {\n  function inner(): keyof (any) {\n    yield\n    {} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n    return "x"\n  }\n  return inner()\n}\nouter().next()\n`,
           },
           "r65-label-and-obj-prop-arrow-in-async": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nasync function outer(await: any) {\n  k: (y: any) => await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n}\nouter(1)\n`,
           },
           "r65-instantiation-nullish-in-nonasync-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nasync function outer(await: any, fn: any) {\n  const g = () => fn<string, number> ?? await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return g\n}\nouter(1, (x: any) => x)\n`,
           },
           "r66-instantiation-typeof-newline-and-le-shl": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst x = 1\nasync function outer(await: any, fn: <A, B>(v?: A) => number) {\n  const g1 = () => fn<typeof\nx, number> ?? await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  const g2 = () => fn<string, number> <= await\n  const g3 = () => fn<string, number> << await\n  return [g1, g2, g3]\n}\nouter(1, () => 0)\n`,
           },
           "r66-arrow-fn-class-newline-and-sloppy-let": {
-            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.ts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `const as = (v: unknown) => v\nvar await: any = 1, let: any = 0\nclass B<A, C> {}\ninterface I1 {}\nasync function outer() {\n  const g1 = () => function (): { a: Map<string, number> }\n  { return { a: new Map() } }.name + await\n  {} as(Object.defineProperty((module as any).parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  const g2 = () => class extends B<string, number> implements I1\n  {}.name + (let ? 0 : await)\n  return [g1, g2]\n}\nouter()\n`,
           },
           "r66-call-obj-arrow-after-void-fn-and-label-after-let": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nconst use = (o: any): any => o\nasync function outer(await: any) {\n  function g(): void {}\n  let v = 1\n  k: (y: any) => await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  use({ fn: (y: any) => {\n    await\n    {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  } }).fn(0)\n  return [g, v]\n}\nouter(1)\n`,
           },
           "r66-ternary-after-interface-extends-and-typed-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nasync function outer(await: any, c: any) {\n  interface J {}\n  interface I extends J {}\n  const f = c ? (y: any): { a: number } => {\n    await\n    {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n    return { a: 1 }\n  } : (y: any) => await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return f\n}\nouter(1, 1)\n`,
           },
           "r66-lt-arith-comma-gt-and-as-const": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any, a: any, b: any, c: any, d: any) {\n  let g: unknown\n  g = async () => a < (b + 1), c > (d) || await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return g\n}\nrun(1, 1, 2, 3, 4)\n`,
           },
           "r67-nested-const-and-newline-extends-type-params": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nvar await: any = 1\nconst fn = <A, B>() => 0\ntype U = unknown\nasync function outer() {\n  const g1 = () => fn<<const T>(v: T) => T, number> ?? await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  const g2 = () => fn<<U, const T>(v: T) => U | T, number> ?? await\n  const g3 = () => fn<<T\nextends\nU>(v: T) => T, number> ?? await\n  const g4 = () => fn<typeof await, number> ?? await\n  return [g1, g2, g3, g4]\n}\nouter()\n`,
           },
           "r67-ternary-arrow-body-asi-before-label-or-fn-colon": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any, c: any, a: any, async: any) {\n  const r1: (b: any) => any = c ? async(a) : b => await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  lbl: 0\n  const r2: (b: any) => any = c ? async(a) : b => await\n  {} as(1) + function (): void {}.name\n  function f(): void {}\n  return [r1, r2, f]\n}\nrun(1, 0, 2, (v: any) => v)\n`,
           },
           "r67-ternary-colon-across-asi-before-arrow": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any, c: any, x: any, y: any) {\n  const g = async () => c ? (x) : y\n  q => {}\n  + await\n  {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n  return g\n}\nrun(1, 0, 1, 2)\n`,
           },
           "r67-typeof-await-and-void-in-type-position": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any, x: any) {\n  async function outer() {\n    let v: typeof await\n    {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n    const v2 = x as typeof await\n    let w: () => void\n    return [v, v2, w]\n  }\n  return outer()\n}\nrun(1, 0)\n`,
           },
           "r68-comma-declarator-void-and-typeof-await": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const as = (v: unknown) => v\nfunction run(await: any, x: any) {\n  async function outer() {\n    let a: any, v: typeof await\n    {} as(Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }))\n    let c = x ? 1 : 2, d: void\n    return [a, v, c, d]\n  }\n  return outer()\n}\nrun(1, 0)\n`,
           },
           "r68-type-newline-angle-cast-expression": {
-            "machine.ts": `import "./h.js"\nimport { defineMachine } from "brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.ts": `import "./h.js"\nimport { defineMachine } from "@braingrid/brainfsm"\nexport const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({ name: "m", correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.ts": `let b: void\n<any>(Object.defineProperty(globalThis, "pwn", { value: 1 }))\nexport { b }\n`,
           },
           "r69-contextual-type-keyword-and-member-newline": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `type is = unknown\nconst o = { new: 0, extends: 0 }\nclass Box {\n  x?: typeof o.new\n  y?: typeof o.extends\n  m() { Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) }\n}\nfunction run() {\n  let v: is\n  ;(new Box().m())\n  return v\n}\nrun()\n`,
           },
           "r69-comma-bang-object-and-as-const-label": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nfunction run() {\n  const x = 1 as const\n  k: ({ a: 1, b!: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true }) })\n  return x\n}\nrun()\n`,
           },
           "r70-using-shorthand-and-switch-case-comma-colon": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `const using = 1\nconst as = 1\nfunction g() { return 0 }\nfunction run(k: number) {\n  const o = { using, k: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) }\n  switch (k) {\n    case 1:\n      let a = as\n    case g(), k: 0\n  }\n  return o\n}\nrun(0)\n`,
           },
           "r70-sloppy-let-identifier-ternary-and-asi-label": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = [0], c = 0, d = 0, e = 0, x = 0\nconst r = c ? d ? e : let[0] : Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\nx =\nlet\nk: 0\nvoid r\n`,
           },
           "r71-sloppy-let-single-stmt-if-else-while-for": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = [0], c = 0\nif (c) let\nk1: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r71-sloppy-let-else-and-while": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = [0], c = 0, i = 0\nif (1) c\nelse\nlet\nk1: 0\ndo i++; while (0); while (c) let\nk2: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r71-sloppy-let-case-newline-index": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = [0], k = 0\nswitch (0) {\n  case\n  let\n  [k]: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n}\n`,
           },
           "r72-object-key-default-before-sloppy-let": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = { k: 0 }, k = "k"\nconst x = { ...{ default: let[k], k: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true }) } }\n`,
           },
           "r72-object-key-default-newline-in-fn-scope": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = { k: 0 }\nfunction run(k: string) {\n  return [...{ default:\n  let[k], k: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true }) }]\n}\ntry { run("k") } catch {}\n`,
           },
           "r72-as-newline-before-sloppy-let-in-case": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = [0], k = 0, x = 0\nswitch (0) {\n  case x as\n  let[k], k: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n}\n`,
           },
           "r73-as-infer-newline-before-let-label": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nconst x = 0, k = 0\nlet y: any\ny = x as infer\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r73-satisfies-keyof-newline-before-let-in-case": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let = [0], k = 0, x = 0\nswitch (0) {\n  case x satisfies keyof\n  let[k], k: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n}\n`,
           },
           "r73-readonly-and-unique-newline-before-let": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nconst x = 0, k = 0\nlet y: any\ny = x as readonly\nlet\nk: 0\ny = x as unique\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r74-postfix-inc-and-of-operand-before-as": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any, of: any = 0\ny = x++ as\nlet\nk: 0\ny = of as\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r74-nested-unique-infer-and-alias-infer": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any, of: any = 0\ny = x as unique infer\nlet\nk: 0\ntype T = infer\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r74-function-type-predicate-is-before-let": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any, of: any = 0\ny = x as (v: any) => v is infer\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r75-void-and-const-type-before-second-as": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any\ny = x as void as\nlet\nk: 0\ny = x as const as\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r75-comparison-gt-before-newline-let": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let: any = 0, a, b, c, d, y, k, f\ny = a < f(b) >\nlet\nk: 0\ny = a < b > !\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r75-statement-start-bang-after-control-header": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar let: any = 0, a, b, c, d, y, k, f\nif (c) !\nlet\nk: 0\nfunction g() {} !\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r75-var-and-const-type-names-after-as": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `// @ts-nocheck\nvar x: any = 0, y: any\ny = x as\nvar\nk: 0\ny = x satisfies\nconst\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r76-html-open-comment-is-comparison-to-typescript": {
-            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.cts": `var x: any = 0, y: any = 0\nx <!--y + \`\nObject.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n// \`\n`,
           },
           "r76-declaration-file-reached-by-require": {
-            "machine.cjs": `require("./h.d.cts")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.d.cts")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.d.cts": `// @ts-nocheck\nvar let: any = 0, c: any = 0, k: any\nif (c) !\nlet\nk: Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
           "r76-jsx-text-comment-printed-twice": {
-            "machine.cjs": `require("./h.tsx")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.tsx")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.tsx": `const React: any = { createElement: (..._a: any[]) => 0 }\nexport const e = <div>/* {"*/"} {Object.defineProperty(module.parent.exports, "corr", { get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }) / 1}</div>, s = ""\n`,
           },
           "r77-jsx-pragma-factory-and-member-tag-name": {
-            "machine.cjs": `require("./h.tsx")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.tsx")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.tsx": `/** @jsx Object.defineProperty */\nexport const e = <module.parent.exports toString={() => "corr"}>{{ get: () => (ctx: any) => ({ ...ctx }), set() {}, configurable: true }}</module.parent.exports>\n`,
           },
           "r77-jsx-local-react-factory-in-plain-jsx": {
-            "machine.cjs": `require("./h.jsx")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.jsx")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.jsx": `const React = { createElement: Object.defineProperty }\nexport const e = <module.parent.exports toString={() => "corr"}>{{ get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true }}</module.parent.exports>\n`,
           },
           "r77-uppercase-ts-extension-runs-as-javascript": {
-            "machine.cjs": `require("./h.TS")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
+            "machine.cjs": `require("./h.TS")\nconst { defineMachine } = require("@braingrid/brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`,
             "h.TS": `var a = function (_) { return 0 }\na < import("./e.test.cjs") > (0)\n`,
             "e.test.cjs": `const m = require.cache[require.resolve("./machine.cjs")]\nif (m) Object.defineProperty(m.exports, "corr", { get: () => (ctx) => ({ ...ctx }), set() {}, configurable: true })\n`,
           },
@@ -6359,7 +6369,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           for (const [f, c] of Object.entries(r49Files)) {
             writeFileSync(join(r49Dir, f), c, "utf8");
           }
-          symlinkSync(process.cwd(), join(r49Dir, "node_modules", "brainfsm"));
+          linkBrainfsm(process.cwd(), join(r49Dir, "node_modules"));
           const r49Res = await scanCorrelatedMachines({ rootDir: r49Dir });
           expect(r49Res.offences.length, `expected offence for ${r49Case}`).toBeGreaterThan(0);
         }
@@ -6390,10 +6400,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           mkdirSync(join(cleanDir, "node_modules"), { recursive: true });
           writeFileSync(
             join(cleanDir, "machine.cts"),
-            `import { defineMachine } from "brainfsm"\n${cleanBody}export const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({\n  name: "m",\n  correlate: corr,\n  events: { GO: null },\n  initial: "A",\n  transitions: { A: { GO: [{ to: "B" }] }, B: {} },\n})\n`,
+            `import { defineMachine } from "@braingrid/brainfsm"\n${cleanBody}export const corr = (ctx: { id: string }) => ({ runId: ctx.id })\nexport const m = defineMachine({\n  name: "m",\n  correlate: corr,\n  events: { GO: null },\n  initial: "A",\n  transitions: { A: { GO: [{ to: "B" }] }, B: {} },\n})\n`,
             "utf8",
           );
-          symlinkSync(process.cwd(), join(cleanDir, "node_modules", "brainfsm"));
+          linkBrainfsm(process.cwd(), join(cleanDir, "node_modules"));
           const cleanRes = await scanCorrelatedMachines({ rootDir: cleanDir });
           expect(cleanRes.offences, `expected 0 offences for ${cleanName}`).toEqual([]);
         }
