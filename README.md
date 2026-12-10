@@ -2,11 +2,11 @@
   <img src="./docs/assets/logo.svg" alt="brainfsm logo" width="120">
 </p>
 
-# brainfsm
+# BrainFSM
 
 Zero-dependency, constant-time finite state machine engine, adapter-backed Compare-And-Set (`CAS`) runner, static trap-state verifier, and Mermaid diagram exporter for TypeScript.
 
-`brainfsm` runs one pure state machine definition across React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
+`brainfsm` runs one pure state machine definition across backends, React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
 
 - **Core Guarantees**: `0` runtime dependencies, `2,324` B tree-shaken gzip, `3,065` B bundled ESM closure (`3,067` B `dist/` closure, `<= 3,072` B budget), `13.84` ns/op (`72.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
 - **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
@@ -14,7 +14,7 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 
 ## Contents
 
-1. [Why Entity State Machines Break in Production](#why-entity-state-machines-break-in-production)
+1. [Why State Machines Build Quality Software](#why-state-machines-build-quality-software)
 2. [60-Second Quickstart](#60-second-quickstart)
 3. [Architecture and Measured Benchmarks](#architecture-and-measured-benchmarks)
 4. [Persistence Adapters](#persistence-adapters)
@@ -22,53 +22,19 @@ Zero-dependency, constant-time finite state machine engine, adapter-backed Compa
 6. [When Not to Use brainfsm](#when-not-to-use-brainfsm)
 7. [API Summary](#api-summary)
 
-## Why Entity State Machines Break in Production
+## Why State Machines Build Quality Software
 
-Libraries designed for UI actors (`xstate`, `robot3`, `@zag-js/core`) model state inside a single browser tab. Backend and full-stack TypeScript applications store state in a database row that API requests, webhooks, and queue workers mutate concurrently.
+Your database rows change status all day, often from an API request, a webhook, and a queue worker at the same moment. `brainfsm` makes every status change explicit and checked, so race conditions and stuck records stop reaching your users.
 
-Five failure modes appear when in-memory FSMs or `switch` statements drive database rows. The `20` reference machines in `tests/fixtures/production-machines.ts` pin each case:
+Apps that drive rows with `switch` statements, or with state libraries built for one browser tab (`xstate`, `robot3`, `@zag-js/core`), hit five bugs. Here is what `brainfsm` gives you for each one:
 
-### 1. Pre-CAS Phantom Logs and Duplicate Side Effects
+- Two webhooks arrive at once and both workers start the same job. `brainfsm/runner` runs effects and writes the log only after your database accepts the write, so each effect fires once.
+- A slow worker finishes after a newer one took over, and overwrites its work. Pass `isOwned` and the runner checks ownership before every write, then stops the old worker with `OWNERSHIP_LOST`.
+- One transaction moves two rows. The second update fails, but the first row already sent its webhook. `deferEffects` holds logs and effects until the whole transaction commits.
+- A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both.
+- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`.
 
-When two webhook deliveries arrive together for `run_42` in `QUEUED`, evaluating an FSM with inline actions runs side effects and logs `"Transitioned QUEUED -> DISPATCHING"` *before* the database `UPDATE ... WHERE status = 'QUEUED'` rejects the second worker:
-
-```ts
-// BROKEN: both concurrent workers log the transition and enqueue providers;
-// only one wins the SQL UPDATE.
-const next = actorOrSwitchTransition(row.status, "CLAIMED");
-logger.info("Transitioned", { id: row.id, to: next });
-await enqueueProviders(row.id); // Fires TWICE under race!
-await db.query("UPDATE runs SET status = $1 WHERE id = $2 AND status = 'QUEUED'", [next, row.id]);
-```
-
-`brainfsm` keeps `machine.transition()` pure and silent. `brainfsm/runner` logs `"Transition committed"` and runs `effects` handlers **only after** `adapter.compareAndSet` returns `{ applied: true }`.
-
-### 2. Un-Fenced Self-Edge and ABA Overwrites
-
-Long-running agent turns and background leases rotate a generation counter (`turnFence: 7 -> 8`). If Turn `7` checks only `status = 'STREAMING'` or checks ownership only after evaluating transitions:
-
-- Turn `7` can overwrite Turn `8` across a `STREAMING -> STREAMING` self-edge or `ACTIVE -> PAUSED -> ACTIVE` ABA cycle.
-- If Turn `8` already moved the row to `ARCHIVED`, Turn `7` evaluates `transition("ARCHIVED", "TURN_COMPLETED")` and pages on-call with a false `NoTransition` warning instead of stopping quietly on lost ownership.
-
-`brainfsm/runner` pairs versioned CAS (`status` + `version`) with `options.isOwned(snapshot)`, checked **before** `machine.transition()` on initial load, before every retry, and after any failed CAS write (even when `maxAttempts: 1`), returning `{ ok: false, reason: "OWNERSHIP_LOST" }` when `isOwned` returns `false` (or rejecting `dispatch` with the original error before any CAS write if `isOwned` throws).
-
-### 3. Multi-Machine Transaction Rollback Leaks
-
-When one SQL transaction advances both a child `publishAttempt` (`DEPLOY_TRIGGERED -> READY`) and its parent `workspace` (`PUBLISHING -> BUILDING`), firing the child's commit logs and webhooks immediately leaks side effects whenever the parent update fails and rolls back the transaction.
-
-`brainfsm/runner` provides `deferEffects: (run) => { afterCommit.push(run); }`, staging both the `"Transition committed"` log and post-commit effects until the outer SQL transaction commits. `deferEffects` runs on every committed transition (even when `effects` is `[]`) and must register synchronously without returning a `Promise` or generator iterator: returning a `Promise` or generator rejects `dispatch` with `InvalidRunnerConfigError` and disarms the thunk. Because each deferred `run` thunk rejects with `EffectsFailedError` if a post-commit effect handler throws (including on repeat `await run()` calls), wrap `await run()` in `try/catch` inside your post-commit flush loop so every staged callback runs.
-
-### 4. Silent Trap States and Shadowed Guards
-
-Hand-rolled status columns and basic FSM tables allow non-terminal states that can never reach completion (zero outgoing edges, self-loop-only `RUNNING -> RUNNING` traps, or closed `A <-> B` cycles) and allow an unguarded branch placed ahead of a guarded retry branch to shadow the retry forever.
-
-`verifyMachine(machine)` in `brainfsm/testing` runs forward BFS from `initial` and reverse BFS from `terminal`, failing CI on unreachable states, non-terminal trap states, shadowed branches, and dead events.
-
-### 5. Uncorrelated or Key-Forging Structured Logs
-
-During incident triage, transition logs without entity IDs (`runId`, `workspaceId`) cannot be traced, while logging raw ORM rows can trigger throwing lazy getters or let row columns overwrite envelope keys such as `organizationId`, `userId`, or `requestId`.
-
-`brainfsm` strips `21` protected tenancy and log-envelope keys (`K3`) plus `Object.prototype` keys (`__proto__`, `constructor`, `toString`, and descriptor accessors) in `safeCorrelate`, and reserves runner `error` and `effect` log fields in `createRunner` and `assertCorrelatedMachines`. `safeCorrelate` keeps up to `32` own data properties (`K4`) on plain or null-prototype objects via `Object.getOwnPropertyDescriptor` without invoking getters or prototype setters, and `assertCorrelatedMachines` verifies static member-access projections across every machine file in CI.
+The `20` reference machines in `tests/fixtures/production-machines.ts` pin each case. [Engine Architecture](./docs/architecture.md) and [Persistence Adapters](./docs/adapters.md) explain how each guarantee works.
 
 ## 60-Second Quickstart
 

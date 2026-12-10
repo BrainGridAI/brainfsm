@@ -1012,12 +1012,26 @@ export const r = createRunner(m, {
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
 
-    // 5 production failure modes
-    expect(readme).toContain("### 1. Pre-CAS Phantom Logs and Duplicate Side Effects");
-    expect(readme).toContain("### 2. Un-Fenced Self-Edge and ABA Overwrites");
-    expect(readme).toContain("### 3. Multi-Machine Transaction Rollback Leaks");
-    expect(readme).toContain("### 4. Silent Trap States and Shadowed Guards");
-    expect(readme).toContain("### 5. Uncorrelated or Key-Forging Structured Logs");
+    // 5 production failure modes: one bullet each, in order, naming the brainfsm mechanism that closes it
+    const whyHeading = "## Why State Machines Build Quality Software";
+    expect(readme).toContain(whyHeading);
+    const whyStart = readme.indexOf(whyHeading) + whyHeading.length;
+    const whySection = readme.slice(whyStart, readme.indexOf("\n## ", whyStart));
+    const whyBullets = whySection.split("\n").filter((line) => line.startsWith("- "));
+    expect(whyBullets).toHaveLength(5);
+    const whyMechanisms = [
+      ["both workers start the same job", "only after your database accepts the write"],
+      ["after a newer one took over", "`isOwned`", "`OWNERSHIP_LOST`"],
+      ["The second update fails", "`deferEffects`"],
+      ["(a trap state)", "(a shadowed guard)", "`verifyMachine`"],
+      ["without the entity ID", "the `21` protected fields"],
+    ];
+    whyMechanisms.forEach((needles, i) => {
+      for (const needle of needles) expect(whyBullets[i]).toContain(needle);
+    });
+    expect(whySection).toContain(
+      "The `20` reference machines in `tests/fixtures/production-machines.ts` pin each case.",
+    );
 
     // 60-second quickstart covering defineMachine, can/validEvents, createRunner + isOwned, verifyMachine + assertCorrelatedMachines, and toMermaid
     expect(readme).toContain("## 60-Second Quickstart");
