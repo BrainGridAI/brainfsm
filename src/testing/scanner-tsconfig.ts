@@ -1,3 +1,5 @@
+import { BRAINFSM_PACKAGE_NAME, isBrainfsmPackageSpecifier } from "./scanner-rules.js";
+
 export interface TsPathMapping {
   readonly prefix: string;
   readonly suffix: string;
@@ -848,7 +850,7 @@ export async function resolvePathAliasOrSubpathSpecifier(
   }
 
   // 1b. Node.js package own-name self-reference (`import { build } from "my-app/fsm"`)
-  if (selfPackages && spec !== "brainfsm" && !spec.startsWith("brainfsm/")) {
+  if (selfPackages && !isBrainfsmPackageSpecifier(spec)) {
     for (const selfPkg of selfPackages) {
       if (spec !== selfPkg.name && !spec.startsWith(`${selfPkg.name}/`)) continue;
       const subpath = spec.slice(selfPkg.name.length);
@@ -1105,7 +1107,7 @@ export async function resolveOwnBrainfsmPackageRoot(
       const candidateRoot = resolveFn(dirnameFn(selfFile), "..", "..");
       const pkgRaw = await readFileFn(resolveFn(candidateRoot, "package.json"), "utf8");
       const parsed = JSON.parse(pkgRaw) as { readonly name?: unknown };
-      if (parsed && parsed.name === "brainfsm") {
+      if (parsed && parsed.name === BRAINFSM_PACKAGE_NAME) {
         return await realpathFn(candidateRoot);
       }
     } catch {
@@ -1115,7 +1117,7 @@ export async function resolveOwnBrainfsmPackageRoot(
   };
 
   // Evaluate stack frames for either `file://...` URLs (ESM) or filesystem paths (CJS/Vitest),
-  // never trusting writable `globalThis.__dirname` and verifying `package.json` `name === "brainfsm"`.
+  // never trusting writable `globalThis.__dirname` and verifying `package.json` `name === "@braingridai/brainfsm"`.
   const stack = new Error().stack ?? "";
   for (const rawLine of stack.split("\n")) {
     const fileUrlMatch = /file:\/\/[^\s)]+/.exec(rawLine);

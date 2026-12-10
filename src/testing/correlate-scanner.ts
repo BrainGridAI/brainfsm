@@ -24,6 +24,7 @@ import {
   parseExportedProjections,
 } from "./scanner-projection.js";
 import {
+  BRAINFSM_PACKAGE_NAME,
   BUILTIN_PROTOTYPE_OWNERS,
   DYNAMIC_MODULE_OR_CODE_LOADER_IDS,
   decodeCodePointEscapes,
@@ -34,6 +35,7 @@ import {
   FORBIDDEN_PROCESS_PROPS,
   FORBIDDEN_REFLECTION_STRINGS,
   GLOBAL_CONTAINER_ROOTS,
+  isBrainfsmPackageSpecifier,
   isLikelyPathAliasSpecifier,
   isRelativeModuleSpecifier,
   SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS,
@@ -1101,8 +1103,7 @@ function scanLexedCorrelatedMachines(
     tokens.some(
       (tok) =>
         (tok.kind === "id" && tok.text === "defineMachine") ||
-        (tok.kind === "str" &&
-          (tokenStringValue(tok) === "brainfsm" || tokenStringValue(tok).startsWith("brainfsm/"))),
+        (tok.kind === "str" && isBrainfsmPackageSpecifier(tokenStringValue(tok))),
     );
 
   // Lexer/tokenizer parity check:
@@ -3211,8 +3212,7 @@ function hasNonLiteralModuleOrCodeLoaderInTokens(
           nextText === "(" &&
           modTokens[i + 2]?.kind === "str" &&
           modTokens[i + 3]?.text === ")" &&
-          tokenStringValue(modTokens[i + 2]) !== "brainfsm" &&
-          !tokenStringValue(modTokens[i + 2]).startsWith("brainfsm/")
+          !isBrainfsmPackageSpecifier(tokenStringValue(modTokens[i + 2]))
         ) {
           continue;
         }
@@ -3284,8 +3284,7 @@ function extractModuleSpecifiersLexed(sourceText: string): {
     const code = lexed.code;
     for (const [quotePos, decoded] of lexed.stringLiterals) {
       if (
-        decoded === "brainfsm" ||
-        decoded.startsWith("brainfsm/") ||
+        isBrainfsmPackageSpecifier(decoded) ||
         decoded === "brainfsm.internal" ||
         decoded === "defineMachine"
       ) {
@@ -3837,7 +3836,7 @@ export async function scanCorrelatedMachines(
           if (
             typeof pkgJson.name === "string" &&
             pkgJson.name.length > 0 &&
-            pkgJson.name !== "brainfsm" &&
+            pkgJson.name !== BRAINFSM_PACKAGE_NAME &&
             !seenPkgNames.has(pkgJson.name)
           ) {
             seenPkgNames.add(pkgJson.name);
@@ -4098,7 +4097,7 @@ export async function scanCorrelatedMachines(
       visitedDirs.push(cur);
       if (!cur.endsWith(`${sep}node_modules`) && cur !== "node_modules") {
         try {
-          const stBf = await stat(join(cur, "node_modules", "brainfsm"));
+          const stBf = await stat(join(cur, "node_modules", ...BRAINFSM_PACKAGE_NAME.split("/")));
           if (stBf.isDirectory()) {
             found = true;
             break;
@@ -4124,7 +4123,7 @@ export async function scanCorrelatedMachines(
   ): Promise<boolean> => {
     if (ownPkgRootReal === null) return false;
     if (candidatePkgReal === ownPkgRootReal) return true;
-    if (pkgJsonName !== "brainfsm") return false;
+    if (pkgJsonName !== BRAINFSM_PACKAGE_NAME) return false;
     if (subpath !== "" && subpath !== "/testing" && subpath !== "/mermaid") return false;
     try {
       if (ownBuiltIndexCache === undefined) {
@@ -4148,7 +4147,7 @@ export async function scanCorrelatedMachines(
       return { canExportWrapper: false, foundInNodeModules: true };
     }
     const pkgName = parsePackageName(cleanSpec);
-    if (pkgName === "brainfsm") {
+    if (pkgName === BRAINFSM_PACKAGE_NAME) {
       const sub = cleanSpec.slice(pkgName.length);
       const isCoreSubpath = sub !== "/testing" && sub !== "/mermaid";
       return {
@@ -4395,10 +4394,12 @@ export async function scanCorrelatedMachines(
         }
 
         const declaresBrainfsmDep =
-          Boolean(pkgJson.dependencies && "brainfsm" in pkgJson.dependencies) ||
-          Boolean(pkgJson.peerDependencies && "brainfsm" in pkgJson.peerDependencies) ||
-          Boolean(pkgJson.optionalDependencies && "brainfsm" in pkgJson.optionalDependencies) ||
-          Boolean(pkgJson.devDependencies && "brainfsm" in pkgJson.devDependencies);
+          Boolean(pkgJson.dependencies && BRAINFSM_PACKAGE_NAME in pkgJson.dependencies) ||
+          Boolean(pkgJson.peerDependencies && BRAINFSM_PACKAGE_NAME in pkgJson.peerDependencies) ||
+          Boolean(
+            pkgJson.optionalDependencies && BRAINFSM_PACKAGE_NAME in pkgJson.optionalDependencies,
+          ) ||
+          Boolean(pkgJson.devDependencies && BRAINFSM_PACKAGE_NAME in pkgJson.devDependencies);
 
         const pkgProbeQueue = Array.from(entryPaths, (relEntry) =>
           resolve(candidatePkgDir, relEntry),
@@ -4538,8 +4539,8 @@ export async function scanCorrelatedMachines(
             let codeMentionsBrainfsm = false;
             if (mayContainDirectOrEscapedRef && extractedSpecs.nonCommentCode !== undefined) {
               const decodedCode = decodeCodePointEscapes(extractedSpecs.nonCommentCode);
-              const specMentionsBrainfsm = extractedSpecs.bare.some(
-                (s) => s === "brainfsm" || s.startsWith("brainfsm/"),
+              const specMentionsBrainfsm = extractedSpecs.bare.some((s) =>
+                isBrainfsmPackageSpecifier(s),
               );
               codeMentionsBrainfsm =
                 specMentionsBrainfsm ||
@@ -5205,7 +5206,7 @@ export async function scanCorrelatedMachines(
       if (!tk || modTypeIndices.has(i)) continue;
       if (tk.kind === "str") {
         const cleanTk = stripModuleQueryAndHash(tokenStringValue(tk));
-        if (cleanTk === "brainfsm" || cleanTk.startsWith("brainfsm/")) {
+        if (isBrainfsmPackageSpecifier(cleanTk)) {
           // Ignore `import type ... from "brainfsm"` and `export type ... from "brainfsm"`
           let back = i - 1;
           if (modTokens[back]?.text === "from") back--;

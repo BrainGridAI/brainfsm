@@ -1,5 +1,5 @@
 {
-  "name": "brainfsm",
+  "name": "@braingridai/brainfsm",
   "version": "0.1.0",
   "description": "Zero-dependency, constant-time finite state machine engine, adapter-based CAS runner, static graph verifier, and Mermaid exporter for TypeScript.",
   "license": "MIT",
@@ -122,6 +122,9 @@
     "*.{ts,mjs,json}": [
       "biome check --write --no-errors-on-unmatched"
     ]
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "repository": {
     "type": "git",
