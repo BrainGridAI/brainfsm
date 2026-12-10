@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Script } from "node:vm";
 import ts from "typescript";
@@ -4768,6 +4768,12 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
     it("audits every runtime reading: JSX pragmas in any comment, tsconfig JSX options from every config, the dev JSX runtime, JSX TypeScript rejects in .js, and loader-extension mismatches", async () => {
       mkdirSync(join(process.cwd(), ".context"), { recursive: true });
       const r78Root = mkdtempSync(join(process.cwd(), ".context", "r78-readings-"));
+      // A case-sensitive filesystem (Linux CI) never resolves "./h.TS" to h.ts, so the scanner
+      // refuses those imports as unresolved; a case-insensitive one (macOS) resolves them and
+      // refuses the extension case. Both refuse; only the reason differs.
+      writeFileSync(join(r78Root, "case-probe.ts"), "");
+      const caseInsensitiveFs = existsSync(join(r78Root, "case-probe.TS"));
+      rmSync(join(r78Root, "case-probe.ts"));
       const reasonsByCase = new Map<string, readonly string[]>();
       const machineCjs = (helper: string): string =>
         `require("./${helper}")\nconst { defineMachine } = require("brainfsm")\nconst corr = (ctx) => ({ runId: ctx.id })\nexports.corr = corr\nexports.m = defineMachine({ name: "m", correlate: exports.corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } })\n`;
@@ -5115,7 +5121,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           .toBe(0);
         // Each exploit case is refused for its own reason, not for an unrelated offence.
         const fnFactoryReason = /dynamic "Function"/;
-        const caseShiftReason = /extension differs in case/;
+        const unresolvedReason = /unresolved local or path-alias import/;
+        const caseShiftReason = caseInsensitiveFs ? /extension differs in case/ : unresolvedReason;
         const leakReason = /module\.parent/;
         for (const [name, reason] of [
           ["pragma-line-comment", /`@jsx` pragma/],
@@ -5123,7 +5130,10 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
           ["dev-jsx-runtime", leakReason],
           ["tsconfig-jsx-factory", fnFactoryReason],
           ["symlink-extension-mismatch", /realpath have different extensions/],
-          ["specifier-extension-case", /differs in extension case/],
+          [
+            "specifier-extension-case",
+            caseInsensitiveFs ? /differs in extension case/ : unresolvedReason,
+          ],
           ["deep-extends-chain", fnFactoryReason],
           ["package-extends-exports-subpath", fnFactoryReason],
           ["package-extends-tsconfig-field-vs-exports", fnFactoryReason],
