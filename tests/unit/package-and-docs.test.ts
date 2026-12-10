@@ -396,7 +396,7 @@ export const r = createRunner(m, {
     expect(brainRowLine).toContain(`\`${brain.version}\``);
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
-    const heroLine = readme.split("\n").find((line) => line.startsWith("- **Core Guarantees**:"));
+    const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));
     expect(heroLine).toBeDefined();
     expect(heroLine).toContain(`\`${brainTreeFmt}\``);
     expect(heroLine).toContain(`\`${brainClosureFmt}\``);
@@ -408,19 +408,26 @@ export const r = createRunner(m, {
     expect(docsChangelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
     expect(docsChangelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
 
-    // Verify Ecosystem Comparison Matrix rows never drift from the benchmark table / bench:report
-    const matrixLatencyLine = readme
+    // Verify the full matrix in docs/comparison.md and the README summary row never drift from the benchmark table / bench:report
+    const comparisonDoc = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
+    const matrixLatencyLine = comparisonDoc
       .split("\n")
       .find((line) => line.startsWith("| **2. Latency (`ns/op`)** |"));
-    const matrixGzipLine = readme
+    const matrixGzipLine = comparisonDoc
       .split("\n")
       .find((line) => line.startsWith("| **3. Tree-shaken gzip** |"));
+    const readmeMatrixLatencyLine = readme
+      .split("\n")
+      .find((line) => line.startsWith("| Latency per transition |"));
     expect(matrixLatencyLine).toBeDefined();
     expect(matrixGzipLine).toBeDefined();
     expect(matrixGzipLine).toContain(`\`${brainTreeFmt}\` B`);
     const brainNsInTable = /\*\*`([0-9.]+)`\*\*/.exec(brainRowLine ?? "")?.[1];
     expect(brainNsInTable).toBeDefined();
     expect(matrixLatencyLine).toContain(`**\`${brainNsInTable}\`**`);
+    expect(readmeMatrixLatencyLine).toContain(`**\`${brainNsInTable}\` ns**`);
+    // The README hero bullet quotes the same unguarded latency
+    expect(heroLine).toContain(`\`${brainNsInTable}\` ns`);
 
     const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       peerDependencies?: Record<string, string>;
@@ -459,19 +466,24 @@ export const r = createRunner(m, {
     timeout: 60_000,
   }, async () => {
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    // The README keeps the node-postgres recipe; docs/adapters.md holds the other five
+    const recipeSources = [readme, readFileSync(join(ROOT, "docs", "adapters.md"), "utf8")];
     const snippetRegex = /```ts snippet="([^"]+)"\n([\s\S]*?)```/g;
     const snippets = new Map<string, string>();
-    for (let m = snippetRegex.exec(readme); m !== null; m = snippetRegex.exec(readme)) {
-      if (m[1] && m[2]) {
-        snippets.set(m[1], m[2]);
+    for (const source of recipeSources) {
+      for (let m = snippetRegex.exec(source); m !== null; m = snippetRegex.exec(source)) {
+        if (m[1] && m[2]) {
+          expect(snippets.has(m[1]), `Duplicate recipe snippet ${m[1]}`).toBe(false);
+          snippets.set(m[1], m[2]);
+        }
       }
     }
 
     const expectedSnippets = [
+      "adapter-pg",
       "adapter-prisma",
       "adapter-supabase",
       "adapter-drizzle",
-      "adapter-pg",
       "adapter-sqlite",
       "adapter-workflow",
     ];
@@ -614,8 +626,23 @@ export const r = createRunner(m, {
        }`,
     );
 
-    // Parse every runtime export and type listed in README.md `## API Summary` and compile imports under tsc --strict
-    const apiSummarySection = readme.split("## API Summary")[1]?.split("## License")[0] ?? "";
+    // Parse every runtime export and type listed in docs/api.md `## Exports by Entrypoint` and compile imports under tsc --strict
+    const apiDoc = readFileSync(join(ROOT, "docs", "api.md"), "utf8");
+    const apiSummarySection =
+      apiDoc.split("## Exports by Entrypoint")[1]?.split("## Usage Notes")[0] ?? "";
+    // README's API Summary names only functions that the entrypoints export
+    const readmeApiSection = readme.split("## API Summary")[1]?.split("## License")[0] ?? "";
+    for (const fn of [
+      "defineMachine",
+      "createRunner",
+      "verifyMachine",
+      "assertCorrelatedMachines",
+      "toMermaid",
+      "safeCorrelate",
+    ]) {
+      expect(readmeApiSection).toContain(`| \`${fn}\` |`);
+      expect(apiSummarySection).toContain(`\`${fn}\``);
+    }
     const apiRows = apiSummarySection.split("\n").filter((line) => line.startsWith("| `brainfsm"));
     expect(apiRows).toHaveLength(4);
     const apiCheckLines: string[] = [];
@@ -1020,7 +1047,7 @@ export const r = createRunner(m, {
     const whyBullets = whySection.split("\n").filter((line) => line.startsWith("- "));
     expect(whyBullets).toHaveLength(5);
     const whyMechanisms = [
-      ["both workers start the same job", "only after your database accepts the write"],
+      ["both workers start the same job", "only the worker that wins the write runs them"],
       ["after a newer one took over", "`isOwned`", "`OWNERSHIP_LOST`"],
       ["The second update fails", "`deferEffects`"],
       ["(a trap state)", "(a shadowed guard)", "`verifyMachine`"],
@@ -1030,7 +1057,7 @@ export const r = createRunner(m, {
       for (const needle of needles) expect(whyBullets[i]).toContain(needle);
     });
     expect(whySection).toContain(
-      "The `20` reference machines in `tests/fixtures/production-machines.ts` pin each case.",
+      "The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests/fixtures/production-machines.ts) pin each case.",
     );
 
     // 60-second quickstart covering defineMachine, can/validEvents, createRunner + isOwned, verifyMachine + assertCorrelatedMachines, and toMermaid
@@ -1059,12 +1086,20 @@ export const r = createRunner(m, {
     }
   });
 
-  it("FSM-1 AC19.3: README.md includes the 14-dimension comparison matrix across all 7 alternative categories and the 6-case When Not to Use brainfsm guide", () => {
+  it("FSM-1 AC19.3: docs/comparison.md holds the 14-dimension comparison matrix across all 7 alternative categories, and README.md holds its summary and the 6-case When Not to Use brainfsm guide", () => {
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const comparisonDoc = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
+    const fullMatrix = comparisonDoc.split("## Ecosystem Comparison Matrix")[1] ?? "";
+
+    // README keeps a summary table that links to the full matrix
+    const readmeMatrix =
+      readme.split("## Ecosystem Comparison Matrix")[1]?.split("## When Not to Use brainfsm")[0] ??
+      "";
+    expect(readmeMatrix).toContain("](./docs/comparison.md#ecosystem-comparison-matrix)");
 
     // All 14 numbered dimensions
     for (let dim = 1; dim <= 14; dim++) {
-      expect(readme).toContain(`**${dim}. `);
+      expect(fullMatrix).toContain(`**${dim}. `);
     }
 
     // All 7 alternative categories
@@ -1083,7 +1118,7 @@ export const r = createRunner(m, {
       "Trigger.dev",
       "DBOS",
     ]) {
-      expect(readme).toContain(categoryToken);
+      expect(fullMatrix).toContain(categoryToken);
     }
 
     // 6-case When Not to Use brainfsm guide with named replacement tools
@@ -1128,6 +1163,8 @@ export const r = createRunner(m, {
       join(ROOT, "docs", "architecture.md"),
       join(ROOT, "docs", "adapters.md"),
       join(ROOT, "docs", "changelog.md"),
+      join(ROOT, "docs", "testing.md"),
+      join(ROOT, "docs", "api.md"),
     ];
 
     const bannedSlopRegex =

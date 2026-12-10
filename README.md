@@ -4,47 +4,59 @@
 
 # BrainFSM
 
-Zero-dependency, constant-time finite state machine engine, adapter-backed Compare-And-Set (`CAS`) runner, static trap-state verifier, and Mermaid diagram exporter for TypeScript.
+State machines for TypeScript that keep your database rows correct when many workers change them at once.
 
-`brainfsm` runs one pure state machine definition across backends, React `'use client'` components, Edge middleware, API routes, and background workers while keeping SQL queries, ORM clients, and transactions in your own application adapter.
+`brainfsm` runs one state machine definition across Node and Edge backends, React `'use client'` components, API routes, and background workers. Your SQL queries, ORM client, and transactions stay in your own code.
 
-- **Core Guarantees**: `0` runtime dependencies, `2,324` B tree-shaken gzip, `3,065` B bundled ESM closure (`3,067` B `dist/` closure, `<= 3,072` B budget), `13.84` ns/op (`72.3M` transitions/sec), `0` B per-op unguarded heap allocation, Browser + Edge + Node (`"types": []`, TypeScript `>= 5.4`, `moduleResolution: "bundler" | "nodenext" | "node16"`).
-- **Subpath Entrypoints**: `brainfsm` (core), `brainfsm/runner` (CAS + fences + post-commit effects), `brainfsm/testing` (CI graph & log-correlation verifiers), `brainfsm/mermaid` (`stateDiagram-v2` exporter).
-- **Deep Dives**: [Ecosystem Comparison (`docs/comparison.md`)](./docs/comparison.md) | [Persistence Adapters (`docs/adapters.md`)](./docs/adapters.md) | [Engine Architecture (`docs/architecture.md`)](./docs/architecture.md) | [Changelog (`CHANGELOG.md`)](./CHANGELOG.md)
+- **Safe writes.** `brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
+- **Checked in CI.** `brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
+- **Small and fast.** `0` runtime dependencies. `2,324` B gzipped after tree-shaking, or `3,065` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
+- **Diagrams included.** `brainfsm/mermaid` draws any machine as a Mermaid chart.
+
+[Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
 
 ## Contents
 
-1. [Why State Machines Build Quality Software](#why-state-machines-build-quality-software)
-2. [60-Second Quickstart](#60-second-quickstart)
-3. [Architecture and Measured Benchmarks](#architecture-and-measured-benchmarks)
-4. [Persistence Adapters](#persistence-adapters)
-5. [Ecosystem Comparison Matrix](#ecosystem-comparison-matrix)
-6. [When Not to Use brainfsm](#when-not-to-use-brainfsm)
-7. [API Summary](#api-summary)
+1. [What to Tell Your Agent](#what-to-tell-your-agent)
+2. [Why State Machines Build Quality Software](#why-state-machines-build-quality-software)
+3. [60-Second Quickstart](#60-second-quickstart)
+4. [Architecture and Measured Benchmarks](#architecture-and-measured-benchmarks)
+5. [Persistence Adapters](#persistence-adapters)
+6. [Ecosystem Comparison Matrix](#ecosystem-comparison-matrix)
+7. [When Not to Use brainfsm](#when-not-to-use-brainfsm)
+8. [API Summary](#api-summary)
+
+## What to Tell Your Agent
+
+Give this prompt to your coding agent in your repository:
+
+```text
+Find all the implicit and explicit state machines in my code and implement BrainFSM. Make sure everything is fully tested, hardened and production ready.
+```
 
 ## Why State Machines Build Quality Software
 
 Your database rows change status all day, often from an API request, a webhook, and a queue worker at the same moment. `brainfsm` makes every status change explicit and checked, so race conditions and stuck records stop reaching your users.
 
-Apps that drive rows with `switch` statements, or with state libraries built for one browser tab (`xstate`, `robot3`, `@zag-js/core`), hit five bugs. Here is what `brainfsm` gives you for each one:
+Apps that drive rows with `switch` statements, or with state libraries that keep state in memory and leave the database write to you (`xstate`, `robot3`, `@zag-js/core`), hit five bugs. Here is what `brainfsm` gives you for each one:
 
-- Two webhooks arrive at once and both workers start the same job. `brainfsm/runner` runs effects and writes the log only after your database accepts the write, so each effect fires once.
+- Two webhooks arrive at once and both workers start the same job. `brainfsm/runner` runs effects and writes the log only after your database accepts the write, so only the worker that wins the write runs them.
 - A slow worker finishes after a newer one took over, and overwrites its work. Pass `isOwned` and the runner checks ownership before every write, then stops the old worker with `OWNERSHIP_LOST`.
 - One transaction moves two rows. The second update fails, but the first row already sent its webhook. `deferEffects` holds logs and effects until the whole transaction commits.
 - A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both.
 - During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`.
 
-The `20` reference machines in `tests/fixtures/production-machines.ts` pin each case. [Engine Architecture](./docs/architecture.md) and [Persistence Adapters](./docs/adapters.md) explain how each guarantee works.
+The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests/fixtures/production-machines.ts) pin each case. [Engine Architecture](./docs/architecture.md) and [Persistence Adapters](./docs/adapters.md) explain how each guarantee works.
 
 ## 60-Second Quickstart
 
 ```bash
-pnpm add brainfsm
+pnpm add brainfsm    # or: npm install brainfsm
 ```
 
-### 1. Define one isomorphic machine (`src/machines/research-run.ts`)
+### 1. Define the machine (`src/machines/research-run.ts`)
 
-Safe to import in `'use client'` React components, Edge routes, and Node workers:
+One file, safe to import in `'use client'` React components, Edge routes, and Node workers:
 
 ```ts
 import { context, defineMachine, payload } from "brainfsm";
@@ -105,22 +117,26 @@ export const researchRunMachine = defineMachine({
 });
 ```
 
-### 2. Gate UI controls in React or Edge (`0` database imports)
+### 2. Check allowed actions in the UI (no database imports)
 
 ```ts
 const canCancel = researchRunMachine.can(run.status, "CANCEL", run);
-const allDeclaredEvents = researchRunMachine.validEvents(run.status); // O(1) pre-frozen tuple
-const guardPassingEvents = researchRunMachine.validEvents(run.status, run); // evaluates context-only guards against run (keeps payload-carrying events included)
+
+// Every event the state declares, as a frozen array (no guard runs)
+const allDeclaredEvents = researchRunMachine.validEvents(run.status);
+
+// Only events whose guards pass for this run. Events that need a payload stay in the list.
+const guardPassingEvents = researchRunMachine.validEvents(run.status, run);
 ```
 
-### 3. Execute atomic CAS transitions in your backend (`brainfsm/runner`)
+### 3. Save a transition safely in your backend (`brainfsm/runner`)
 
 ```ts
 import { createRunner } from "brainfsm/runner";
 import { researchRunMachine } from "./machines/research-run.js";
 
 const runRunner = createRunner(researchRunMachine, {
-  adapter: myDatabaseAdapter, // see Persistence Adapters below for load(key) + compareAndSet(input)
+  adapter: myDatabaseAdapter, // load + compareAndSet, see Persistence Adapters
   maxAttempts: 3,
   effects: {
     ENQUEUE_JOB: async ({ key }) => queue.send("run.start", key),
@@ -133,6 +149,7 @@ const runRunner = createRunner(researchRunMachine, {
   },
 });
 
+// The fence is a counter that goes up when another worker takes over this run.
 const expectedFence = 1;
 const result = await runRunner.dispatch(
   { tenantId: "kernos", id: "run_42" },
@@ -142,9 +159,14 @@ const result = await runRunner.dispatch(
     isOwned: (snap) => snap.ctx.turnFence === expectedFence,
   },
 );
+
+if (!result.ok) {
+  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, or GUARD_BLOCKED
+  console.warn("run_42 did not move:", result.reason);
+}
 ```
 
-### 4. Enforce graph invariants, correlation safety, and Mermaid charts in CI
+### 4. Verify the machine in CI
 
 ```ts
 import { toMermaid } from "brainfsm/mermaid";
@@ -157,35 +179,20 @@ const diagram = toMermaid(researchRunMachine);
 ```
 
 - **Mermaid guard labels**: named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
-- **Machine module root**: point `assertCorrelatedMachines({ rootDir, include, exclude })` at your dedicated machine directory (such as `src/machines`, scanning `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` by default; non-glob file paths in `exclude` include the file extension, such as `"lib/i18n.ts"` or `"**/i18n.ts"`) so static reflection and dynamic-import anti-evasion checks audit first-party machine modules, reachable local/workspace helpers, and direct `brainfsm` wrapper exports without flagging unrelated UI components (third-party `node_modules` internals are outside static source-scan scope; pass `exclude` to skip custom dynamic plugins).
-- **TypeScript and JSX sources need `typescript`**: the scanner audits the JavaScript that runtimes execute, so it compiles `.ts`, `.tsx`, `.mts`, `.cts`, and `.jsx` files (and `.js` files that contain JSX) with the optional `typescript` peer (`>= 5.4`) resolvable from the working directory, auditing the classic, automatic, and development JSX transforms plus every `jsxFactory`, `jsxFragmentFactory`, and `jsxImportSource` in every `tsconfig.json` or `jsconfig.json` chain in or above the scanned tree and above the file (package `extends` reads every `exports` and `tsconfig` target, and targets that disagree on `paths` or `baseUrl` fail closed). Only an exact `.json` import is treated as data; every other asset import (`.txt`, `.css`, `.md`, and others) is audited as source, because a CommonJS build runs it as JavaScript. A file with JSX and a `@jsx` pragma in any comment, a `.js` file that parses neither as plain JavaScript nor as JSX, a file reached through a name (specifier, alias, `imports`, `exports`, or `main`) or realpath whose extension disagrees with the file on disk, and an unresolved, circular, or over-deep (`> 32`) `extends` chain fail closed. Without it, or when TypeScript reports a syntax error, each TypeScript or `.jsx` file fails closed with a `<typescript>` offence. The core `brainfsm` and `brainfsm/runner` entrypoints keep `0` runtime dependencies.
-- **Scanner scope**: the scanner reads the configs that TypeScript reads. It does not read build-tool JSX or loader settings outside them (Vite, webpack, Babel, or esbuild options in code), configs with other names passed by flag (`tsc -p tsconfig.build.json`), configs outside the scanned tree that include files inside it, or third-party `node_modules` packages. Keep correlation-audited machines in a tree whose build uses `tsconfig.json` or `jsconfig.json` for JSX settings.
-- **Projection exports**: author projections as top-level exports (`export const correlateX = (ctx: Ctx) => ({ ... })`, `export function correlateX(ctx: Ctx) { return { ... }; }`, or `export const correlateX = function (ctx: Ctx) { return { ... }; }` in ESM/TypeScript, and `const correlateX = ...; export = { correlateX, ... }` in `.cts` under `verbatimModuleSyntax`).
+- **Correlation check**: point `assertCorrelatedMachines({ rootDir })` at the folder that holds your machines, such as `src/machines`. It fails CI when a machine has no exported `correlate` projection, or when a projection key collides with a protected log field.
+- **TypeScript sources**: the check compiles `.ts`, `.tsx`, and `.jsx` files, so install the optional `typescript` peer (`>= 5.4`). Scan scope, JSX settings, and projection rules are in [docs/testing.md](./docs/testing.md).
 
 ## Architecture and Measured Benchmarks
 
-### Flat `S * E` Dispatch Table
+### How a Transition Runs
 
-`defineMachine` compiles states (`0 .. S - 1`) and events (`0 .. E - 1`) once at boot into a flat dense array of length `S * E`. Every `(state, event, branchIndex)` cell pre-allocates and deeply freezes its `TransitionSuccess`, `TransitionFailure`, and per-state `validEvents` objects at boot:
-
-```text
-State index s in [0..S-1]      Event index e in [0..E-1]
-        |                                |
-        +------> cell = s * E + e <------+
-                        |
-                        v
-        cells[cell]: Frozen Branch[]
-          [0] { guard?: fn, result: Frozen<{ ok: true, from, to, event, effects }> }
-          [1] { guard?: undefined, result: Frozen<{ ok: true, ... }> }
-```
-
-Unguarded `machine.transition(state, event, ctx)` executes two private `Object.create(null)` index reads, one `unconditionalCells[s * E + e]` array read, and returns the pre-frozen singleton with zero per-call object allocations. See [docs/architecture.md](./docs/architecture.md) for full details.
+`defineMachine` turns your states and events into one flat array of `S * E` cells when the module loads, and freezes every result up front. An unguarded `machine.transition()` call is two dictionary reads and one array read. It returns a frozen object and allocates nothing. [docs/architecture.md](./docs/architecture.md) shows the layout.
 
 ### Head-to-Head Benchmark (`8`-State `researchRun` Lifecycle)
 
-Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm bench:report`) on Node.js `22.23.4` (`darwin/arm64`, `--expose-gc`), executing the identical `5`-step `researchRun` lifecycle (`DRAFT -> QUEUED -> DISPATCHING -> RUNNING -> SYNTHESIZING -> COMPLETED`, normalized per transition) and bundling each contender's minimal browser machine entrypoint with `esbuild@0.28.2` + `zlib.gzipSync(..., { level: 9 })`:
+`pnpm bench:report` ([`scripts/bench-report.mjs`](./scripts/bench-report.mjs)) runs the same `5`-step `researchRun` lifecycle on every library and reports the cost of one transition. This run used Node.js `22.23.4` on `darwin/arm64` with `--expose-gc`.
 
-| Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | Speedup vs Contender | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
+| Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | **`brainfsm` (`transition`, unguarded)** | `0.1.0` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`2,324`** | **`3,065`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
@@ -197,14 +204,22 @@ Measured by [`scripts/bench-report.mjs`](./scripts/bench-report.mjs) (`pnpm benc
 | `xstate` v5 (stateless `transition`) | `5.33.5` | `5,673.79` | `176,249` | `410.0x` | `12,058` | `15,018` |
 | `node:worker_threads` (`MessageChannel` IPC) | `22.23.4` | `12,921.53` | `77,390` | `933.6x` | `0` | `0` |
 
-*Methodology note*: `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure stateless transitions across the `5`-step lifecycle, while stateful actor/class contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) instantiate one fresh lifecycle instance per `5`-step entity run (`ops/sec` normalized per step, `5`-pass median after a uniform `25,000`-iteration V8 TurboFan warmup on every synchronous contender). `Entry Closure Gzip` bundles every contender's single root ESM entrypoint with `esbuild` (`treeShaking: false`, `minify: true`, `gzipSync` level `9`) so all contenders are measured identically (unbundled `dist/index.mjs` closure is `3,067` B gzipped against the `<= 3,072` B `K1` budget).
+How the numbers were measured:
 
-Supplementary `brainfsm@0.1.0` hot paths from the same run:
+- `brainfsm`, `xstate` stateless `transition`, `@zag-js/core` `findTransition`, and `ts-pattern` evaluate pure transitions.
+- Stateful contenders (`xstate` `createActor`, `robot3` `interpret`, `@xstate/store` `createStore`, `typescript-fsm` `SyncStateMachine`) create one fresh instance per `5`-step run. Results are per step.
+- Each latency is the median of `5` passes after a `25,000`-iteration warmup.
+- `Tree-Shaken Gzip` bundles each library's minimal browser machine with `esbuild@0.28.2` and gzip level `9`. `Entry Closure Gzip` bundles the whole root entrypoint with tree-shaking off.
+- Bundle sizes are deterministic. Latency comes from one Apple Silicon host and varies across hardware.
 
-- **`brainfsm` guarded `SYNTH_FAILED` transition**: `46.65` ns/op (`21,437,564` ops/sec).
-- **`brainfsm` `validEvents("RUNNING")` lookup**: `8.88` ns/op (`112,602,088` ops/sec, returns pre-frozen tuple).
+The full method is in [docs/comparison.md](./docs/comparison.md#benchmark-methodology-and-reproduction).
 
-Reproduce locally at any time:
+Other `brainfsm@0.1.0` hot paths from the same run:
+
+- Guarded `SYNTH_FAILED` transition: `46.65` ns/op (`21,437,564` ops/sec).
+- `validEvents("RUNNING")` lookup: `8.88` ns/op (`112,602,088` ops/sec). It returns a frozen array.
+
+Reproduce it:
 
 ```bash
 pnpm bench:report          # Formatted table with latency, heap delta, and gzipped bundle sizes
@@ -212,338 +227,30 @@ pnpm bench:report -- --json # Machine-readable JSON output verified in CI
 pnpm bench                 # Vitest v5 bench.compare statistical comparison
 ```
 
-### Why Single-Thread V8 Beats Rust N-API FFI and `worker_threads`
+A database round trip takes about `0.5` to `5` ms, so the transition is rarely your bottleneck. [docs/architecture.md](./docs/architecture.md#why-the-engine-runs-on-the-calling-thread) explains why the engine runs on the calling thread instead of in Rust or a worker thread.
 
-1. **Pure V8 table lookup costs `13.84` ns.** Crossing a Node N-API boundary with JS object and string marshaling typically costs tens to hundreds of nanoseconds before Rust runs one instruction. Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
-2. **Cross-thread IPC costs `12,921.53` ns per step.** Passing `{ state, event, synthAttempts }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) across the `5`-step `researchRun` lifecycle is **`933.6x` slower** than evaluating the transition inline on the calling V8 thread.
-3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads. Gzipped bundle sizes above are deterministic; latency medians come from one Apple Silicon Node host and vary across hardware.
+### Runtimes, TypeScript, and Bundle Budget
+
+- **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `brainfsm/runner`, and `brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
+- **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
+- **Entrypoints**: `brainfsm` (core engine), `brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `brainfsm/testing` (CI graph and log-correlation checks), and `brainfsm/mermaid` (`stateDiagram-v2` exporter).
+- **Bundle budget**: the unbundled `dist/index.mjs` closure is `3,067` B gzipped. The build fails above `3,072` B.
 
 ## Persistence Adapters
 
-`brainfsm` ships zero SQL or ORM code. Your app implements `BrainFsmAdapter` (`load` and `compareAndSet`, typically `25 to 40` lines once per entity) using your existing driver. Add a `version INTEGER NOT NULL DEFAULT 0` column on mutable entity tables (backfill `UPDATE ... SET version = 0 WHERE version IS NULL` before adding `NOT NULL` on existing tables). Every recipe below is extracted and compiled under `tsc --strict` in CI. See [docs/adapters.md](./docs/adapters.md) for deeper transaction patterns.
+`brainfsm` ships no SQL or ORM code. You write one adapter per entity with two methods, `load` and `compareAndSet`, using the driver you already have. Add a `version INTEGER NOT NULL DEFAULT 0` column to each table whose rows change status.
 
-### 1. Prisma (`$transaction` + Atomic `UPDATE ... RETURNING` CAS + `deferEffects`)
+CI compiles every recipe under `tsc --strict`. The `node-postgres` recipe is below. The others live in [docs/adapters.md](./docs/adapters.md#copy-paste-recipes):
 
-```ts snippet="adapter-prisma"
-import { context, defineMachine } from "brainfsm";
-import { type AdapterFor, createRunner } from "brainfsm/runner";
+- [Prisma](./docs/adapters.md#prisma), with `$transaction` and `deferEffects`
+- [Supabase](./docs/adapters.md#supabase), with a `plpgsql` CAS function
+- [Drizzle ORM](./docs/adapters.md#drizzle-orm)
+- [SQLite (`node:sqlite`)](./docs/adapters.md#sqlite-nodesqlite)
+- [Durable workflow engines (Inngest and Temporal)](./docs/adapters.md#durable-workflow-engines-inngest-and-temporal)
 
-interface RunRow {
-  id: string;
-  tenantId: string;
-  status: "QUEUED" | "RUNNING" | "COMPLETED";
-  version: number;
-  leaseToken: number;
-}
+If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by `(entityId, toState, version)` so your own retries stay idempotent.
 
-interface PrismaTx {
-  researchRun: {
-    findFirst(args: { where: { id: string; tenantId: string } }): Promise<RunRow | null>;
-  };
-  $queryRaw<T = unknown>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T>;
-}
-
-interface PrismaClientLike extends PrismaTx {
-  $transaction<T>(fn: (tx: PrismaTx) => Promise<T>): Promise<T>;
-}
-
-export const correlatePrismaRun = (row: RunRow) => ({
-  runId: row.id,
-  leaseToken: row.leaseToken,
-});
-
-export const runMachine = defineMachine({
-  name: "prismaRun",
-  context: context<RunRow>(),
-  correlate: correlatePrismaRun,
-  events: { START: null, FINISH: null },
-  initial: "QUEUED",
-  terminal: ["COMPLETED"],
-  transitions: {
-    QUEUED: { START: [{ to: "RUNNING", effects: ["NOTIFY_START"] }] },
-    RUNNING: { FINISH: [{ to: "COMPLETED", effects: ["NOTIFY_DONE"] }] },
-    COMPLETED: {},
-  },
-});
-
-export function makePrismaAdapter(
-  db: PrismaTx,
-): AdapterFor<typeof runMachine, { tenantId: string; id: string }, number, RunRow> {
-  return {
-    async load(key) {
-      const row = await db.researchRun.findFirst({
-        where: { id: key.id, tenantId: key.tenantId },
-      });
-      return row ? { state: row.status, ctx: row, token: row.version, row } : null;
-    },
-    async compareAndSet({ key, from, to, token, row }) {
-      const updatedRows = await db.$queryRaw<RunRow[]>`
-        UPDATE research_runs
-        SET status = ${to}, version = version + 1
-        WHERE id = ${key.id}
-          AND tenant_id = ${key.tenantId}
-          AND status = ${from}
-          AND version = ${token ?? 0}
-          AND lease_token = ${row.leaseToken}
-        RETURNING id, tenant_id AS "tenantId", status, version, lease_token AS "leaseToken"
-      `;
-      const updated = updatedRows[0];
-      return updated ? { applied: true, row: updated } : { applied: false };
-    },
-  };
-}
-
-export async function runInPrismaTransaction(
-  prisma: PrismaClientLike,
-  key: { tenantId: string; id: string },
-  expectedLease: number,
-): Promise<void> {
-  let committedCallbacks: Array<() => Promise<void>> = [];
-  await prisma.$transaction(async (tx) => {
-    const attemptCallbacks: Array<() => Promise<void>> = [];
-    const runner = createRunner(runMachine, {
-      adapter: makePrismaAdapter(tx),
-      maxAttempts: 3,
-      effects: {
-        NOTIFY_START: async () => {},
-        NOTIFY_DONE: async () => {},
-      },
-    });
-    await runner.dispatchOrThrow(key, "START", {
-      isOwned: (snap) => snap.ctx.leaseToken === expectedLease,
-      deferEffects: (thunk) => attemptCallbacks.push(thunk),
-    });
-    committedCallbacks = attemptCallbacks;
-  });
-  const effectFailures: unknown[] = [];
-  for (const flush of committedCallbacks) {
-    try {
-      await flush();
-    } catch (err) {
-      effectFailures.push(err);
-    }
-  }
-  if (effectFailures.length > 0) {
-    throw new AggregateError(effectFailures, "Post-commit deferred effects failed");
-  }
-}
-```
-
-### 2. Supabase (`plpgsql` Atomic CAS RPC)
-
-Because PostgREST `PATCH` responses do not distinguish `0` rows matched on CAS conflict from `0` rows visible under RLS without an extra query, pair a `20`-line `plpgsql` function with `.rpc()`:
-
-```sql
-CREATE OR REPLACE FUNCTION cas_research_run(
-  p_tenant_id uuid, p_id uuid, p_from text, p_to text, p_version int, p_lease_token int
-) RETURNS TABLE(applied boolean, status text, version int, lease_token int)
-LANGUAGE plpgsql AS $$
-BEGIN
-  RETURN QUERY
-  UPDATE research_runs AS r
-     SET status = p_to, version = r.version + 1
-   WHERE r.tenant_id = p_tenant_id AND r.id = p_id
-     AND r.status = p_from AND r.version = p_version AND r.lease_token = p_lease_token
-  RETURNING true, r.status, r.version, r.lease_token;
-
-  IF NOT FOUND THEN
-    RETURN QUERY
-    SELECT false, r.status, r.version, r.lease_token
-      FROM research_runs AS r
-     WHERE r.tenant_id = p_tenant_id AND r.id = p_id;
-  END IF;
-END;
-$$;
-```
-
-```ts snippet="adapter-supabase"
-import { context, defineMachine } from "brainfsm";
-import type { AdapterFor } from "brainfsm/runner";
-
-type RunState = "QUEUED" | "RUNNING" | "COMPLETED";
-
-interface SupabaseRunRow {
-  id: string;
-  tenant_id: string;
-  status: RunState;
-  version: number;
-  lease_token: number;
-}
-
-interface CasRpcRow {
-  applied: boolean;
-  status: RunState;
-  version: number;
-  lease_token: number;
-}
-
-interface SupabaseClientLike {
-  from(table: "research_runs"): {
-    select(columns: string): {
-      eq(col: string, val: string): {
-        eq(col2: string, val2: string): {
-          maybeSingle(): Promise<{ data: SupabaseRunRow | null; error: Error | null }>;
-        };
-      };
-    };
-  };
-  rpc(
-    fn: "cas_research_run",
-    params: {
-      p_tenant_id: string;
-      p_id: string;
-      p_from: RunState;
-      p_to: RunState;
-      p_version: number;
-      p_lease_token: number;
-    },
-  ): Promise<{ data: CasRpcRow[] | null; error: Error | null }>;
-}
-
-export const correlateSupabaseRun = (row: SupabaseRunRow) => ({
-  runId: row.id,
-  leaseToken: row.lease_token,
-});
-
-export const supabaseRunMachine = defineMachine({
-  name: "supabaseRun",
-  context: context<SupabaseRunRow>(),
-  correlate: correlateSupabaseRun,
-  events: { START: null, COMPLETE: null },
-  initial: "QUEUED",
-  terminal: ["COMPLETED"],
-  transitions: {
-    QUEUED: { START: [{ to: "RUNNING" }] },
-    RUNNING: { COMPLETE: [{ to: "COMPLETED" }] },
-    COMPLETED: {},
-  },
-});
-
-export function makeSupabaseAdapter(
-  supabase: SupabaseClientLike,
-): AdapterFor<typeof supabaseRunMachine, { tenantId: string; id: string }, number, SupabaseRunRow> {
-  return {
-    async load(key) {
-      const { data, error } = await supabase
-        .from("research_runs")
-        .select("id, tenant_id, status, version, lease_token")
-        .eq("tenant_id", key.tenantId)
-        .eq("id", key.id)
-        .maybeSingle();
-      if (error) throw error;
-      return data ? { state: data.status, ctx: data, token: data.version, row: data } : null;
-    },
-    async compareAndSet({ key, from, to, token, row }) {
-      const { data, error } = await supabase.rpc("cas_research_run", {
-        p_tenant_id: key.tenantId,
-        p_id: key.id,
-        p_from: from,
-        p_to: to,
-        p_version: token ?? 0,
-        p_lease_token: row.lease_token,
-      });
-      if (error) throw error;
-      const rpcRow = data?.[0];
-      if (!rpcRow) return { applied: false, current: null };
-      const entityRow: SupabaseRunRow = {
-        id: key.id,
-        tenant_id: key.tenantId,
-        status: rpcRow.status,
-        version: rpcRow.version,
-        lease_token: rpcRow.lease_token,
-      };
-      if (!rpcRow.applied) {
-        return {
-          applied: false,
-          current: {
-            state: rpcRow.status,
-            ctx: entityRow,
-            token: rpcRow.version,
-            row: entityRow,
-          },
-        };
-      }
-      return { applied: true, row: entityRow };
-    },
-  };
-}
-```
-
-### 3. Drizzle ORM (`update().where().returning()`)
-
-```ts snippet="adapter-drizzle"
-import { context, defineMachine } from "brainfsm";
-import type { AdapterFor } from "brainfsm/runner";
-
-type OrderState = "PENDING" | "PAID" | "CANCELLED";
-
-interface OrderRow {
-  id: string;
-  tenantId: string;
-  status: OrderState;
-  version: number;
-}
-
-interface DrizzleDbLike {
-  findOrder(tenantId: string, id: string): Promise<OrderRow | undefined>;
-  casUpdateOrder(input: {
-    tenantId: string;
-    id: string;
-    from: OrderState;
-    to: OrderState;
-    version: number;
-  }): Promise<OrderRow[]>;
-}
-
-export const correlateDrizzleOrder = (row: OrderRow) => ({ orderId: row.id });
-
-export const drizzleOrderMachine = defineMachine({
-  name: "drizzleOrder",
-  context: context<OrderRow>(),
-  correlate: correlateDrizzleOrder,
-  events: { PAY: null, CANCEL: null },
-  initial: "PENDING",
-  terminal: ["PAID", "CANCELLED"],
-  transitions: {
-    PENDING: {
-      PAY: [{ to: "PAID", effects: ["SEND_RECEIPT"] }],
-      CANCEL: [{ to: "CANCELLED" }],
-    },
-    PAID: {},
-    CANCELLED: {},
-  },
-});
-
-export function makeDrizzleAdapter(
-  db: DrizzleDbLike,
-): AdapterFor<typeof drizzleOrderMachine, { tenantId: string; id: string }, number, OrderRow> {
-  return {
-    async load(key) {
-      const row = await db.findOrder(key.tenantId, key.id);
-      return row ? { state: row.status, ctx: row, token: row.version, row } : null;
-    },
-    async compareAndSet({ key, from, to, token }) {
-      // Maps directly to:
-      // db.update(orders)
-      //   .set({ status: to, version: (token ?? 0) + 1 })
-      //   .where(and(eq(orders.tenantId, key.tenantId), eq(orders.id, key.id), eq(orders.status, from), eq(orders.version, token ?? 0)))
-      //   .returning()
-      const updated = await db.casUpdateOrder({
-        tenantId: key.tenantId,
-        id: key.id,
-        from,
-        to,
-        version: token ?? 0,
-      });
-      const row = updated[0];
-      if (!row) return { applied: false };
-      return { applied: true, row };
-    },
-  };
-}
-```
-
-### 4. `node-postgres` (`pg` `UPDATE ... RETURNING` + Next.js `after()`)
+### `node-postgres` (`pg` with Next.js `after()`)
 
 ```ts snippet="adapter-pg"
 import { context, defineMachine } from "brainfsm";
@@ -639,216 +346,20 @@ export async function handleRoutePost(
 }
 ```
 
-### 5. `node:sqlite` (`DatabaseSync` Prepared CAS Statement)
-
-```ts snippet="adapter-sqlite"
-import { context, defineMachine } from "brainfsm";
-import type { AdapterFor } from "brainfsm/runner";
-
-type TaskState = "OPEN" | "IN_PROGRESS" | "CLOSED";
-
-interface SqliteTaskRow {
-  id: string;
-  tenant_id: string;
-  status: TaskState;
-  version: number;
-}
-
-interface SqliteStatementLike {
-  get(...params: Array<string | number>): Record<string, unknown> | undefined;
-}
-
-interface SqliteDbLike {
-  prepare(sql: string): SqliteStatementLike;
-}
-
-function parseSqliteTaskRow(raw: Record<string, unknown> | undefined): SqliteTaskRow | null {
-  if (!raw) return null;
-  const { id, tenant_id, status, version } = raw;
-  if (
-    typeof id !== "string" ||
-    typeof tenant_id !== "string" ||
-    (status !== "OPEN" && status !== "IN_PROGRESS" && status !== "CLOSED") ||
-    typeof version !== "number"
-  ) {
-    throw new TypeError("Invalid tasks row returned by SQLite statement");
-  }
-  return { id, tenant_id, status, version };
-}
-
-export const correlateSqliteTask = (row: SqliteTaskRow) => ({ taskId: row.id });
-
-export const sqliteTaskMachine = defineMachine({
-  name: "sqliteTask",
-  context: context<SqliteTaskRow>(),
-  correlate: correlateSqliteTask,
-  events: { START: null, CLOSE: null },
-  initial: "OPEN",
-  terminal: ["CLOSED"],
-  transitions: {
-    OPEN: { START: [{ to: "IN_PROGRESS" }] },
-    IN_PROGRESS: { CLOSE: [{ to: "CLOSED" }] },
-    CLOSED: {},
-  },
-});
-
-export function makeSqliteAdapter(
-  db: SqliteDbLike,
-): AdapterFor<typeof sqliteTaskMachine, { tenantId: string; id: string }, number, SqliteTaskRow> {
-  const selectStmt = db.prepare(
-    "SELECT id, tenant_id, status, version FROM tasks WHERE tenant_id = ? AND id = ?",
-  );
-  const updateStmt = db.prepare(
-    "UPDATE tasks SET status = ?, version = version + 1 WHERE tenant_id = ? AND id = ? AND status = ? AND version = ? RETURNING id, tenant_id, status, version",
-  );
-
-  return {
-    async load(key) {
-      const row = parseSqliteTaskRow(selectStmt.get(key.tenantId, key.id));
-      return row ? { state: row.status, ctx: row, token: row.version, row } : null;
-    },
-    async compareAndSet({ key, from, to, token }) {
-      const updated = parseSqliteTaskRow(
-        updateStmt.get(to, key.tenantId, key.id, from, token ?? 0),
-      );
-      if (!updated) {
-        const latest = parseSqliteTaskRow(selectStmt.get(key.tenantId, key.id));
-        return {
-          applied: false,
-          current: latest
-            ? { state: latest.status, ctx: latest, token: latest.version, row: latest }
-            : null,
-        };
-      }
-      return { applied: true, row: updated };
-    },
-  };
-}
-```
-
-### 6. Durable Workflow Engines (`Inngest` / `Temporal` Step Integration)
-
-Durable workflow engines (`Inngest`, `Temporal`, `Trigger.dev`, `DBOS`) own multi-hour retries, sleeps, and crash replay, while `brainfsm` owns your database entity's valid status graph and atomic CAS writes inside each workflow step:
-
-```ts snippet="adapter-workflow"
-import { context, defineMachine } from "brainfsm";
-import { type AdapterFor, createRunner } from "brainfsm/runner";
-
-type StepState = "QUEUED" | "RUNNING" | "COMPLETED";
-type WorkflowEffect = "EMIT_STARTED" | "EMIT_COMPLETED";
-
-interface WorkflowRunReceipt {
-  stepId: string;
-  version: number;
-  effects: readonly WorkflowEffect[];
-}
-
-interface WorkflowRunRow {
-  id: string;
-  tenantId: string;
-  status: StepState;
-  version: number;
-  leaseToken: number;
-  lastReceipt: WorkflowRunReceipt | null;
-}
-
-interface WorkflowStepTools {
-  run<T>(stepId: string, fn: () => Promise<T>): Promise<T>;
-}
-
-export const correlateWorkflowRun = (row: WorkflowRunRow) => ({
-  runId: row.id,
-  leaseToken: row.leaseToken,
-});
-
-export const workflowEntityMachine = defineMachine({
-  name: "workflowEntity",
-  context: context<WorkflowRunRow>(),
-  correlate: correlateWorkflowRun,
-  events: { START: null, COMPLETE: null },
-  initial: "QUEUED",
-  terminal: ["COMPLETED"],
-  transitions: {
-    QUEUED: { START: [{ to: "RUNNING", effects: ["EMIT_STARTED"] }] },
-    RUNNING: { COMPLETE: [{ to: "COMPLETED", effects: ["EMIT_COMPLETED"] }] },
-    COMPLETED: {},
-  },
-});
-
-export async function executeWorkflowSteps(
-  step: WorkflowStepTools,
-  adapter: AdapterFor<
-    typeof workflowEntityMachine,
-    { tenantId: string; id: string },
-    number,
-    WorkflowRunRow
-  >,
-  key: { tenantId: string; id: string },
-  leaseToken: number,
-): Promise<void> {
-  // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
-  // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects }`
-  // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
-  const runner = createRunner(workflowEntityMachine, {
-    adapter,
-    maxAttempts: 3,
-    effects: {
-      EMIT_STARTED: async () => {},
-      EMIT_COMPLETED: async () => {},
-    },
-  });
-
-  const stepId = "cas-queued-to-running";
-  const receipt = await step.run("cas-queued-to-running", async (): Promise<WorkflowRunReceipt> => {
-    const existing = await adapter.load(key);
-    if (
-      existing &&
-      existing.ctx.leaseToken === leaseToken &&
-      existing.row.lastReceipt?.stepId === stepId
-    ) {
-      return existing.row.lastReceipt;
-    }
-    const transitioned = await runner.dispatchOrThrow(key, "START", {
-      isOwned: (snap) => snap.ctx.leaseToken === leaseToken,
-    });
-    return {
-      stepId,
-      version: transitioned.row.version,
-      effects: transitioned.effects,
-    };
-  });
-
-  for (const effect of receipt.effects) {
-    await step.run(`effect-${effect}-${receipt.version}`, async () => {
-      // Key downstream calls by (key.id, effect, version) for idempotency.
-      return `${key.id}:${effect}:${receipt.version}`;
-    });
-  }
-}
-```
-
-**Unknown-commit network timeouts**: if `compareAndSet` throws a transport error (`ETIMEDOUT`), `brainfsm/runner` surfaces the exception without retrying blindly because the SQL write may have already committed. Key outbound side effects by `(entityId, toState, version)` so retries remain idempotent.
-
 ## Ecosystem Comparison Matrix
 
-Full side-by-side `researchRun` implementations, compile-time safety comparisons, CAS race timelines, and glue-code counts live in [docs/comparison.md](./docs/comparison.md).
+How `brainfsm` compares with `xstate`, `ts-pattern` plus hand-written SQL, and durable workflow engines:
 
-| Dimension | `brainfsm` (`0.1.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
-| **2. Latency (`ns/op`)** | **`13.84`** | `2,208.19` to `5,673.79` | `499.99` | `116.59` | `564.48` | `28.74` | `251.86` | `1,000,000+` (network step) |
-| **3. Tree-shaken gzip** | **`2,324` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
-| **4. Runtime dependencies** | **`0`** | `0` | `0` | `2` (`@zag-js/*`) | `0` (optional `xstate` peer) | `0` | `0` | SDK + broker/server |
-| **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
-| **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
-| **7. Ordered branch guards** | **Yes (`TransitionBranch[]`)** | Yes | Yes (`guard()`) | Guard map strings | Manual `if` in reducers | No built-in multi-branch fallback | Manual `.when()` chains | Manual `if` in code |
-| **8. Shared multi-state edges** | **Yes (`shared: [{ from, on }]`)** | Parent compound state | Duplicated per state | Root `on` only | Manual `if` in reducer | Duplicated `t()` rows | Multi-tuple `.with(...)` | Manual code |
-| **9. Optimistic CAS runner** | **Built-in (`brainfsm/runner`)** | None | None | None | None | None | Hand-rolled per table | Step retries, no row CAS |
-| **10. Pre/post fence (`isOwned`)** | **Built-in (`OWNERSHIP_LOST`)** | None | None | None | None | None | Hand-rolled | Cancel-on-event rules |
-| **11. Post-CAS `deferEffects`** | **Built-in (logs + effects)** | Actions fire pre-persistence | `reduce` runs inline | Actions target DOM | Emits synchronously | Callbacks fire inline | Hand-rolled | Durable `step.run` |
-| **12. Static trap verifier** | **Built-in (`verifyMachine`)** | External tooling only | None | None | None | None | None (`exhaustive` checks inputs, not graph traps) | None |
-| **13. Log-correlation guard** | **Built-in (`K3` + AST/lexer CI)** | None | None | None | None | None | None | Trace IDs per workflow |
-| **14. Deterministic Mermaid** | **Built-in (`toMermaid`)** | Stately Inspector | Third-party | None | None | None | None | Workflow UI DAG only |
+| | `brainfsm` | `xstate` v5 | `ts-pattern` + hand-written SQL | Workflow engines (`Temporal`, `Inngest`) |
+| --- | --- | --- | --- | --- |
+| Model | Flat state table + CAS runner | Actor statecharts | Pattern matching | Durable workflow replay |
+| Latency per transition | **`13.84` ns** | `2,208.19` to `5,673.79` ns | `251.86` ns | Not measured (network step) |
+| Safe concurrent writes | **Built in (`brainfsm/runner`)** | None | Hand-written per table | Step retries, no row CAS |
+| Effects after commit | **Built in (`deferEffects`)** | Actions fire before you save | Hand-written | Durable `step.run` |
+| Trap-state check in CI | **Built in (`verifyMachine`)** | External tools only | None | None |
+| Browser, Edge, and Node | **Yes** | Yes | Yes | Backend workers only |
+
+The full `14`-row matrix across `8` approaches, side-by-side code, and a CAS race timeline are in [docs/comparison.md](./docs/comparison.md#ecosystem-comparison-matrix).
 
 ## When Not to Use brainfsm
 
@@ -863,16 +374,19 @@ Full side-by-side `researchRun` implementations, compile-time safety comparisons
 
 ## API Summary
 
-| Subpath | Runtime Exports & Key Types |
-| --- | --- |
-| `brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
-| `brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
-| `brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
-| `brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
+The functions most apps call:
 
-Every `BrainFsmError` subclass exposes a stable `err.code` (`BrainFsmErrorCode`) string discriminant alongside `instanceof`. Across mixed ESM/CJS or bundled module graphs where separate copies of a package can exist, check `typeof err === "object" && err !== null && "code" in err` (for example `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`).
+| Function | Entrypoint | What it does |
+| --- | --- | --- |
+| `defineMachine` | `brainfsm` | Defines and compiles a machine. Use `context<T>()` and `payload<T>()` to type it. |
+| `machine.transition`, `can`, `validEvents`, `assert` | `brainfsm` | Pure checks. They never log and never touch the database. |
+| `createRunner` | `brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
+| `verifyMachine` | `brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. |
+| `assertCorrelatedMachines` | `brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
+| `toMermaid` | `brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
+| `safeCorrelate` | `brainfsm` | Copies up to `MAX_CORRELATION_KEYS` (`32`) primitive fields for a log line and drops the `21` `PROTECTED_KEYS`. |
 
-`machine.validEvents(state, ctx)` evaluates context-only guards and keeps payload-carrying events (`payload<T>()`) included because their payload is not yet known; call `machine.can(state, event, ctx, eventPayload)` once the caller supplies the payload, or `machine.assert(state, event, ctx, eventPayload)` to validate synchronously and throw `NoTransitionError` / `GuardBlockedError` without returning a result object. Use `AdapterFor<typeof machine, Key, Token, Row>` and `EffectsFor<typeof machine, Key, Row>` to type adapters and effect handler maps directly from a machine definition (`EffectHandler` receives `payload: undefined` for `null`-declared events), and `CorrelationObject` when annotating `correlate` return types explicitly. Subpath exports ship both `.d.mts` (ESM) and `.d.cts` (CJS) declarations for `moduleResolution: "bundler" | "nodenext" | "node16"`. In `verifyMachine(machine, { allowUnreachable })`, `allowUnreachable` exempts historical database states that are unreachable from `initial` while still flagging any reachable dead-end trap state.
+Every export and type, plus usage notes, is in [docs/api.md](./docs/api.md).
 
 ## License
 

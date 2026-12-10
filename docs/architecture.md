@@ -30,6 +30,19 @@ At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call p
 
 When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ ctx, event, payload })` in declaration order and picks the first branch returning `true`. If a guard throws an exception, evaluation stops at once without running later fallback guards and returns `{ ok: false, reason: "GUARD_BLOCKED", from, event }`, surfacing the raw error through `evaluate` on `Symbol.for("brainfsm.internal")` for `assert` and `runner` diagnostics.
 
+The compiled layout:
+
+```text
+State index s in [0..S-1]      Event index e in [0..E-1]
+        |                                |
+        +------> cell = s * E + e <------+
+                        |
+                        v
+        cells[cell]: Frozen Branch[]
+          [0] { guard?: fn, result: Frozen<{ ok: true, from, to, event, effects }> }
+          [1] { guard?: undefined, result: Frozen<{ ok: true, ... }> }
+```
+
 ## Strict TypeScript Inference and NoInfer
 
 `defineMachine` uses four design choices to catch graph mistakes at compile time without forcing manual generic annotations:
@@ -72,3 +85,9 @@ Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed cor
 2. **`TRAP_STATE`.** When the machine declares `terminal` states, a reverse BFS from them finds every state with a path to completion, and any other non-terminal state fails. This catches zero-edge states, self-loop-only `RUNNING -> RUNNING` traps, and closed `A <-> B` cycles. Without `terminal` states, a state fails when it has no edge to another state.
 3. **`SHADOWED_BRANCH`.** An unguarded branch wins every time on its `(state, event)` pair, so any branch after it never runs. The common case is a guarded retry branch placed after an unguarded fallback.
 4. **`UNUSED_EVENT`.** A declared event has `0` transitions.
+
+## Why the Engine Runs on the Calling Thread
+
+1. **Pure V8 table lookup costs `13.84` ns.** Crossing a Node N-API boundary with JS object and string marshaling costs an estimated tens to hundreds of nanoseconds before Rust runs one instruction (not measured here). Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+2. **Cross-thread IPC costs `12,921.53` ns per step.** Passing `{ state, event, synthAttempts }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) across the `5`-step `researchRun` lifecycle is **`933.6x` slower** than evaluating the transition inline on the calling V8 thread.
+3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads.

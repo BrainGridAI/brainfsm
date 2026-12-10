@@ -12,6 +12,7 @@ See [README.md](../README.md) for the quickstart and [docs/adapters.md](./adapte
 4. [Compile-Time Type Safety Audit](#compile-time-type-safety-audit)
 5. [Glue-Code Line Count Summary](#glue-code-line-count-summary)
 6. [Benchmark Methodology and Reproduction](#benchmark-methodology-and-reproduction)
+7. [Ecosystem Comparison Matrix](#ecosystem-comparison-matrix)
 
 ## The Reference Domain Problem
 
@@ -384,3 +385,22 @@ pnpm bench:report
 pnpm bench:report -- --json
 pnpm bench
 ```
+
+## Ecosystem Comparison Matrix
+
+| Dimension | `brainfsm` (`0.1.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
+| **2. Latency (`ns/op`)** | **`13.84`** | `2,208.19` to `5,673.79` | `499.99` | `116.59` | `564.48` | `28.74` | `251.86` | Not measured (one network step per transition) |
+| **3. Tree-shaken gzip** | **`2,324` B** | `11,921` to `12,058` B (`@xstate/fsm` deprecated) | `1,024` B | `747` B | `2,994` B | `1,232` B | `1,816` B | Server SDK + worker infra |
+| **4. Runtime dependencies** | **`0`** | `0` | `0` | `2` (`@zag-js/*`) | `0` (optional `xstate` peer) | `0` | `0` | SDK + broker/server |
+| **5. Browser + Edge + Node** | **Yes (`"types": []`)** | Yes | Yes | DOM-oriented | Yes | Yes (`javascript-state-machine` unmaintained) | Yes | Backend workers only |
+| **6. Strict `NoInfer` types** | **Yes (typos fail compile)** | Partial (`setup()` verbose) | Weak string generics | Widget-schema oriented | Store event types only | Manual generic params required | Manual union annotations | Workflow step I/O only |
+| **7. Ordered branch guards** | **Yes (`TransitionBranch[]`)** | Yes | Yes (`guard()`) | Guard map strings | Manual `if` in reducers | No built-in multi-branch fallback | Manual `.when()` chains | Manual `if` in code |
+| **8. Shared multi-state edges** | **Yes (`shared: [{ from, on }]`)** | Parent compound state | Duplicated per state | Root `on` only | Manual `if` in reducer | Duplicated `t()` rows | Multi-tuple `.with(...)` | Manual code |
+| **9. Optimistic CAS runner** | **Built-in (`brainfsm/runner`)** | None | None | None | None | None | Hand-rolled per table | Step retries, no row CAS |
+| **10. Pre/post fence (`isOwned`)** | **Built-in (`OWNERSHIP_LOST`)** | None | None | None | None | None | Hand-rolled | Cancel-on-event rules |
+| **11. Post-CAS `deferEffects`** | **Built-in (logs + effects)** | Actions fire pre-persistence | `reduce` runs inline | Actions target DOM | Emits synchronously | Callbacks fire inline | Hand-rolled | Durable `step.run` |
+| **12. Static trap verifier** | **Built-in (`verifyMachine`)** | External tooling only | None | None | None | None | None (`exhaustive` checks inputs, not graph traps) | None |
+| **13. Log-correlation guard** | **Built-in (`K3` + AST/lexer CI)** | None | None | None | None | None | None | Trace IDs per workflow |
+| **14. Deterministic Mermaid** | **Built-in (`toMermaid`)** | Stately Inspector | Third-party | None | None | None | None | Workflow UI DAG only |
