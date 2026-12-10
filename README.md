@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/logo.svg" alt="brainfsm logo" width="120">
+</p>
+
 # brainfsm
 
 Zero-dependency, constant-time finite state machine engine, adapter-backed Compare-And-Set (`CAS`) runner, static trap-state verifier, and Mermaid diagram exporter for TypeScript.

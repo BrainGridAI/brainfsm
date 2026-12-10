@@ -1150,6 +1150,17 @@ export const r = createRunner(m, {
         }
         if (inFence) continue;
         const strippedInline = line.replace(/`[^`]*`/g, "");
+        // HTML image sources (the README logo) must resolve to a file in the repo
+        const srcRegex = /<img\b[^>]*\bsrc="([^"]+)"/g;
+        for (let s = srcRegex.exec(strippedInline); s !== null; s = srcRegex.exec(strippedInline)) {
+          const src = (s[1] ?? "").trim();
+          if (/^https?:/.test(src)) continue;
+          const srcFile = resolve(dirname(file), src);
+          expect(
+            existsSync(srcFile) && statSync(srcFile).isFile(),
+            `Broken image "${src}" in ${file} -> ${srcFile}`,
+          ).toBe(true);
+        }
         const linkRegex = /\[[^\]]+\]\(([^)]+)\)/g;
         for (
           let m = linkRegex.exec(strippedInline);
