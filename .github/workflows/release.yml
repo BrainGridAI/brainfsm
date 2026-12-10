@@ -1,7 +1,6 @@
-# Stages @braingrid/brainfsm on npm through Trusted Publishing (OIDC). No NPM_TOKEN.
+# Publishes @braingrid/brainfsm to npm through Trusted Publishing (OIDC). No NPM_TOKEN.
 # npm accepts the OIDC token only from this file (release.yml) in the `npm` environment.
-# `npm stage publish` stages the version; it goes live only after a maintainer approves it
-# on npmjs.com with 2FA.
+# The version goes live when this job ends; there is no approval step.
 #
 # The checks are `pnpm verify` without `sh .kit/kit.sh guards`: the guards need the kit,
 # which a runner does not have, and the shim exits 1 there.
@@ -20,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  stage-publish:
+  publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
@@ -35,7 +34,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
           registry-url: https://registry.npmjs.org
-      # `npm stage` ships in npm 12; Trusted Publishing needs npm >= 11.5.1.
+      # Trusted Publishing needs npm >= 11.5.1; the runner's Node 22 npm is older.
       - run: npm install --global npm@12.2.3
       - run: npm --version
       - name: Check the release tag matches package.json
@@ -54,4 +53,4 @@ jobs:
       - run: pnpm lint
       - run: pnpm type-check
       - run: pnpm exec vitest run --project unit --project integration --reporter=verbose
-      - run: npm stage publish --access public --provenance
+      - run: npm publish --access public --provenance
