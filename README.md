@@ -1,10 +1,18 @@
-<p align="center">
-  <img src="./docs/assets/logo.svg" alt="brainfsm logo" width="120">
-</p>
+<div align="center">
+
+<img src="./docs/assets/logo.svg" alt="brainfsm logo" width="120">
 
 # BrainFSM
 
-State machines for TypeScript that keep your database rows correct when many workers change them at once.
+**State machines for TypeScript that keep your database rows correct when many workers change them at once.**
+
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![npm: brainfsm v0.1.0](https://img.shields.io/badge/npm-brainfsm%20v0.1.0-cb3837)](package.json)
+[![CI: kit/merge-ready](https://img.shields.io/badge/CI-kit%2Fmerge--ready-brightgreen)](CLAUDE.md#verification-gates)
+
+<sub>Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)</sub>
+
+</div>
 
 `brainfsm` runs one state machine definition across Node and Edge backends, React `'use client'` components, API routes, and background workers. Your SQL queries, ORM client, and transactions stay in your own code.
 
@@ -31,7 +39,12 @@ State machines for TypeScript that keep your database rows correct when many wor
 Give this prompt to your coding agent in your repository:
 
 ```text
-Find all the implicit and explicit state machines in my code and implement BrainFSM. Make sure everything is fully tested, hardened and production ready.
+Find all the implicit and explicit state machines in my code.
+Implement BrainFSM.
+Make sure everything is:
+- fully tested
+- hardened
+- production ready
 ```
 
 ## Why State Machines Build Quality Software
@@ -391,3 +404,5 @@ Every export and type, plus usage notes, is in [docs/api.md](./docs/api.md).
 ## License
 
 [MIT](./LICENSE)
+
+Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)

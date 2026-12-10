@@ -1060,6 +1060,15 @@ export const r = createRunner(m, {
       "The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests/fixtures/production-machines.ts) pin each case.",
     );
 
+    // Every braingrid.ai link (header credit and closing credit) carries the README UTM tags
+    const braingridLinks = [...readme.matchAll(/https?:\/\/(?:www\.)?braingrid\.ai[^)\s"]*/g)].map(
+      (m) => m[0],
+    );
+    expect(braingridLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of braingridLinks) {
+      expect(link).toContain("utm_source=github&utm_medium=readme&utm_campaign=brainfsm");
+    }
+
     // 60-second quickstart covering defineMachine, can/validEvents, createRunner + isOwned, verifyMachine + assertCorrelatedMachines, and toMermaid
     expect(readme).toContain("## 60-Second Quickstart");
     expect(readme).toContain("defineMachine(");
