@@ -1179,6 +1179,7 @@ export const r = createRunner(m, {
       join(ROOT, "docs", "architecture.md"),
       join(ROOT, "docs", "adapters.md"),
       join(ROOT, "docs", "changelog.md"),
+      join(ROOT, "changelog", "README.md"),
       join(ROOT, "docs", "testing.md"),
       join(ROOT, "docs", "api.md"),
     ];
