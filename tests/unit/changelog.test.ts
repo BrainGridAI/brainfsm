@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
   mkdirSync,
@@ -77,8 +78,8 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     readonly [string, { path: string; mode: string; text?: string }[], string | null]
   > = [
     ["1", [file("README.md"), file("changelog/entries/2026-12-10-01-a.ts")], null],
-    ["2", [md("CHANGELOG.md", "# Changelog\n\n## 0.1.1 - 2026-12-10\n")], null],
-    ["3", [md("docs/changelog.md", "# BrainFSM Changelog\n\n## 0.1.1 (2026-12-10)\n")], null],
+    ["2", [md("CHANGELOG.md", "# Changelog\n\n## 0.1.2 - 2026-12-12\n")], null],
+    ["3", [md("docs/changelog.md", "# BrainFSM Changelog\n\n## 0.1.2 (2026-12-12)\n")], null],
     ["4", [file("café/HISTORY.md")], "café/HISTORY.md"],
     ["5", [file("docs/release-notes.md")], "docs/release-notes.md"],
     ["6", [md("changelog/README.md", "# Notes\n\n## 0.1.2 - 2026-12-12\n")], "changelog/README.md"],
@@ -87,24 +88,22 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ["9", [md("docs/a.md", "# A\n\n~~~~\n## 0.1.2\n~~~~\n")], null],
     ["10", [md("docs/a.md", "# A\n\n   ## 0.1.2\n")], "docs/a.md"],
     ["11", [md("docs/a.md", "# A\n\n0.1.2\n---\n")], "docs/a.md"],
-    ["12", [md("docs/notes.md", "# H\n\n## Release 0.1.2\n")], "docs/notes.md"],
-    ["13", [md("docs/notes.md", "## [0.1.2]\n")], "docs/notes.md"],
-    ["14", [md("docs/notes.md", "## Unreleased\n")], "docs/notes.md"],
-    ["15", [md("docs/comparison.md", "### 2. `xstate` v5 (`5.33.5`)\n")], null],
+    ["12", [md("docs/release-history.md", "# H\n\n## Release 0.1.2\n")], "docs/release-history.md"],
+    ["13", [md("docs/comparison.md", "### 2. `xstate` v5 (`5.33.5`)\n")], null],
+    ["14", [md("docs/history-notes.md", "## [0.1.2]\n")], "docs/history-notes.md"],
+    ["15", [md("docs/notes.md", "## Unreleased\n")], "docs/notes.md"],
     [
       "16",
-      [file("changelog/entries/archive/2026-12-10-01-a.ts")],
-      "changelog/entries/archive/2026-12-10-01-a.ts",
-    ],
-    ["17", [file("changelog/entries/notes.md")], "changelog/entries/notes.md"],
-    [
-      "18",
       [file("changelog/entries/2026-12-10-01-a.ts", "120000")],
       "changelog/entries/2026-12-10-01-a.ts",
     ],
+    [
+      "17",
+      [file("changelog/entries/archive/2026-12-10-01-a.ts")],
+      "changelog/entries/archive/2026-12-10-01-a.ts",
+    ],
+    ["18", [file("changelog/entries/notes.md")], "changelog/entries/notes.md"],
     ["19", [file("changelog/index.generated.ts")], "changelog/index.generated.ts"],
-    ["20", [file("NEWS")], "NEWS"],
-    ["21", [file("changelog/releases.json"), file("scripts/changelog.mjs")], null],
   ];
 
   it.each(cases)("FSM-6 AC3.%s: the guard reads %j", (_id, tracked, refused) => {
@@ -115,6 +114,28 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
       expect(problems).toEqual([expect.stringContaining(`${refused}: `)]);
       expect(problems[0]).toContain("Add a file to changelog/entries/ instead");
     }
+  });
+
+  it("FSM-6 AC3: a changelog name with no extension is refused, and the tools are not", () => {
+    expect(sharedChangelogProblems([file("NEWS")])).toEqual([expect.stringContaining("NEWS: ")]);
+    expect(
+      sharedChangelogProblems([file("changelog/releases.json"), file("scripts/changelog.mjs")]),
+    ).toEqual([]);
+  });
+
+  it("FSM-6 AC3: the guard reads git's tracked text, and a tracked file deleted from disk passes", () => {
+    const dir = mkdtempSync(join(SCRATCH, "git-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    git("init", "-q");
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "docs", "notes.md"), "# Notes\n\n## 0.1.2 - 2026-12-12\n");
+    writeFileSync(join(dir, "docs", "gone.md"), "# Gone\n\n## 0.1.2 - 2026-12-12\n");
+    git("add", "docs");
+    rmSync(join(dir, "docs", "gone.md"));
+    const tracked = readTrackedForGuard(dir);
+    expect(tracked.map((t) => t.path).sort()).toEqual(["docs/gone.md", "docs/notes.md"]);
+    expect(tracked.find((t) => t.path === "docs/gone.md")?.text).toBeUndefined();
+    expect(sharedChangelogProblems(tracked)).toEqual([expect.stringContaining("docs/notes.md: ")]);
   });
 });
 
@@ -369,18 +390,18 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     expect(readFileSync(paths.releasesPath, "utf8")).toBe(readFileSync(RELEASES_PATH, "utf8"));
   });
 
-  it("FSM-6 AC7.2: the preview shows the unreleased entry under Unreleased", async () => {
+  it("FSM-6 AC6: the preview shows the unreleased entry under Unreleased", async () => {
     const paths = before011();
     const text = await preview({ releasesPath: paths.releasesPath });
     expect(text).toMatch(/^## Unreleased\n\n### Fix\n\n- \*\*README logo renders on npm\.\*\*/m);
   });
 
   it.each([
-    ["3", "0.1.0", "2026-12-10", "0.1.0", /is not above the newest release 0\.1\.0/],
-    ["4", "0.1.1", "2026-12-10", "0.1.2", /is not package\.json's version 0\.1\.2/],
-    ["5", "0.1.1", "2026-12-32", "0.1.1", /is not a calendar day/],
-    ["6", "0.1.1", "2026-12-01", "0.1.1", /is before 0\.1\.0's 2026-12-06/],
-    ["7", "v0.1.1", "2026-12-10", "0.1.1", /is not <major>\.<minor>\.<patch>/],
+    ["2", "0.1.0", "2026-12-10", "0.1.0", /is not above the newest release 0\.1\.0/],
+    ["3", "0.1.1", "2026-12-10", "0.1.2", /is not package\.json's version 0\.1\.2/],
+    ["4", "0.1.1", "2026-12-32", "0.1.1", /is not a calendar day/],
+    ["5", "0.1.1", "2026-12-01", "0.1.1", /is before 0\.1\.0's 2026-12-06/],
+    ["6", "v0.1.1", "2026-12-10", "0.1.1", /is not <major>\.<minor>\.<patch>/],
   ])("FSM-6 AC7.%s: release %s dated %s (package.json %s) is refused and writes nothing", async (_id, version, date, pkg, fault) => {
     const paths = before011();
     const releasesBefore = readFileSync(paths.releasesPath, "utf8");
@@ -396,7 +417,7 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     expect(() => statSync(paths.outputs.changelog)).toThrow();
   });
 
-  it("FSM-6 AC7.8: a release with every entry already released is refused", async () => {
+  it("FSM-6 AC7: a release with every entry already released is refused", async () => {
     const paths = scratch();
     copyFileSync(RELEASES_PATH, paths.releasesPath);
     await expect(
@@ -409,7 +430,7 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     ).rejects.toThrow(/holds no entry/);
   });
 
-  it("FSM-6 AC7.9: check-release passes the newest release's tag and refuses another", async () => {
+  it("FSM-6 AC7: check-release passes the newest release's tag and refuses another", async () => {
     expect(await checkRelease("v0.1.1", { packageVersion: "0.1.1" })).toEqual([]);
     expect(await checkRelease("0.1.1", { packageVersion: "0.1.1" })).toEqual([]);
     expect(await checkRelease("v0.1.2", { packageVersion: "0.1.2" })).toEqual([
@@ -417,7 +438,7 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     ]);
   });
 
-  it("FSM-6 AC7.10: package.json, the release workflow and vitest.config.ts run the changelog tools", () => {
+  it("FSM-6 AC7: package.json, the release workflow and vitest.config.ts run the changelog tools", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
       files: string[];

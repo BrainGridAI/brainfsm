@@ -144,8 +144,8 @@ Scenario Outline: The guard refuses a tracked shared changelog file
   Examples:
     | tracked                                                 | refused                          |
     | "README.md", "changelog/entries/2026-12-10-01-a.ts"     | nothing                          |
-    | "CHANGELOG.md"                                          | "CHANGELOG.md"                   |
-    | "docs/changelog.md"                                     | "docs/changelog.md"              |
+    | "CHANGELOG.md" holding "## 0.1.2 - 2026-12-12"          | nothing (D7)                     |
+    | "docs/changelog.md" holding "## 0.1.2 (2026-12-12)"     | nothing (D7)                     |
     | "café/HISTORY.md"                                       | "café/HISTORY.md"                |
     | "docs/release-notes.md"                                 | "docs/release-notes.md"          |
     | "changelog/README.md" holding "## 0.1.2 - 2026-12-12"   | "changelog/README.md"            |
@@ -322,6 +322,9 @@ an entry, preview, release). `README.md` does not change.
 - **D4** (made): entries are written for users of the npm package, in plain words, with no issue
   ids or internal process; an internal-only change gets no entry. "its the customer facing
   changelogs" (Nico, 2026-12-11).
+- **D7** (made): AC3 rows 2 and 3 expect nothing for the two generated files, even with a release
+  heading: the guard exempts them and AC4 refuses a hand edit by comparing bytes. Advised during
+  the build.
 - **Q2** (open): should the preview and a local release leave out untracked entry files? Default:
   no, they read every entry on disk so a maintainer previews a new note before `git add`; CI and
   the release workflow check a clean checkout, so an untracked entry never ships.

@@ -103,12 +103,6 @@ describe("FSM-6 AC1: an entry that disagrees with its name or the format fails t
     ],
     ["11", "2026-12-11-01-x.ts", entry({ summary: "   " }), /summary is empty/],
     ["12", "2026-12-11-01-x.ts", entry({ summary: 42 }), /summary is not a string/],
-    [
-      "13",
-      "2026-12-11-01-x.ts",
-      entry({ items: [{ title: "Two.", body: "B." }] }),
-      /item 1 title ends with a period/,
-    ],
   ];
 
   it.each(cases)("FSM-6 AC1.%s: %s is refused and named", (_id, file, bad, fault) => {
@@ -116,6 +110,16 @@ describe("FSM-6 AC1: an entry that disagrees with its name or the format fails t
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(`changelog entry ${file}:`);
     expect(problems[0]).toMatch(fault);
+  });
+
+  it("FSM-6 AC1: an item title that ends with a period is refused and named", () => {
+    const file = "2026-12-11-01-x.ts";
+    const problems = entryProblems(
+      [logoEntry, entry({ items: [{ title: "Two.", body: "B." }] })],
+      [LOGO, file],
+    );
+    expect(problems).toEqual([expect.stringContaining(`changelog entry ${file}:`)]);
+    expect(problems[0]).toMatch(/item 1 title ends with a period/);
   });
 
   it("FSM-6 AC1.9: an entry with no `satisfies ChangelogEntry` is refused", () => {
