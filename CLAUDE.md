@@ -14,7 +14,7 @@ this file with it.
 | Package | npm `@braingrid/brainfsm` (public; subpaths `/runner`, `/testing`, `/mermaid`). The scanner reads the name from `BRAINFSM_PACKAGE_NAME` in `src/testing/scanner-rules.ts` |
 
 Root `orca.yaml` calls the shared kit for setup and archive and waits for setup before agent startup.
-Provisioning runs through `.kit/kit.sh` and `.kit/kit.env`; read failures in `.context/kit-errors.log`.
+Provisioning runs through `.kit/kit.sh` and `.kit/kit.env`; read failures in `.kit/state/kit-errors.log` (`.context/kit-errors.log` in an old checkout that has `.context` and no `.kit/state`).
 
 ## The product
 
