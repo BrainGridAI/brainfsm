@@ -293,8 +293,40 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ],
     ["an upper-case HTML heading", "<H2>1.2.3</H2>\n", true],
     ["an HTML heading in a details block", "<details>\n<h3>1.2.3</h3>\n</details>\n", true],
+    ["a Setext heading with a hard line break", "Release  \n1.2.3\n---\n", true],
+    ["an Unreleased Setext heading with a hard line break", "Unreleased  \nChanges\n---\n", true],
+    ["an HTML heading over two blocks", "<h2><div>Release</div><div>1.2.3</div></h2>\n", true],
+    ["a version after hidden text", "## <span hidden>Updates</span>1.2.3\n", true],
+    ["a version in hidden text", "## <span hidden>1.2.3</span>Notes\n", false],
+    ["a hidden HTML heading", "<h2 hidden>1.2.3</h2>\n", false],
+    ["an HTML heading in a hidden block", "<div hidden><h2>1.2.3</h2></div>\n", false],
+    ["an HTML heading hidden until found", '<h2 hidden="until-found">1.2.3</h2>\n', true],
+    ["a version split by an image", '<h2>1.<img src="x.png">2.3</h2>\n', false],
+    ["a version split by a block", "<h2>1.<div>2.3</div></h2>\n", false],
+    ["a version in a ruby base", "<h2><ruby>1.2.3<rt>one</rt></ruby> notes</h2>\n", true],
+    ["a version in a ruby annotation", "<h2><ruby>Notes<rt>1.2.3</rt></ruby></h2>\n", false],
   ])("FSM-6 AC3: K2 reads %s as %s", (_name, text, heading) => {
     expect(hasReleaseHeading(text)).toBe(heading);
+  });
+
+  it("FSM-6 AC3: K2 reads HTML nested 20,000 deep", () => {
+    const deep = `${"<div>".repeat(20_000)}Notes${"</div>".repeat(20_000)}\n`;
+    expect(hasReleaseHeading(deep)).toBe(false);
+    const spans = `<h2>${"<span>".repeat(20_000)}1.2.3${"</span>".repeat(20_000)}</h2>\n`;
+    expect(hasReleaseHeading(spans)).toBe(true);
+  });
+
+  it("FSM-6 AC3: K2 reads past its cap to the end of a version", () => {
+    const long = `1.2.${"3".repeat(300)}`;
+    expect(hasReleaseHeading(`<h2>Release ${long}<span>.4</span></h2>\n`)).toBe(false);
+    expect(hasReleaseHeading(`<h2>Release ${long}<span> notes</span></h2>\n`)).toBe(true);
+  });
+
+  it("FSM-6 AC3: the guard refuses markdown nested too deeply to read", () => {
+    const text = `${">".repeat(20_000)} 1.2.3\n`;
+    expect(sharedChangelogProblems([{ path: "docs/deep.md", mode: "100644", text }])).toEqual([
+      expect.stringContaining("docs/deep.md: is nested too deeply to read as markdown"),
+    ]);
   });
 
   it("FSM-6 AC3: K2 reads an HTML block of 200,000 headings", () => {

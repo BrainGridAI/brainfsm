@@ -299,8 +299,11 @@ an entry, preview, release). `README.md` does not change.
   that no stray `<!--` elsewhere hides it; or an HTML heading (`<h1>` to `<h6>`) in the whole file
   as `marked` renders it and the HTML parser `parse5` reads it as a browser does, never in code, a
   comment, an attribute value or image text. A heading's text is its visible text, outside
-  `script`, `style`, `template`, `title`, `iframe`, `noscript`, `noembed` and `noframes`,
-  whose text starts with
+  `script`, `style`, `template`, `title`, `iframe`, `noscript`, `noembed`, `noframes`, ruby
+  annotations (`rt`, `rp`) and any element with the `hidden` attribute (except
+  `hidden="until-found"`), with a space for each `<br>`, image or block element between words; CSS
+  is not read. A markdown file nested too deeply for `marked` to read is refused, never passed.
+  A heading counts when its text starts with
   `<major>.<minor>.<patch>`, `v<major>.<minor>.<patch>`, `[<major>.<minor>.<patch>`,
   `Release <version>`, `Version <version>` or `Unreleased`, the version not followed by another
   `.<n>` (`1.2.3.4` is not one). A version inside other heading text

@@ -197,8 +197,9 @@ const REGULAR_MODES = Object.freeze(["100644", "100755"]);
 const markdown = new Marked({ gfm: true });
 /**
  * The elements whose text is never heading text a reader sees: scripts and styles, a template's
- * inert content, the document title, an iframe's fallback, and what shows only without scripts.
- * A textarea's or xmp's text shows on the page, so it counts.
+ * inert content, the document title, an iframe's fallback, what shows only without scripts, and
+ * ruby annotations, which sit above the line. A textarea's or xmp's text shows on the page, so it
+ * counts. CSS (an inline `style`) is not read.
  */
 const HIDDEN_TAGS = new Set([
   "script",
@@ -209,25 +210,106 @@ const HIDDEN_TAGS = new Set([
   "noscript",
   "noembed",
   "noframes",
+  "rp",
+  "rt",
 ]);
 const HEADING_TAG_RE = /^h[1-6]$/;
+/**
+ * The phrasing elements, which sit inside a line of text. Any other element (a `div`, a `p`, a
+ * list item) starts its own line, so its text is kept apart from its neighbours by a space.
+ */
+const INLINE_TAGS = new Set([
+  "a",
+  "abbr",
+  "b",
+  "bdi",
+  "bdo",
+  "cite",
+  "code",
+  "data",
+  "del",
+  "dfn",
+  "em",
+  "font",
+  "i",
+  "ins",
+  "kbd",
+  "label",
+  "mark",
+  "q",
+  "rb",
+  "ruby",
+  "s",
+  "samp",
+  "small",
+  "span",
+  "strike",
+  "strong",
+  "sub",
+  "sup",
+  "time",
+  "tt",
+  "u",
+  "var",
+  "wbr",
+]);
+/**
+ * K2 reads only the start of a heading: a release heading is told by its first words. The read
+ * stops at a node boundary past this many characters, never inside a run of digits and periods,
+ * so `1.2.3` is never cut off before a `.4`.
+ */
+const HEADING_TEXT_CAP = 256;
 
-/** The text a reader sees in a parse5 node: its text nodes, outside the hidden elements. */
-function visibleText(node) {
-  if (node.nodeName === "#text") return node.value;
-  if (HIDDEN_TAGS.has(node.nodeName) || !node.childNodes) return "";
+/**
+ * True for an element a reader never sees: a hidden tag, or one with the `hidden` attribute.
+ * `hidden="until-found"` is not hidden: a browser shows it when a search finds its text.
+ */
+const isHidden = (node) =>
+  HIDDEN_TAGS.has(node.nodeName) ||
+  (node.attrs ?? []).some(
+    (attr) => attr.name === "hidden" && attr.value.trim().toLowerCase() !== "until-found",
+  );
+
+/** True when the text read so far is long enough and does not end inside a version. */
+const readEnough = (text) => text.length >= HEADING_TEXT_CAP && !/[\d.]$/.test(text);
+
+/**
+ * The start of the text a reader sees in a parse5 element, with single spaces: its text nodes
+ * outside hidden elements, and a space around each element that is not inline, such as a `<div>`,
+ * a `<br>` or an `<img>`. It walks with its own stack, so no nesting depth can overflow the call
+ * stack.
+ */
+function visibleText(root) {
   let text = "";
-  for (const child of node.childNodes) text += visibleText(child);
-  return text;
+  const stack = [root];
+  while (stack.length > 0 && !readEnough(text)) {
+    const node = stack.pop();
+    let piece;
+    if (typeof node === "string") piece = node;
+    else if (node.nodeName === "#text") piece = node.value;
+    else if (node.nodeName === "#comment" || isHidden(node)) continue;
+    else if (!node.childNodes?.length) piece = INLINE_TAGS.has(node.nodeName) ? "" : " ";
+    else {
+      const gap = INLINE_TAGS.has(node.nodeName) ? "" : " ";
+      stack.push(gap);
+      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
+      stack.push(gap);
+      continue;
+    }
+    text = (text + piece).replace(/\s+/g, " ").trimStart();
+  }
+  return text.trim();
 }
 
-/** Adds the text of each `<h1>` to `<h6>` element under the node to `out`, in document order. */
-function htmlHeadingTexts(node, out) {
-  for (const child of node.childNodes ?? []) {
-    if (HEADING_TAG_RE.test(child.nodeName)) {
-      out.push(visibleText(child).replace(/\s+/g, " ").trim());
-    }
-    if (!HIDDEN_TAGS.has(child.nodeName)) htmlHeadingTexts(child, out);
+/** Adds the text of each visible `<h1>` to `<h6>` under the parse5 node to `out`. */
+function htmlHeadingTexts(root, out) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (isHidden(node)) continue;
+    if (HEADING_TAG_RE.test(node.nodeName)) out.push(visibleText(node));
+    const children = node.childNodes ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
   return out;
 }
@@ -240,6 +322,8 @@ function htmlHeadingTexts(node, out) {
  * - each `<h1>` to `<h6>` in the whole file rendered by marked and read by parse5 as a browser does
  *   (the WHATWG algorithm), so code, comments, attribute values and image text are never one.
  * A heading's text is its visible text, outside the hidden elements, with single spaces.
+ * Throws a RangeError when marked cannot read the text: nesting so deep that it overflows the
+ * call stack. The guard refuses such a file, since it cannot tell what the file holds.
  */
 export function hasReleaseHeading(text) {
   const source = text.replace(/^\uFEFF/, "");
@@ -295,8 +379,21 @@ export function sharedChangelogProblems(tracked) {
       }
     } else if (CHANGELOG_NAME_RE.test(base)) {
       say(path, "is a hand-kept changelog; CHANGELOG.md and docs/changelog.md are generated");
-    } else if (MARKDOWN_RE.test(base) && text && hasReleaseHeading(text)) {
-      say(path, "holds a release heading, so it collects release notes in one file");
+    } else if (MARKDOWN_RE.test(base) && text) {
+      let heading;
+      try {
+        heading = hasReleaseHeading(text);
+      } catch (error) {
+        // Only a call stack overflow is deep nesting; any other error is a failure to report.
+        if (!(error instanceof RangeError) || !/call stack/i.test(error.message)) throw error;
+        say(
+          path,
+          "is nested too deeply to read as markdown, so the guard cannot tell whether it holds a release heading",
+          "Reduce its nesting of block quotes, lists or emphasis",
+        );
+        continue;
+      }
+      if (heading) say(path, "holds a release heading, so it collects release notes in one file");
     }
   }
   return problems;
