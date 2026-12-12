@@ -41,8 +41,9 @@ import {
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-// marked is ESM only: a static import works on every Node 22, where require(esm) needs 22.12.
-import { Lexer } from "marked";
+// marked and parse5 are ESM only: a static import works on every Node 22; require(esm) needs 22.12.
+import { Marked } from "marked";
+import { parseFragment } from "parse5";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const CHANGELOG_DIR = join(ROOT, "changelog");
@@ -192,123 +193,65 @@ const SYMLINK_MODE = "120000";
 /** The git modes of a regular file. A symbolic link (120000) or a gitlink (160000) is not one. */
 const REGULAR_MODES = Object.freeze(["100644", "100755"]);
 
-/** Text with single spaces, trimmed. */
-const squash = (text) => text.replace(/\s+/g, " ").trim();
-
-/** An HTML tag at a position, with quoted attribute values that may hold `<` or `>`. */
-const TAG_AT_RE = /<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/y;
-/** The elements whose contents are raw text: a tag inside one is text, never a tag. */
-const RAW_TEXT_TAGS = new Set(["script", "style", "textarea"]);
-
+/** marked set to CommonMark and GFM, as GitHub and npm render a markdown file. */
+const markdown = new Marked({ gfm: true });
 /**
- * HTML as a stream of pieces, left to right: `{ text }` or `{ name, close }`. A comment, an
- * attribute value and the contents of a script, style or textarea give no piece, so a tag in one
- * is never a tag. One walk reads them in document order: a `<script>` in an attribute value is
- * part of its tag, and a `<!--` in a script is part of the script.
+ * The elements whose text is never heading text a reader sees: scripts and styles, a template's
+ * inert content, the document title, an iframe's fallback, and what shows only without scripts.
+ * A textarea's or xmp's text shows on the page, so it counts.
  */
-function* htmlPieces(html) {
-  let at = 0; // where the scan for the next `<` starts
-  let textStart = 0; // where the text not yet yielded starts
-  while (at < html.length) {
-    const lt = html.indexOf("<", at);
-    if (lt === -1) break;
-    let tagPiece = null;
-    let skipTo;
-    if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      skipTo = end === -1 ? html.length : end + 3;
-    } else {
-      TAG_AT_RE.lastIndex = lt;
-      const tag = TAG_AT_RE.exec(html);
-      if (tag === null) {
-        at = lt + 1; // a `<` that starts no tag is text
-        continue;
-      }
-      tagPiece = { name: tag[2].toLowerCase(), close: tag[1] === "/" };
-      skipTo = lt + tag[0].length;
-      if (!tagPiece.close && RAW_TEXT_TAGS.has(tagPiece.name)) {
-        const end = new RegExp(`</${tagPiece.name}\\s*>`, "gi");
-        end.lastIndex = skipTo;
-        const found = end.exec(html);
-        skipTo = found === null ? html.length : found.index + found[0].length;
-      }
-    }
-    if (lt > textStart) yield { text: html.slice(textStart, lt) };
-    if (tagPiece !== null) yield tagPiece;
-    at = textStart = skipTo;
-  }
-  if (textStart < html.length) yield { text: html.slice(textStart) };
-}
+const HIDDEN_TAGS = new Set([
+  "script",
+  "style",
+  "template",
+  "title",
+  "iframe",
+  "noscript",
+  "noembed",
+  "noframes",
+]);
+const HEADING_TAG_RE = /^h[1-6]$/;
 
-/**
- * marked's inline tokens as a stream of pieces: the text a reader sees (a code span gives its
- * text, never a tag) and the tags of inline HTML.
- */
-function* inlinePieces(tokens) {
-  for (const token of tokens) {
-    if (token.type === "html") yield* htmlPieces(token.raw);
-    else if (token.tokens) yield* inlinePieces(token.tokens);
-    else if (token.type === "text" || token.type === "escape" || token.type === "codespan") {
-      yield { text: token.text };
-    } else if (token.type === "br") yield { text: " " };
-  }
-}
-
-/** Adds the text of each `<h1>` to `<h6>` in the pieces to `out`. */
-function htmlHeadingsIn(pieces, out) {
-  let heading = null; // the open heading's level and the text gathered so far
-  for (const piece of pieces) {
-    if (piece.text !== undefined) {
-      if (heading !== null) heading.text += piece.text;
-      continue;
-    }
-    const level = /^h([1-6])$/.exec(piece.name)?.[1];
-    if (level === undefined) continue;
-    if (!piece.close && heading === null) heading = { level, text: "" };
-    else if (piece.close && heading?.level === level) {
-      out.push(squash(heading.text));
-      heading = null;
-    }
-  }
-  if (heading !== null) out.push(squash(heading.text));
-}
-
-/** A markdown heading's text as a reader sees it: no tags, and no marks of parsed emphasis. */
-function markdownHeadingText(tokens) {
+/** The text a reader sees in a parse5 node: its text nodes, outside the hidden elements. */
+function visibleText(node) {
+  if (node.nodeName === "#text") return node.value;
+  if (HIDDEN_TAGS.has(node.nodeName) || !node.childNodes) return "";
   let text = "";
-  for (const piece of inlinePieces(tokens)) if (piece.text !== undefined) text += piece.text;
-  return squash(text);
+  for (const child of node.childNodes) text += visibleText(child);
+  return text;
 }
 
-/** The text of every heading in the tokens: markdown headings and HTML `<h1>` to `<h6>`. */
-function headingTexts(tokens, out = []) {
-  for (const token of tokens) {
-    if (token.type === "code") continue;
-    if (token.type === "heading") out.push(markdownHeadingText(token.tokens ?? []));
-    if (token.type === "html") htmlHeadingsIn(htmlPieces(token.raw), out);
-    // An HTML heading inside a paragraph, a tight list item or a table cell is inline HTML.
-    if (token.type === "paragraph" || (token.type === "text" && token.tokens)) {
-      htmlHeadingsIn(inlinePieces(token.tokens ?? []), out);
+/** Adds the text of each `<h1>` to `<h6>` element under the node to `out`, in document order. */
+function htmlHeadingTexts(node, out) {
+  for (const child of node.childNodes ?? []) {
+    if (HEADING_TAG_RE.test(child.nodeName)) {
+      out.push(visibleText(child).replace(/\s+/g, " ").trim());
     }
-    if (token.type === "table") {
-      for (const cell of [...token.header, ...token.rows.flat()]) {
-        htmlHeadingsIn(inlinePieces(cell.tokens), out);
-      }
-    }
-    if (token.type === "blockquote") headingTexts(token.tokens ?? [], out);
-    if (token.type === "list") for (const item of token.items) headingTexts(item.tokens, out);
+    if (!HIDDEN_TAGS.has(child.nodeName)) htmlHeadingTexts(child, out);
   }
   return out;
 }
 
 /**
- * True when the markdown has a release heading (K2): an ATX, Setext or HTML heading, also in a
- * block quote or a list item, whose text starts with a release, outside code and HTML comments.
- * It reads the text with marked's CommonMark and GFM lexer, as GitHub and npm render it.
+ * True when the markdown has a release heading (K2), read two ways, and either one counts:
+ * - each ATX or Setext heading that marked's CommonMark and GFM lexer finds (also in a block quote
+ *   or a list item; never in code), rendered alone, so no stray `<!--` elsewhere in the file can
+ *   hide it;
+ * - each `<h1>` to `<h6>` in the whole file rendered by marked and read by parse5 as a browser does
+ *   (the WHATWG algorithm), so code, comments, attribute values and image text are never one.
+ * A heading's text is its visible text, outside the hidden elements, with single spaces.
  */
 export function hasReleaseHeading(text) {
-  const tokens = Lexer.lex(text.replace(/^\uFEFF/, ""), { gfm: true });
-  return headingTexts(tokens).some((heading) => RELEASE_TEXT_RE.test(heading));
+  const source = text.replace(/^\uFEFF/, "");
+  const tokens = markdown.lexer(source);
+  const headings = [];
+  markdown.walkTokens(tokens, (token) => {
+    if (token.type !== "heading") return;
+    const alone = Object.assign([token], { links: tokens.links });
+    htmlHeadingTexts(parseFragment(markdown.parser(alone)), headings);
+  });
+  htmlHeadingTexts(parseFragment(markdown.parser(tokens)), headings);
+  return headings.some((heading) => RELEASE_TEXT_RE.test(heading));
 }
 const ENTRIES_PREFIX = "changelog/entries/";
 const INDEX_REL = "changelog/index.generated.ts";

@@ -293,11 +293,14 @@ an entry, preview, release). `README.md` does not change.
   `.md`, `.mdx`, `.markdown`, `.mkd`, `.mdown`, `.txt`, `.rst`, `.adoc`, `.org` (D10). The two generated files are exempt (R3);
   `changelog/releases.json` and `scripts/changelog.mjs` are not changelog names. Source: brainfs
   BFS-38 K4, the planner's list of the names of hand-kept changelogs.
-- **K2 Release heading:** in a `.md`, `.mdx`, `.markdown`, `.mkd` or `.mdown` file, as the
-  CommonMark and GFM lexer of `marked` reads it (D12), a heading (ATX or Setext) or an HTML
-  heading (`<h1>` to `<h6>`, its text between tags, never an attribute or a script), also in a
-  block quote or a list item, outside code and HTML comments,
-  whose text, without tags and emphasis marks, starts with
+- **K2 Release heading:** in a `.md`, `.mdx`, `.markdown`, `.mkd` or `.mdown` file, a heading
+  read two ways, either one counts (D12): an ATX or Setext heading that the CommonMark and GFM
+  lexer of `marked` finds (also in a block quote or a list item, never in code), rendered alone so
+  that no stray `<!--` elsewhere hides it; or an HTML heading (`<h1>` to `<h6>`) in the whole file
+  as `marked` renders it and the HTML parser `parse5` reads it as a browser does, never in code, a
+  comment, an attribute value or image text. A heading's text is its visible text, outside
+  `script`, `style`, `template`, `title`, `iframe`, `noscript`, `noembed` and `noframes`,
+  whose text starts with
   `<major>.<minor>.<patch>`, `v<major>.<minor>.<patch>`, `[<major>.<minor>.<patch>`,
   `Release <version>`, `Version <version>` or `Unreleased`, the version not followed by another
   `.<n>` (`1.2.3.4` is not one). A version inside other heading text
@@ -337,8 +340,8 @@ an entry, preview, release). `README.md` does not change.
 - **D10** (made): K1 adds `.mkd`, `.mdown` and `.org`, and K2 reads `.mkd` and `.mdown` files, HTML
   comments, block quotes, list items, HTML headings and emphasis, and a release may not be dated
   before an entry it holds. Advised during the review.
-- **D12** (made): K2 and the entry source check use real parsers, `marked` (a new exact dev
-  dependency, no runtime dependency) and the TypeScript compiler already in the dev
+- **D12** (made): K2 and the entry source check use real parsers, `marked` and `parse5` (new
+  exact dev dependencies, no runtime dependency) and the TypeScript compiler already in the dev
   dependencies, in place of hand-written scanners that each review pass found new gaps in.
   Advised during the review.
 - **Q2** (open): should the preview and a local release leave out untracked entry files? Default:

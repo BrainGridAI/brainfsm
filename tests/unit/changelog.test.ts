@@ -267,6 +267,32 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ["an escaped star before the version", "## \\*1.2.3 notes\n", false],
     ["a literal star in an HTML heading", "<h2>*1.2.3</h2>\n", false],
     ["an HTML heading in a table cell", "| a |\n| - |\n| <h2>1.2.3</h2> |\n", true],
+    [
+      "a heading inside an inline script",
+      'Notes <script>const s = "<h2>1.2.3</h2>";</script>\n',
+      false,
+    ],
+    ["a version after an inline script", "## <script>ignore</script>1.2.3\n", true],
+    ["a heading in an image description", "Notes ![<h2>1.2.3</h2>](badge.svg)\n", false],
+    ["an HTML heading inside a markdown heading", "## Notes <h2>1.2.3</h2>\n", true],
+    ["an HTML heading with a stray quote in an attribute name", '<h2 a"b>1.2.3</h2>\n', true],
+    ["an HTML heading with a stray quote in an unquoted value", '<h2 class=a"b>0.1.2</h2>\n', true],
+    ["an HTML heading whose version is a character reference", "<h2>&#49;.2.3</h2>\n", true],
+    ["a Setext heading after an unclosed comment", "Intro <!--\n\n0.1.2\n---\n", true],
+    ["a version in a title inside an HTML heading", "<h2><title>1.2.3</title></h2>\n", false],
+    ["a version in an iframe inside an HTML heading", "<h2><iframe>1.2.3</iframe></h2>\n", false],
+    [
+      "a version in a noscript inside an HTML heading",
+      "<h2><noscript>1.2.3</noscript></h2>\n",
+      false,
+    ],
+    [
+      "a version in a textarea inside an HTML heading",
+      "<h2><textarea>1.2.3</textarea></h2>\n",
+      true,
+    ],
+    ["an upper-case HTML heading", "<H2>1.2.3</H2>\n", true],
+    ["an HTML heading in a details block", "<details>\n<h3>1.2.3</h3>\n</details>\n", true],
   ])("FSM-6 AC3: K2 reads %s as %s", (_name, text, heading) => {
     expect(hasReleaseHeading(text)).toBe(heading);
   });
