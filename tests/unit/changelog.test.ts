@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   mkdirSync,
@@ -22,6 +22,8 @@ import {
   check,
   checkRelease,
   formatReleases,
+  generate,
+  parseReleaseArgs,
   preview,
   RELEASES_PATH,
   readReleases,
@@ -29,6 +31,8 @@ import {
 } from "../../scripts/changelog.mjs";
 import {
   entrySourceProblem,
+  gitEnvFor,
+  hasReleaseHeading,
   readTrackedForGuard,
   sharedChangelogProblems,
 } from "../../scripts/gen-changelog-index.mjs";
@@ -70,6 +74,7 @@ const entry = (over: Partial<Record<keyof ChangelogEntry, unknown>> = {}) => ({
 });
 
 const LOGO_STEM = "2026-12-10-01-readme-logo-renders-on-npm";
+const DEFINE_STEM = "2026-12-06-01-define-verify-and-run-state-machines";
 
 describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () => {
   const md = (path: string, text: string) => ({ path, mode: "100644", text });
@@ -112,7 +117,8 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
       expect(problems).toEqual([]);
     } else {
       expect(problems).toEqual([expect.stringContaining(`${refused}: `)]);
-      expect(problems[0]).toContain("Add a file to changelog/entries/ instead");
+      // Each refusal says what to do next, and points to the guide.
+      expect(problems[0]).toMatch(/\. [A-Z].* \(changelog\/README\.md\)$/);
     }
   });
 
@@ -123,9 +129,75 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ).toEqual([]);
   });
 
+  it("FSM-6 AC3: a git hook's GIT_DIR never points the guard at another repository", () => {
+    const dir = mkdtempSync(join(SCRATCH, "git-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir, stdio: "pipe", env: gitEnvFor() });
+    writeFileSync(join(dir, "a.md"), "# A\n");
+    execFileSync("git", ["add", "a.md"], { cwd: dir, stdio: "pipe", env: gitEnvFor() });
+    const hookEnv = { ...process.env, GIT_DIR: join(ROOT, ".git"), GIT_INDEX_FILE: "/nowhere" };
+    expect(gitEnvFor(hookEnv).GIT_DIR).toBeUndefined();
+    expect(gitEnvFor(hookEnv).GIT_INDEX_FILE).toBeUndefined();
+    const saved = { dir: process.env.GIT_DIR, index: process.env.GIT_INDEX_FILE };
+    process.env.GIT_DIR = hookEnv.GIT_DIR;
+    process.env.GIT_INDEX_FILE = hookEnv.GIT_INDEX_FILE;
+    try {
+      expect(readTrackedForGuard(dir).map((t) => t.path)).toEqual(["a.md"]);
+    } finally {
+      if (saved.dir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved.dir;
+      if (saved.index === undefined) delete process.env.GIT_INDEX_FILE;
+      else process.env.GIT_INDEX_FILE = saved.index;
+    }
+  });
+
+  it("FSM-6 AC3: a gitlink or other non-regular entry path is refused", () => {
+    const path = "changelog/entries/2026-12-10-01-a.ts";
+    expect(sharedChangelogProblems([file(path, "160000")])).toEqual([
+      expect.stringContaining(`${path}: has git mode 160000, not a regular file`),
+    ]);
+    expect(sharedChangelogProblems([file(path, "100755")])).toEqual([]);
+  });
+
+  it("FSM-6 AC3: each refusal names its own fix", () => {
+    const [index] = sharedChangelogProblems([file("changelog/index.generated.ts")]);
+    expect(index).toContain("Untrack it with git rm --cached changelog/index.generated.ts");
+    expect(index).not.toContain("Add a file");
+    const [nested] = sharedChangelogProblems([
+      file("changelog/entries/archive/2026-12-10-01-a.ts"),
+    ]);
+    expect(nested).toContain("Move or rename it to changelog/entries/<YYYY-MM-DD>-<nn>-<slug>.ts");
+    const [link] = sharedChangelogProblems([
+      file("changelog/entries/2026-12-10-01-a.ts", "120000"),
+    ]);
+    expect(link).toContain("is a symbolic link. Replace it with a regular entry file");
+    const [kept] = sharedChangelogProblems([file("HISTORY.md")]);
+    expect(kept).toContain("Add a file to changelog/entries/ instead (changelog/README.md)");
+  });
+
+  it.each([
+    ["a byte order mark before the heading", "\uFEFF## 0.1.2 - 2026-12-12\n", true],
+    ["a backtick opener whose info string holds a backtick", "``` a`b\n\n## 0.1.2\n", true],
+    [
+      "a fence closer with text after it, then the heading",
+      "~~~md\n~~~js\n~~~\n\n## 0.1.2\n",
+      true,
+    ],
+    [
+      "a heading inside a fence whose inner line looks like a fence",
+      "~~~md\n~~~js\n## 0.1.2\n~~~\n",
+      false,
+    ],
+    ["a Setext heading of two lines", "0.1.2\nChanges since the last release\n---\n", true],
+    ["indented code over a thematic break", "    0.1.2\n---\n", false],
+    ["a CRLF ATX heading", "# Notes\r\n\r\n## 0.1.2\r\n", true],
+  ])("FSM-6 AC3: K2 reads %s as %s", (_name, text, heading) => {
+    expect(hasReleaseHeading(text)).toBe(heading);
+  });
+
   it("FSM-6 AC3: the guard reads git's tracked text, and a tracked file deleted from disk passes", () => {
     const dir = mkdtempSync(join(SCRATCH, "git-"));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: dir, stdio: "pipe", env: gitEnvFor() });
     git("init", "-q");
     mkdirSync(join(dir, "docs"));
     writeFileSync(join(dir, "docs", "notes.md"), "# Notes\n\n## 0.1.2 - 2026-12-12\n");
@@ -170,15 +242,40 @@ describe("FSM-6 AC4: the repository as committed passes `pnpm changelog check`",
     });
     expect(edited).toEqual([expect.stringContaining("CHANGELOG.md: differs from what")]);
   });
+  it("FSM-6 AC4: a releases.json that is not JSON, or not in the release format, is named", async () => {
+    const paths = fixtureChangelog();
+    writeFileSync(paths.outputs.changelog, BASE_CHANGELOG);
+    writeFileSync(paths.outputs.docs, BASE_DOCS);
+    const options = {
+      outputs: paths.outputs,
+      releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
+      tracked: [],
+    };
+    expect(await check(options)).toEqual([]);
+    writeFileSync(paths.releasesPath, JSON.stringify(BASE_RELEASES));
+    expect(await check(options)).toEqual([
+      expect.stringContaining(
+        "changelog/releases.json: is not in the format pnpm changelog release writes. Run pnpm changelog generate",
+      ),
+    ]);
+    expect(await generate(options)).toEqual([paths.releasesPath]);
+    expect(await check(options)).toEqual([]);
+    expect(await generate(options)).toEqual([]);
+    writeFileSync(paths.releasesPath, "[");
+    expect(await check(options)).toEqual([
+      expect.stringContaining("changelog/releases.json: is not valid JSON"),
+    ]);
+    expect(() => readReleases(paths.releasesPath)).toThrow(/^changelog\/releases\.json: /);
+  });
 });
 
 const fixture = (over: Partial<ChangelogEntry>): ChangelogEntry =>
   entry(over as Partial<Record<keyof ChangelogEntry, unknown>>) as ChangelogEntry;
 
-describe("FSM-6 AC5: the entries of today render the baseline files byte for byte", () => {
-  // CHANGELOG.md and docs/changelog.md at origin/dev a50e1c5, before they became generated.
-  // Editing either entry changes this text in the same pull request.
-  const BASE_CHANGELOG = `# Changelog
+// CHANGELOG.md and docs/changelog.md at origin/dev a50e1c5, before they became generated.
+// Editing either entry changes this text in the same pull request.
+const BASE_CHANGELOG = `# Changelog
 
 All notable changes to \`brainfsm\` are documented in this file.
 
@@ -198,7 +295,7 @@ All notable changes to \`brainfsm\` are documented in this file.
 - **Atomic Compare-And-Set runner and post-commit effects.** Plug Prisma, Supabase, Drizzle, \`pg\`, or \`node:sqlite\` into \`@braingrid/brainfsm/runner\` (\`load\` and \`compareAndSet\`) to check ownership fences before writes, run compile-time-checked effects only after the write commits, and stage multi-machine transactions with \`deferEffects\`.
 - **Static trap-state checks and Mermaid diagrams.** Catch unreachable states, dead-end trap states, shadowed guards, and missing or leaky log correlation in CI with \`@braingrid/brainfsm/testing\`, and export valid \`stateDiagram-v2\` charts from live code with \`@braingrid/brainfsm/mermaid\`.
 `;
-  const BASE_DOCS = `# BrainFSM Changelog
+const BASE_DOCS = `# BrainFSM Changelog
 
 Release history for \`brainfsm\`. [CHANGELOG.md](../CHANGELOG.md) at the repository root ships in npm tarballs.
 
@@ -214,9 +311,37 @@ Release history for \`brainfsm\`. [CHANGELOG.md](../CHANGELOG.md) at the reposit
 - **Atomic Compare-And-Set runner and post-commit effects.** Plug Prisma, Supabase, Drizzle, \`pg\`, or \`node:sqlite\` into \`@braingrid/brainfsm/runner\` (\`load\` and \`compareAndSet\`) to check ownership fences before writes, run compile-time-checked effects only after the write commits, and stage multi-machine transactions with \`deferEffects\`.
 - **Static trap-state checks and Mermaid diagrams.** Catch unreachable states, dead-end trap states, shadowed guards, and missing or leaky log correlation in CI with \`@braingrid/brainfsm/testing\`, and export valid \`stateDiagram-v2\` charts from live code with \`@braingrid/brainfsm/mermaid\`.
 `;
-  const released = (readReleases() as ChangelogRelease[]).filter((r) =>
-    ["0.1.1", "0.1.0"].includes(r.version),
+/** releases.json at the same baseline. */
+const BASE_RELEASES: ChangelogRelease[] = [
+  { version: "0.1.1", date: "2026-12-10", entries: [LOGO_STEM] },
+  { version: "0.1.0", date: "2026-12-06", entries: [DEFINE_STEM] },
+];
+
+/**
+ * A changelog folder with fixed contents: a copy of changelog-data.ts and today's two entries,
+ * and releases.json as `releases` gives it. Entries added later, and later releases, never reach
+ * it, so the release tests stay true as the changelog grows.
+ */
+function fixtureChangelog(releases: ChangelogRelease[] = BASE_RELEASES) {
+  const paths = scratch();
+  const changelogDir = join(paths.dir, "changelog");
+  mkdirSync(join(changelogDir, "entries"), { recursive: true });
+  copyFileSync(
+    join(ROOT, "changelog", "changelog-data.ts"),
+    join(changelogDir, "changelog-data.ts"),
   );
+  for (const stem of [LOGO_STEM, DEFINE_STEM]) {
+    copyFileSync(
+      join(ROOT, "changelog", "entries", `${stem}.ts`),
+      join(changelogDir, "entries", `${stem}.ts`),
+    );
+  }
+  writeFileSync(paths.releasesPath, formatReleases(releases));
+  return { ...paths, changelogDir };
+}
+
+describe("FSM-6 AC5: the entries of today render the baseline files byte for byte", () => {
+  const released = BASE_RELEASES;
 
   it("FSM-6 AC5.1: CHANGELOG.md", () => {
     expect(released).toHaveLength(2);
@@ -360,39 +485,56 @@ describe("FSM-6 AC6: releases render newest first, kinds in order, unreleased on
         f,
       ),
     ).toEqual([expect.stringContaining("entry '2026-12-11-01-d' is also in 0.2.0")]);
+    expect(releaseProblems({ version: "0.1.0" }, f)).toEqual([
+      "changelog/releases.json: is not a list of releases",
+    ]);
+    expect(releaseProblems([{ version: "0.1.0", date: "2026-12-11", entries: [] }], f)).toEqual([
+      expect.stringContaining("0.1.0: entries is not a non-empty list"),
+    ]);
+    expect(
+      releaseProblems(
+        [
+          one("0.2.0", "2026-12-01", "2026-12-01-01-e"),
+          one("0.1.0", "2026-12-11", "2026-12-11-01-d"),
+        ],
+        f,
+      ),
+    ).toEqual([expect.stringContaining("0.1.0 is dated after 0.2.0")]);
+    expect(
+      releaseProblems(
+        [{ ...one("0.1.0", "2026-12-11", "2026-12-11-01-d"), notes: "Hand notes." }],
+        f,
+      ),
+    ).toEqual([expect.stringContaining("0.1.0: 'notes' is not a release field")]);
   });
 });
 
 describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into a release", () => {
-  /** A releases.json without 0.1.1, so the 0.1.1 entry is unreleased again. */
-  function before011() {
-    const paths = scratch();
-    const all = readReleases() as ChangelogRelease[];
-    writeFileSync(paths.releasesPath, formatReleases(all.filter((r) => r.version !== "0.1.1")));
-    return paths;
-  }
+  /** The baseline without 0.1.1, so the 0.1.1 entry is unreleased again. */
+  const before011 = () => fixtureChangelog(BASE_RELEASES.filter((r) => r.version !== "0.1.1"));
 
-  it("FSM-6 AC7.1: releasing 0.1.1 again rebuilds today's three files byte for byte", async () => {
+  it("FSM-6 AC7.1: releasing 0.1.1 again rebuilds the baseline's three files byte for byte", async () => {
     const paths = before011();
     const r = await release("0.1.1", {
       date: "2026-12-10",
       outputs: paths.outputs,
       releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
       packageVersion: "0.1.1",
     });
     expect(r.entries).toEqual([LOGO_STEM]);
-    expect(readFileSync(paths.outputs.changelog, "utf8")).toBe(
-      readFileSync(join(ROOT, "CHANGELOG.md"), "utf8"),
-    );
-    expect(readFileSync(paths.outputs.docs, "utf8")).toBe(
-      readFileSync(join(ROOT, "docs", "changelog.md"), "utf8"),
-    );
-    expect(readFileSync(paths.releasesPath, "utf8")).toBe(readFileSync(RELEASES_PATH, "utf8"));
+    expect(readFileSync(paths.outputs.changelog, "utf8")).toBe(BASE_CHANGELOG);
+    expect(readFileSync(paths.outputs.docs, "utf8")).toBe(BASE_DOCS);
+    expect(readFileSync(paths.releasesPath, "utf8")).toBe(formatReleases(BASE_RELEASES));
   });
 
   it("FSM-6 AC6: the preview shows the unreleased entry under Unreleased", async () => {
     const paths = before011();
-    const text = await preview({ releasesPath: paths.releasesPath });
+    const { text, unreleased } = await preview({
+      releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
+    });
+    expect(unreleased).toBe(1);
     expect(text).toMatch(/^## Unreleased\n\n### Fix\n\n- \*\*README logo renders on npm\.\*\*/m);
   });
 
@@ -410,32 +552,110 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
         date,
         outputs: paths.outputs,
         releasesPath: paths.releasesPath,
+        changelogDir: paths.changelogDir,
         packageVersion: pkg,
       }),
     ).rejects.toThrow(fault);
     expect(readFileSync(paths.releasesPath, "utf8")).toBe(releasesBefore);
     expect(() => statSync(paths.outputs.changelog)).toThrow();
+    expect(() => statSync(paths.outputs.docs)).toThrow();
   });
 
   it("FSM-6 AC7: a release with every entry already released is refused", async () => {
-    const paths = scratch();
-    copyFileSync(RELEASES_PATH, paths.releasesPath);
+    const paths = fixtureChangelog();
     await expect(
       release("0.1.2", {
         date: "2026-12-12",
         outputs: paths.outputs,
         releasesPath: paths.releasesPath,
+        changelogDir: paths.changelogDir,
         packageVersion: "0.1.2",
       }),
     ).rejects.toThrow(/holds no entry/);
   });
 
   it("FSM-6 AC7: check-release passes the newest release's tag and refuses another", async () => {
-    expect(await checkRelease("v0.1.1", { packageVersion: "0.1.1" })).toEqual([]);
-    expect(await checkRelease("0.1.1", { packageVersion: "0.1.1" })).toEqual([]);
-    expect(await checkRelease("v0.1.2", { packageVersion: "0.1.2" })).toEqual([
+    const paths = fixtureChangelog();
+    writeFileSync(paths.outputs.changelog, BASE_CHANGELOG);
+    writeFileSync(paths.outputs.docs, BASE_DOCS);
+    const at = (packageVersion: string) => ({
+      packageVersion,
+      outputs: paths.outputs,
+      releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
+      tracked: [],
+    });
+    expect(await checkRelease("v0.1.1", at("0.1.1"))).toEqual([]);
+    expect(await checkRelease("0.1.1", at("0.1.1"))).toEqual([]);
+    expect(await checkRelease("v0.1.2", at("0.1.2"))).toEqual([
       expect.stringContaining("the newest release is 0.1.1, not 0.1.2"),
     ]);
+    expect(await checkRelease("v0.1.1", at("0.1.2"))).toEqual([
+      expect.stringContaining("package.json version 0.1.2 is not the tag's 0.1.1"),
+    ]);
+    writeFileSync(paths.outputs.docs, `${BASE_DOCS}\nAdded by hand.\n`);
+    expect(await checkRelease("v0.1.1", at("0.1.1"))).toEqual([
+      expect.stringContaining("docs/changelog.md: differs from what"),
+    ]);
+  });
+
+  it("FSM-6 AC6: the preview refuses a bad entry, and counts no unreleased entry", async () => {
+    const paths = fixtureChangelog();
+    const clean = await preview({
+      releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
+    });
+    expect(clean.unreleased).toBe(0);
+    expect(clean.text).not.toContain("## Unreleased");
+    writeFileSync(
+      join(paths.changelogDir, "entries", "2026-12-11-01-x.ts"),
+      'export default {\n  slug: "x",\n  kind: "fix",\n  title: "X",\n  date: "2026-12-11",\n  summary: "",\n  items: [],\n} satisfies ChangelogEntry;\n',
+    );
+    await expect(
+      preview({ releasesPath: paths.releasesPath, changelogDir: paths.changelogDir }),
+    ).rejects.toThrow(/2026-12-11-01-x\.ts: summary is empty/);
+  });
+
+  it.each([
+    [["0.1.2"], { version: "0.1.2" }],
+    [["0.1.2", "--date", "2026-12-12"], { version: "0.1.2", date: "2026-12-12" }],
+    [["--date", "2026-12-12", "0.1.2"], { version: "0.1.2", date: "2026-12-12" }],
+    [["0.1.2", "--date=2026-12-12"], { version: "0.1.2", date: "2026-12-12" }],
+  ])("FSM-6 AC7: release arguments %j parse to %j", (args, parsed) => {
+    expect(parseReleaseArgs(args)).toEqual(parsed);
+  });
+
+  it.each([
+    [["0.1.2", "--date"], /--date needs a YYYY-MM-DD value/],
+    [["0.1.2", "--date", ""], /--date needs a YYYY-MM-DD value/],
+    [["0.1.2", "--date", "--dry-run"], /--date needs a YYYY-MM-DD value/],
+    [["0.1.2", "--dry-run"], /unknown option --dry-run/],
+    [["0.1.2", "0.1.3"], /one version only/],
+    [["0.1.2", "--date=2026-12-12", "--date", "2026-12-13"], /--date is given twice/],
+    [[], /no version/],
+  ])("FSM-6 AC7: release arguments %j are refused", (args, fault) => {
+    expect(() => parseReleaseArgs(args)).toThrow(fault);
+  });
+
+  it("FSM-6 AC7: the CLI parses a release with no --date, and refuses a bad flag before any write", () => {
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [join(ROOT, "scripts", "changelog.mjs"), ...args], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+    const pkgVersion = (
+      JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }
+    ).version;
+    // A version that is not package.json's is refused after parsing, so nothing is written.
+    const other = run("release", "999.0.0");
+    expect(other.status).toBe(1);
+    expect(other.stderr).toContain(`release 999.0.0 is not package.json's version ${pkgVersion}`);
+    const flag = run("release", "999.0.0", "--dry-run");
+    expect(flag.status).toBe(1);
+    expect(flag.stderr).toContain("unknown option --dry-run");
+    const noTag = run("check-release");
+    expect(noTag.status).toBe(1);
+    expect(noTag.stderr).toContain("usage: pnpm changelog check-release <tag>");
   });
 
   it("FSM-6 AC7: package.json, the release workflow and vitest.config.ts run the changelog tools", () => {
@@ -449,6 +669,12 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     expect(pkg.files).toContain("CHANGELOG.md");
     const releaseYml = readFileSync(join(ROOT, ".github", "workflows", "release.yml"), "utf8");
     expect(releaseYml).toMatch(/node scripts\/changelog\.mjs check-release "\$TAG"/);
+    // A manual run (workflow_dispatch) publishes too, so the check has no event condition.
+    const step = releaseYml.slice(
+      releaseYml.indexOf("- name: Check the changelog lists the release"),
+    );
+    expect(step.slice(0, step.indexOf("check-release"))).not.toContain("if:");
+    expect(step).toContain(`TAG="v$(node -p 'require("./package.json").version')"`);
     const checksYml = readFileSync(join(ROOT, ".github", "workflows", "checks.yml"), "utf8");
     expect(checksYml).toContain("- run: pnpm changelog check");
     const config = readFileSync(join(ROOT, "vitest.config.ts"), "utf8");

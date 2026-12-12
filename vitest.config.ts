@@ -2,8 +2,9 @@ import { defineConfig } from "vitest/config";
 import { generateChangelogIndex } from "./scripts/gen-changelog-index.mjs";
 
 /**
- * The changelog's entry list is GENERATED and gitignored. `pnpm test` runs `pnpm build`, which
- * generates it, but `pnpm exec vitest` does not, so it is generated here too, on load. Lenient:
+ * The changelog's entry list is GENERATED and gitignored. `pnpm type-check` and every
+ * `pnpm changelog` command generate it, but a test run alone does not, so it is generated here
+ * too, on load. Lenient:
  * a misnamed entry file is skipped with a warning instead of taking down every test;
  * `tests/unit/changelog-index.test.ts` still fails on it.
  */

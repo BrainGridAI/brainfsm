@@ -181,33 +181,53 @@ const SETEXT_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 
 /** True when the markdown, outside its fenced code, has a release heading (K2). */
 export function hasReleaseHeading(text) {
-  const lines = withoutFences(text).split("\n");
-  return lines.some((line, i) => {
+  const lines = withoutFences(text.replace(/^\uFEFF/, ""));
+  let paragraph = null; // the first line of the open paragraph, a Setext heading's text
+  for (const line of lines) {
+    if (line === null || line.trim() === "") {
+      paragraph = null;
+      continue;
+    }
     const atx = ATX_RE.exec(line);
-    if (atx) return RELEASE_TEXT_RE.test((atx[1] ?? "").trim());
-    const next = lines[i + 1];
-    return (
-      next !== undefined &&
-      line.trim() !== "" &&
-      SETEXT_RE.test(next) &&
-      RELEASE_TEXT_RE.test(line.trim())
-    );
-  });
+    if (atx) {
+      if (RELEASE_TEXT_RE.test((atx[1] ?? "").trim())) return true;
+      paragraph = null;
+    } else if (paragraph !== null && SETEXT_RE.test(line)) {
+      if (RELEASE_TEXT_RE.test(paragraph.trim())) return true;
+      paragraph = null;
+    } else if (paragraph === null && /^(?: {4}|\t)/.test(line)) {
+      // Indented code: it starts no paragraph, so the next underline is a thematic break.
+    } else if (paragraph === null) {
+      paragraph = line;
+    }
+  }
+  return false;
 }
 const SYMLINK_MODE = "120000";
+/** The git modes of a regular file. A symbolic link (120000) or a gitlink (160000) is not one. */
+const REGULAR_MODES = Object.freeze(["100644", "100755"]);
 
-/** Markdown text without its fenced code blocks, so an example heading in a fence never counts. */
+/**
+ * The markdown's lines with each fenced code block as one `null` (a block boundary), so an
+ * example heading in a fence never counts. CommonMark: a backtick fence's info string holds no
+ * backtick, and a closing fence is the fence character alone, at least as long as the opening.
+ */
 function withoutFences(text) {
   const out = [];
   let fence = null;
   for (const line of text.split(/\r?\n/)) {
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fence === null && open) fence = open[1];
-    else if (fence !== null && open && open[1][0] === fence[0] && open[1].length >= fence.length) {
-      fence = null;
-    } else if (fence === null) out.push(line);
+    if (fence === null) {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+        fence = open[1];
+        out.push(null);
+      } else out.push(line);
+    } else {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+    }
   }
-  return out.join("\n");
+  return out;
 }
 const ENTRIES_PREFIX = "changelog/entries/";
 const INDEX_REL = "changelog/index.generated.ts";
@@ -221,22 +241,33 @@ const INDEX_REL = "changelog/index.generated.ts";
  */
 export function sharedChangelogProblems(tracked) {
   const problems = [];
-  const say = (path, why) =>
-    problems.push(
-      `${path}: ${why}. Add a file to changelog/entries/ instead (changelog/README.md)`,
-    );
+  /** `fix` tells the contributor what to do; most often, move the notes to an entry file. */
+  const say = (path, why, fix = "Add a file to changelog/entries/ instead") =>
+    problems.push(`${path}: ${why}. ${fix} (changelog/README.md)`);
   for (const { path, mode, text } of tracked) {
     const base = path.slice(path.lastIndexOf("/") + 1);
     if (GENERATED_CHANGELOGS.includes(path)) {
       // Rendered from the released entries; `check` refuses a hand edit by comparing the bytes.
     } else if (path === INDEX_REL) {
-      say(path, `is generated and gitignored; never commit it (${REGENERATE_HINT})`);
+      say(
+        path,
+        "is generated and gitignored; never commit it",
+        `Untrack it with git rm --cached ${INDEX_REL}`,
+      );
     } else if (path.startsWith(ENTRIES_PREFIX)) {
       const rest = path.slice(ENTRIES_PREFIX.length);
       if (rest.includes("/") || !parseEntryFileName(rest)) {
-        say(path, "is not a top-level <YYYY-MM-DD>-<nn>-<slug>.ts entry file");
-      } else if (mode === SYMLINK_MODE) {
-        say(path, "is a symbolic link; an entry is a regular file");
+        say(
+          path,
+          "is not a top-level <YYYY-MM-DD>-<nn>-<slug>.ts entry file",
+          "Move or rename it to changelog/entries/<YYYY-MM-DD>-<nn>-<slug>.ts",
+        );
+      } else if (!REGULAR_MODES.includes(mode ?? "100644")) {
+        say(
+          path,
+          mode === SYMLINK_MODE ? "is a symbolic link" : `has git mode ${mode}, not a regular file`,
+          "Replace it with a regular entry file",
+        );
       }
     } else if (CHANGELOG_NAME_RE.test(base)) {
       say(path, "is a hand-kept changelog; CHANGELOG.md and docs/changelog.md are generated");
@@ -259,10 +290,34 @@ export function entrySourceProblem(text) {
   if (exports.length !== 1 || !/^export default \{$/m.test(code)) {
     return "it must have one `export default {` line";
   }
-  if (!/^\} satisfies ChangelogEntry;$/m.test(code)) {
+  // The object literal ends at the first line after `export default {` that starts with `}`.
+  const after = code
+    .slice(code.search(/^export default \{$/m))
+    .split("\n")
+    .slice(1);
+  if (after.find((l) => l.startsWith("}")) !== "} satisfies ChangelogEntry;") {
     return "its default export must end with the line `} satisfies ChangelogEntry;`";
   }
   return null;
+}
+
+/**
+ * The environment for a git command that must read the repository at its `cwd`. A git hook
+ * exports `GIT_DIR`, `GIT_INDEX_FILE` and their siblings, which would point git at the hook's
+ * repository instead.
+ */
+export function gitEnvFor(env = process.env) {
+  const out = { ...env };
+  for (const key of Object.keys(out)) {
+    if (
+      /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE)$/.test(
+        key,
+      )
+    ) {
+      delete out[key];
+    }
+  }
+  return out;
 }
 
 /**
@@ -271,7 +326,11 @@ export function entrySourceProblem(text) {
  * @param {string} [root]
  */
 export function readTrackedForGuard(root = ROOT) {
-  const out = execFileSync("git", ["ls-files", "-s", "-z"], { cwd: root, encoding: "utf8" });
+  const out = execFileSync("git", ["ls-files", "-s", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+    env: gitEnvFor(),
+  });
   return out
     .split("\0")
     .filter(Boolean)
@@ -319,11 +378,18 @@ export function generateChangelogIndex({
     for (const n of bad) warn(`${misnamed(n)}. Skipped from the changelog until it is renamed.`);
     names = names.filter((n) => parseEntryFileName(n));
   }
-  const text = renderIndex(sortEntryFiles(names));
-  if (existsSync(indexPath) && readFileSync(indexPath, "utf8") === text) return false;
-  const tmp = `${indexPath}.${process.pid}.tmp`;
+  return writeAtomic(indexPath, renderIndex(sortEntryFiles(names)));
+}
+
+/**
+ * Writes `text` to `path` through a temp file named for the process and a rename, so a reader
+ * never sees half a file. Skips the write, and returns false, when the text is unchanged.
+ */
+export function writeAtomic(path, text) {
+  if (existsSync(path) && readFileSync(path, "utf8") === text) return false;
+  const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, text);
-  renameSync(tmp, indexPath);
+  renameSync(tmp, path);
   return true;
 }
 

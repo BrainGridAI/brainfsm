@@ -25,17 +25,17 @@
  * reports until then.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import {
   CHANGELOG_DIR,
-  ENTRIES_DIR,
   entrySourceProblem,
   generateChangelogIndex,
   readTrackedForGuard,
   sharedChangelogProblems,
+  writeAtomic,
 } from "./gen-changelog-index.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -45,11 +45,22 @@ export const OUTPUTS = Object.freeze({
   docs: join(ROOT, "docs", "changelog.md"),
 });
 
-/** Regenerates the index (strict), then loads `changelog/changelog-data.ts` as a module. */
-export async function loadChangelogData() {
-  generateChangelogIndex();
+/** `package.json`'s version. */
+export const packageJsonVersion = () =>
+  JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
+
+/**
+ * Regenerates the index (strict), then loads `changelog-data.ts` as a module. `changelogDir` holds
+ * `changelog-data.ts` and `entries/`; tests pass a copy with fixed entries.
+ * @param {string} [changelogDir]
+ */
+export async function loadChangelogData(changelogDir = CHANGELOG_DIR) {
+  generateChangelogIndex({
+    entriesDir: join(changelogDir, "entries"),
+    indexPath: join(changelogDir, "index.generated.ts"),
+  });
   const result = buildSync({
-    entryPoints: [join(CHANGELOG_DIR, "changelog-data.ts")],
+    entryPoints: [join(changelogDir, "changelog-data.ts")],
     bundle: true,
     format: "esm",
     platform: "neutral",
@@ -57,25 +68,27 @@ export async function loadChangelogData() {
     logLevel: "silent",
   });
   const code = result.outputFiles[0].text;
-  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  const data = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+  return { ...data, entriesDir: join(changelogDir, "entries") };
 }
 
-/** @param {string} [path] */
+/**
+ * The parsed `releases.json`. Throws an error that names the file when it is not JSON.
+ * @param {string} [path]
+ */
 export function readReleases(path = RELEASES_PATH) {
-  return JSON.parse(readFileSync(path, "utf8"));
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    throw new Error(
+      `changelog/releases.json: is not valid JSON (${err instanceof Error ? err.message : err})`,
+    );
+  }
 }
 
 /** `releases.json` as the repository formats it: two-space JSON and a final newline. */
 export function formatReleases(releases) {
   return `${JSON.stringify(releases, null, 2)}\n`;
-}
-
-function writeAtomic(path, text) {
-  if (existsSync(path) && readFileSync(path, "utf8") === text) return false;
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
-  return true;
 }
 
 /** Problems with the entries and releases, each on its own line. Empty means valid. */
@@ -85,7 +98,7 @@ function dataProblems(data, releases) {
     ...data.releaseProblems(releases, data.CHANGELOG_FILES),
   ];
   for (const name of data.CHANGELOG_FILES) {
-    const fault = entrySourceProblem(readFileSync(join(ENTRIES_DIR, name), "utf8"));
+    const fault = entrySourceProblem(readFileSync(join(data.entriesDir, name), "utf8"));
     if (fault) problems.push(`changelog entry ${name}: ${fault}`);
   }
   return problems;
@@ -99,9 +112,16 @@ export function render(data, releases, unreleased = false) {
   };
 }
 
-/** Writes both markdown files from releases.json. Throws on a bad entry or release. */
-export async function generate({ outputs = OUTPUTS, releasesPath = RELEASES_PATH } = {}) {
-  const data = await loadChangelogData();
+/**
+ * Writes both markdown files from releases.json, and releases.json in its own format. Throws on a
+ * bad entry or release. Returns the paths it changed.
+ */
+export async function generate({
+  outputs = OUTPUTS,
+  releasesPath = RELEASES_PATH,
+  changelogDir = CHANGELOG_DIR,
+} = {}) {
+  const data = await loadChangelogData(changelogDir);
   const releases = readReleases(releasesPath);
   const problems = dataProblems(data, releases);
   if (problems.length > 0) throw new Error(problems.join("\n"));
@@ -109,6 +129,7 @@ export async function generate({ outputs = OUTPUTS, releasesPath = RELEASES_PATH
   const wrote = [];
   if (writeAtomic(outputs.changelog, text.changelog)) wrote.push(outputs.changelog);
   if (writeAtomic(outputs.docs, text.docs)) wrote.push(outputs.docs);
+  if (writeAtomic(releasesPath, formatReleases(releases))) wrote.push(releasesPath);
   return wrote;
 }
 
@@ -116,15 +137,21 @@ export async function generate({ outputs = OUTPUTS, releasesPath = RELEASES_PATH
 export async function check({
   outputs = OUTPUTS,
   releasesPath = RELEASES_PATH,
+  changelogDir = CHANGELOG_DIR,
   tracked = readTrackedForGuard(ROOT),
 } = {}) {
-  const data = await loadChangelogData();
-  const releases = readReleases(releasesPath);
+  const data = await loadChangelogData(changelogDir);
+  let releases;
+  try {
+    releases = readReleases(releasesPath);
+  } catch (err) {
+    return [/** @type {Error} */ (err).message, ...sharedChangelogProblems(tracked)];
+  }
   const problems = [...dataProblems(data, releases), ...sharedChangelogProblems(tracked)];
   if (problems.length > 0) return problems;
   if (readFileSync(releasesPath, "utf8") !== formatReleases(releases)) {
     problems.push(
-      "changelog/releases.json: is not in the format pnpm changelog release writes; never edit it by hand",
+      "changelog/releases.json: is not in the format pnpm changelog release writes. Run pnpm changelog generate to rewrite it",
     );
   }
   const text = render(data, releases);
@@ -136,17 +163,25 @@ export async function check({
     const onDisk = existsSync(path) ? readFileSync(path, "utf8") : null;
     if (onDisk !== text[key]) {
       problems.push(
-        `${rel}: differs from what changelog/entries/ and changelog/releases.json render. It is generated: never edit it; add an entry file, and run pnpm changelog generate`,
+        `${rel}: differs from what changelog/entries/ and changelog/releases.json render. It is generated: run pnpm changelog generate to restore it. A new change goes in a file in changelog/entries/ (changelog/README.md)`,
       );
     }
   }
   return problems;
 }
 
-/** CHANGELOG.md with an `## Unreleased` section for the entries no release holds yet. */
-export async function preview({ releasesPath = RELEASES_PATH } = {}) {
-  const data = await loadChangelogData();
-  return render(data, readReleases(releasesPath), true).changelog;
+/**
+ * CHANGELOG.md with an `## Unreleased` section for the entries no release holds yet, and how many
+ * entries that section lists. Throws on a bad entry or release, as `generate` does.
+ */
+export async function preview({ releasesPath = RELEASES_PATH, changelogDir = CHANGELOG_DIR } = {}) {
+  const data = await loadChangelogData(changelogDir);
+  const releases = readReleases(releasesPath);
+  const problems = dataProblems(data, releases);
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+  const released = new Set(releases.flatMap((r) => r.entries));
+  const unreleased = data.CHANGELOG_FILES.filter((f) => !released.has(f.replace(/\.ts$/, "")));
+  return { text: render(data, releases, true).changelog, unreleased: unreleased.length };
 }
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
@@ -162,10 +197,11 @@ export async function release(
     date = todayUtc(),
     outputs = OUTPUTS,
     releasesPath = RELEASES_PATH,
-    packageVersion = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version,
+    changelogDir = CHANGELOG_DIR,
+    packageVersion = packageJsonVersion(),
   } = {},
 ) {
-  const data = await loadChangelogData();
+  const data = await loadChangelogData(changelogDir);
   const releases = readReleases(releasesPath);
   const problems = dataProblems(data, releases);
   if (problems.length > 0) throw new Error(problems.join("\n"));
@@ -203,9 +239,9 @@ export async function release(
 /** The release workflow's check for tag `v<version>`. Empty means the release may publish. */
 export async function checkRelease(tag, { packageVersion, ...options } = {}) {
   const version = String(tag ?? "").replace(/^v/, "");
-  const pkgVersion =
-    packageVersion ?? JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
+  const pkgVersion = packageVersion ?? packageJsonVersion();
   const problems = await check(options);
+  if (problems.length > 0) return problems;
   const releases = readReleases(options.releasesPath);
   if (releases[0]?.version !== version) {
     problems.push(
@@ -216,6 +252,33 @@ export async function checkRelease(tag, { packageVersion, ...options } = {}) {
     problems.push(`package.json version ${pkgVersion} is not the tag's ${version}`);
   }
   return problems;
+}
+
+/**
+ * The arguments of `release`: one version, and `--date D` or `--date=D` at most once. Throws on
+ * anything else, so a mistyped flag never runs a release with today's date.
+ * @param {string[]} args
+ */
+export function parseReleaseArgs(args) {
+  const usage = "usage: pnpm changelog release <version> [--date YYYY-MM-DD]";
+  let version;
+  let date;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--date" || arg.startsWith("--date=")) {
+      if (date !== undefined) throw new Error(`--date is given twice. ${usage}`);
+      date = arg === "--date" ? args[++i] : arg.slice("--date=".length);
+      if (date === undefined || date === "" || date.startsWith("--")) {
+        throw new Error(`--date needs a YYYY-MM-DD value. ${usage}`);
+      }
+    } else if (arg.startsWith("-")) {
+      throw new Error(`unknown option ${arg}. ${usage}`);
+    } else if (version !== undefined) {
+      throw new Error(`one version only, not ${version} and ${arg}. ${usage}`);
+    } else version = arg;
+  }
+  if (version === undefined) throw new Error(`no version. ${usage}`);
+  return date === undefined ? { version } : { version, date };
 }
 
 async function main(argv) {
@@ -236,18 +299,22 @@ async function main(argv) {
       process.stdout.write("changelog: ok\n");
       return;
     }
-    case "preview":
-      process.stdout.write(await preview());
+    case "preview": {
+      const { text, unreleased } = await preview();
+      process.stdout.write(text);
+      if (unreleased === 0) {
+        process.stderr.write("no unreleased entry: every file in changelog/entries/ is released\n");
+      }
       return;
+    }
     case "release": {
-      const dateAt = rest.indexOf("--date");
-      const date = dateAt === -1 ? undefined : rest[dateAt + 1];
-      const version = rest.find((a, i) => !a.startsWith("--") && i !== dateAt + 1);
-      const r = await release(version, date ? { date } : {});
+      const { version, date } = parseReleaseArgs(rest);
+      const r = await release(version, date === undefined ? {} : { date });
       process.stdout.write(`released ${r.version} (${r.date}) with ${r.entries.length} entries\n`);
       return;
     }
     case "check-release": {
+      if (rest.length !== 1) fail(["usage: pnpm changelog check-release <tag>"]);
       const problems = await checkRelease(rest[0]);
       if (problems.length > 0) fail(problems);
       process.stdout.write(`changelog: release ${rest[0]} ok\n`);

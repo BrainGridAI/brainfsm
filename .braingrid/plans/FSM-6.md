@@ -325,6 +325,10 @@ an entry, preview, release). `README.md` does not change.
 - **D7** (made): AC3 rows 2 and 3 expect nothing for the two generated files, even with a release
   heading: the guard exempts them and AC4 refuses a hand edit by comparing bytes. Advised during
   the build.
+- **D9** (made): `package-and-docs.test.ts` AC18 and AC20 no longer pin the live bundle sizes in
+  `CHANGELOG.md` and `docs/changelog.md`: a released changelog is history, and a hand edit to
+  follow a size change is what AC4 refuses. README and the docs keep the live pins. Advised during
+  the review.
 - **Q2** (open): should the preview and a local release leave out untracked entry files? Default:
   no, they read every entry on disk so a maintainer previews a new note before `git add`; CI and
   the release workflow check a clean checkout, so an untracked entry never ships.
@@ -427,7 +431,7 @@ release workflow's `check-release` refuses a tag the changelog does not list.
 - Inputs checked: hand-edited changelogs (`CHANGELOG.md`, `docs/changelog.md`, AC5); other
   changelog names in git (none; AC4); tarball contents (`files` lists `CHANGELOG.md`, AC7); release
   workflow (`pnpm build` and unit tests before publish, AC7 and AC3); tests that read the
-  changelogs (`package-and-docs.test.ts` AC18 and AC20, kept by its `beforeAll`); README link (AC8).
+  changelogs (`package-and-docs.test.ts` AC18 and AC20: their live size pins leave the changelogs, D9); README link (AC8).
 - Plan review: B1 → AC1 · B2 → AC3 · B3 → Q2 · B4 → not a problem (entries stay editable) · B5 → D3 · B6 → R7 · B7 → AC1 · B8 → AC1 · B9 → Q2 · B10 → K2 · B11 → AC5 · B12 → D3 · B13 → R7 · B14 → Planner's call · B15 → AC1 · B16 → K2 · B17 → D3 · B18 → R7 · P1 → not a problem (a repeated file name needs the same date, `<nn>` and slug; git then shows one add/add conflict on that file) · P2 → R1 · P3 → AC3 · P4 → AC1 · P5 → K2 · P6 → R3 · P7 → R3 · P8 → Q2 · P9 → Planner's call · P10 → AC5 · P11 → AC5 · P12 → AC5 · P13 → AC6 · P14 → AC6 · P15 → not a problem (gitignored outputs, rewritten by every build and by prepack before each pack) · P16 → not a problem (one pack per checkout; the release packs once on its own runner) · P17 → R6 · P18 → Planner's call · P19 → Planner's call · P20 → AC8 · P21 → AC8 · P22 → R7 · P23 → not a problem (pre-existing checker, outside this goal) · P24 → R7 · P25 → R7 · P26 → Planner's call · P27 → R2 · P28 → AC4 · P29 → K2 · P30 → R3 · P31 → R5 · P32 → AC1 · P33 → AC2 · P34 → Planner's call · P35 → R3 · P36 → Q2 · P37 → K2 · P38 → AC5
 
 ## Tree

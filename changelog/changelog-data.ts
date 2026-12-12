@@ -61,12 +61,31 @@ export const CHANGELOG: readonly ChangelogEntry[] = GENERATED_CHANGELOG;
 /** The entry file each entry of `CHANGELOG` came from, in the same order. */
 export const CHANGELOG_FILES: readonly string[] = GENERATED_CHANGELOG_FILES;
 
-/** `<YYYY-MM-DD>-<nn>-<slug>.ts`; the slug is kebab-case. Kept equal to the generator's. */
-const ENTRY_FILE_RE = /^(\d{4}-\d{2}-\d{2})-(\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.ts$/;
+/**
+ * `<YYYY-MM-DD>-<nn>-<slug>.ts`; the slug is kebab-case. The generator's copy must be equal:
+ * `changelog-index.test.ts` compares the two.
+ */
+export const ENTRY_FILE_RE = /^(\d{4}-\d{2}-\d{2})-(\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.ts$/;
 /** `<major>.<minor>.<patch>`, each a whole number with no leading zero, of any length. */
 export const VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 const stemOf = (file: string) => file.replace(/\.ts$/, "");
+
+/** The fields an entry, an item and a release may have. Any other key is a problem. */
+const ENTRY_KEYS: ReadonlySet<string> = new Set([
+  "slug",
+  "kind",
+  "title",
+  "date",
+  "summary",
+  "items",
+]);
+const ITEM_KEYS: ReadonlySet<string> = new Set(["title", "body"]);
+const RELEASE_KEYS: ReadonlySet<string> = new Set(["version", "date", "entries"]);
+
+/** The keys of `value` that `allowed` does not hold. */
+const extraKeys = (value: object, allowed: ReadonlySet<string>) =>
+  Object.keys(value).filter((key) => !allowed.has(key));
 
 /** `YYYY-MM-DD` that names a day the calendar has. */
 export function isCalendarDate(date: string): boolean {
@@ -92,6 +111,8 @@ export function entryProblems(entries: readonly unknown[], files: readonly strin
       return;
     }
     const entry = raw as Record<string, unknown>;
+    // A `version` key would say the entry is released; only releases.json says that.
+    for (const key of extraKeys(entry, ENTRY_KEYS)) say(`'${key}' is not an entry field`);
     /** A one-line, non-blank string field; returns it, or undefined after saying why not. */
     const line = (field: string, value: unknown): string | undefined => {
       if (typeof value !== "string") {
@@ -135,6 +156,8 @@ export function entryProblems(entries: readonly unknown[], files: readonly strin
     }
     entry.items.forEach((item: unknown, n) => {
       const it = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      for (const key of extraKeys(it, ITEM_KEYS))
+        say(`item ${n + 1}: '${key}' is not an item field`);
       const itemTitle = line(`item ${n + 1} title`, it.title);
       line(`item ${n + 1} body`, it.body);
       if (itemTitle?.endsWith(".")) say(`item ${n + 1} title ends with a period`);
@@ -182,6 +205,7 @@ export function releaseProblems(releases: unknown, files: readonly string[]): st
     const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
     const { version, date, entries } = r;
     const name = typeof version === "string" ? version : `release ${i + 1}`;
+    for (const key of extraKeys(r, RELEASE_KEYS)) say(`${name}: '${key}' is not a release field`);
     if (typeof version !== "string" || !VERSION_RE.test(version)) {
       say(`${name}: version is not <major>.<minor>.<patch> with no leading zero`);
       return;

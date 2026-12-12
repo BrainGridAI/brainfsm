@@ -406,12 +406,8 @@ export const r = createRunner(m, {
     expect(heroLine).toContain(`\`${brainTreeFmt}\``);
     expect(heroLine).toContain(`\`${brainClosureFmt}\``);
 
-    const changelogMd = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
-    const docsChangelogMd = readFileSync(join(ROOT, "docs", "changelog.md"), "utf8");
-    expect(changelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
-    expect(changelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
-    expect(docsChangelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
-    expect(docsChangelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
+    // CHANGELOG.md and docs/changelog.md are release history (FSM-6): their size figures are the
+    // ones each release shipped with, so they are not pinned to the live build here.
 
     // Verify the full matrix in docs/comparison.md and the README summary row never drift from the benchmark table / bench:report
     const comparisonDoc = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
@@ -1270,17 +1266,6 @@ export const r = createRunner(m, {
           }
         }
       }
-    }
-
-    // Pin CHANGELOG.md and docs/changelog.md core gzip byte figure to live dist/index.mjs closure measurement
-    const closureContents = collectEsmClosure(join(ROOT, "dist", "index.mjs"))
-      .map((f) => readFileSync(f, "utf8"))
-      .join("\n");
-    const liveCoreGzip = gzipSync(Buffer.from(closureContents, "utf8"), { level: 9 }).byteLength;
-    const formattedBytes = liveCoreGzip.toLocaleString("en-US");
-    for (const chgPath of [join(ROOT, "CHANGELOG.md"), join(ROOT, "docs", "changelog.md")]) {
-      const chg = readFileSync(chgPath, "utf8");
-      expect(chg).toContain(`\`${formattedBytes}\` B`);
     }
   });
 

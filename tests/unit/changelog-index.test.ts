@@ -5,6 +5,7 @@ import {
   CHANGELOG,
   CHANGELOG_FILES,
   type ChangelogEntry,
+  ENTRY_FILE_RE as DATA_ENTRY_FILE_RE,
   entryProblems,
 } from "../../changelog/changelog-data.js";
 import { GENERATED_CHANGELOG } from "../../changelog/index.generated.js";
@@ -120,6 +121,30 @@ describe("FSM-6 AC1: an entry that disagrees with its name or the format fails t
     );
     expect(problems).toEqual([expect.stringContaining(`changelog entry ${file}:`)]);
     expect(problems[0]).toMatch(/item 1 title ends with a period/);
+  });
+
+  it("FSM-6 AC1: an unknown field, such as version, is refused and named", () => {
+    const file = "2026-12-11-01-x.ts";
+    const problems = entryProblems(
+      [logoEntry, { ...entry(), version: "1.0.0", items: [{ title: "T", body: "B.", url: "u" }] }],
+      [LOGO, file],
+    );
+    expect(problems).toEqual([
+      expect.stringContaining(`${file}: 'version' is not an entry field`),
+      expect.stringContaining(`${file}: item 1: 'url' is not an item field`),
+    ]);
+  });
+
+  it("FSM-6 AC1: `satisfies ChangelogEntry` on another object than the default export is refused", () => {
+    const text = entrySource(
+      `export default {\n  slug: "x",\n} as const;\n\nconst other = {\n} satisfies ChangelogEntry;`,
+    );
+    expect(entrySourceProblem(text)).toMatch(/satisfies ChangelogEntry/);
+  });
+
+  it("FSM-6 AC1: the generator and the entry checks use one file-name pattern", () => {
+    expect(DATA_ENTRY_FILE_RE.source).toBe(ENTRY_FILE_RE.source);
+    expect(DATA_ENTRY_FILE_RE.flags).toBe(ENTRY_FILE_RE.flags);
   });
 
   it("FSM-6 AC1.9: an entry with no `satisfies ChangelogEntry` is refused", () => {
