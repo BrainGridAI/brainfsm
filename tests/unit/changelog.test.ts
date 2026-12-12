@@ -245,8 +245,36 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ["an HTML heading whose attribute holds a >", '<h2 title=">">1.2.3</h2>\n', true],
     ["a heading inside an HTML attribute", '<div title="<h2>1.2.3</h2>">Notes</div>\n', false],
     ["a heading inside a script", "<script>\nconst s = '<h2>1.2.3</h2>';\n</script>\n", false],
+    ["an HTML heading inside a paragraph", "Notes <h2>0.1.2</h2>\n", true],
+    ["an HTML heading in a tight list item", "- foo <h2>1.2.3</h2>\n", true],
+    ["an HTML heading in a code span", "Use `<h2>0.1.2</h2>` for a heading.\n", false],
+    [
+      "a heading whose inline tag holds a quoted >",
+      '## Release <span title=">">1.2.3</span>\n',
+      true,
+    ],
+    [
+      "an HTML heading after a script tag in an attribute",
+      '<div data-x="<script>"><h2>1.2.3</h2></div>\n',
+      true,
+    ],
+    [
+      "an HTML heading after a comment opener in a script",
+      "<script>'<!--'</script><h2>1.2.3</h2>\n",
+      true,
+    ],
+    ["a literal tilde before the version", "## ~1.2.3 support\n", false],
+    ["an escaped star before the version", "## \\*1.2.3 notes\n", false],
+    ["a literal star in an HTML heading", "<h2>*1.2.3</h2>\n", false],
+    ["an HTML heading in a table cell", "| a |\n| - |\n| <h2>1.2.3</h2> |\n", true],
   ])("FSM-6 AC3: K2 reads %s as %s", (_name, text, heading) => {
     expect(hasReleaseHeading(text)).toBe(heading);
+  });
+
+  it("FSM-6 AC3: K2 reads an HTML block of 200,000 headings", () => {
+    const many = "<h2>Notes</h2>".repeat(200_000);
+    expect(hasReleaseHeading(`${many}\n`)).toBe(false);
+    expect(hasReleaseHeading(`${many}<h2>1.2.3</h2>\n`)).toBe(true);
   });
 
   it("FSM-6 AC3: the guard reads git's tracked text, and a tracked file deleted from disk passes", () => {
