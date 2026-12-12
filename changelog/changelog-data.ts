@@ -174,6 +174,11 @@ export function entryProblems(entries: readonly unknown[], files: readonly strin
     }
     // An index loop, not forEach: forEach skips the holes of a sparse list like `new Array(1)`.
     for (let n = 0; n < entry.items.length; n++) {
+      // A hole is reported once: a list like `new Array(100000000)` holds no item to check.
+      if (!(n in entry.items)) {
+        say(`item ${n + 1} is missing: items is a sparse list`);
+        break;
+      }
       const item: unknown = entry.items[n];
       const it = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
       for (const key of extraKeys(it, ITEM_KEYS))

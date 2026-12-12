@@ -158,10 +158,9 @@ describe("FSM-6 AC1: an entry that disagrees with its name or the format fails t
   it("FSM-6 AC1: a sparse items list is refused, not skipped", () => {
     const file = "2026-12-11-01-x.ts";
     const problems = entryProblems([logoEntry, { ...entry(), items: new Array(1) }], [LOGO, file]);
-    expect(problems).toEqual([
-      expect.stringContaining(`${file}: item 1 title is not a string`),
-      expect.stringContaining(`${file}: item 1 body is not a string`),
-    ]);
+    expect(problems).toEqual([expect.stringContaining(`${file}: item 1 is missing`)]);
+    const huge = entryProblems([{ ...entry(), items: new Array(100_000_000) }], [file]);
+    expect(huge).toEqual([expect.stringContaining("item 1 is missing")]);
   });
 
   it("FSM-6 AC1: the source check reads code, not strings, comments or CRLF line ends", () => {
@@ -176,12 +175,28 @@ describe("FSM-6 AC1: an entry that disagrees with its name or the format fails t
       `const a = "/*";\nexport default {\n  title: "a } b",\n} satisfies ChangelogEntry;\nconst b = "*/";`,
     );
     expect(entrySourceProblem(slashStar)).toBeNull();
+    const regexTick = entrySource(
+      'export default {\n  summary: "abc".replace(/[`]/g, "") + `\n} satisfies ChangelogEntry;\n`.trim(),\n} as const;',
+    );
+    expect(entrySourceProblem(regexTick)).toMatch(/satisfies ChangelogEntry/);
+    const regexBrace = entrySource(
+      'export default {\n  summary: "OK}".replace(/[}]/g, ""),\n} satisfies ChangelogEntry;',
+    );
+    expect(entrySourceProblem(regexBrace)).toBeNull();
+    const twoDefaults = entrySource(
+      "export default {\n} satisfies ChangelogEntry;\nexport { a as default };",
+    );
+    expect(entrySourceProblem(twoDefaults)).toMatch(/one `export default \{` line/);
+    const namespaceDefault = entrySource(
+      'export default {\n} satisfies ChangelogEntry;\nexport * as default from "./other.js";',
+    );
+    expect(entrySourceProblem(namespaceDefault)).toMatch(/one `export default \{` line/);
   });
 
   it("FSM-6 AC1.9: an entry with no `satisfies ChangelogEntry` is refused", () => {
     const text = entrySource(`export default {\n  slug: "x",\n};`);
     expect(entrySourceProblem(text)).toMatch(
-      /must end with the line `\} satisfies ChangelogEntry;`/,
+      /must be an object literal that ends with `\} satisfies ChangelogEntry;`/,
     );
   });
 

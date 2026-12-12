@@ -51,7 +51,8 @@ The app must read each release note from its own file `changelog/entries/<YYYY-M
 which default-exports one object with `satisfies ChangelogEntry`: `slug`, `kind`
 (`feature`, `improvement` or `fix`), `title`, `date`, `summary` and `items` (each a `title` and a
 `body`). An entry names no version: `changelog/releases.json` holds which release lists it (D3).
-If an entry's source lacks the lines `export default {` and `} satisfies ChangelogEntry;`, its
+If an entry's source, as the TypeScript parser reads it (D12), does not default-export one object
+literal with `satisfies ChangelogEntry`, its
 `slug` or `date` differs from its file name, its date is not a real calendar date, its slug is the
 slug of another entry, a field has the wrong type, its `title`, `summary` or an item field is
 empty, only white space, or spans more than one line,
@@ -292,11 +293,11 @@ an entry, preview, release). `README.md` does not change.
   `.md`, `.mdx`, `.markdown`, `.mkd`, `.mdown`, `.txt`, `.rst`, `.adoc`, `.org` (D10). The two generated files are exempt (R3);
   `changelog/releases.json` and `scripts/changelog.mjs` are not changelog names. Source: brainfs
   BFS-38 K4, the planner's list of the names of hand-kept changelogs.
-- **K2 Release heading:** outside fenced code (backtick or tilde, any length) and HTML comments,
-  in a `.md`, `.mdx`, `.markdown`, `.mkd` or `.mdown` file, an ATX heading (level 1 to 6, indented
-  up to 3 spaces), a Setext heading or an HTML heading (`<h2>`), also in a block quote or a list
-  item and with emphasis or tags around its text, skipping fences and HTML comments in those
-  containers too (D10), whose text starts with
+- **K2 Release heading:** in a `.md`, `.mdx`, `.markdown`, `.mkd` or `.mdown` file, as the
+  CommonMark and GFM lexer of `marked` reads it (D12), a heading (ATX or Setext) or an HTML
+  heading (`<h1>` to `<h6>`, its text between tags, never an attribute or a script), also in a
+  block quote or a list item, outside code and HTML comments,
+  whose text, without tags and emphasis marks, starts with
   `<major>.<minor>.<patch>`, `v<major>.<minor>.<patch>`, `[<major>.<minor>.<patch>`,
   `Release <version>`, `Version <version>` or `Unreleased`, the version not followed by another
   `.<n>` (`1.2.3.4` is not one). A version inside other heading text
@@ -336,6 +337,10 @@ an entry, preview, release). `README.md` does not change.
 - **D10** (made): K1 adds `.mkd`, `.mdown` and `.org`, and K2 reads `.mkd` and `.mdown` files, HTML
   comments, block quotes, list items, HTML headings and emphasis, and a release may not be dated
   before an entry it holds. Advised during the review.
+- **D12** (made): K2 and the entry source check use real parsers, `marked` (a new exact dev
+  dependency, no runtime dependency) and the TypeScript compiler already in the dev
+  dependencies, in place of hand-written scanners that each review pass found new gaps in.
+  Advised during the review.
 - **Q2** (open): should the preview and a local release leave out untracked entry files? Default:
   no, they read every entry on disk so a maintainer previews a new note before `git add`; CI and
   the release workflow check a clean checkout, so an untracked entry never ships.

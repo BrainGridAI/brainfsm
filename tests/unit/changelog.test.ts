@@ -226,6 +226,23 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ["a heading in an HTML comment in a block quote", "> <!--\n> ## 0.1.2\n> -->\n", false],
     ["a quoted line over an unquoted underline", "> 0.1.2\n---\n", false],
     ["a four-part number", "## 1.2.3.4 configuration\n", false],
+    ["a heading after a block quote whose fence never closed", "> ```\n## 0.1.2\n", true],
+    ["a heading after a list item whose fence never closed", "- ```\n## 0.1.2\n", true],
+    ["a heading after a block quote whose comment never closed", "> <!--\n## 0.1.2\n", true],
+    ["a heading in a list item's fence, indented", "- ```\n  ## 0.1.2\n  ```\n## Notes\n", false],
+    ["a Setext heading after a spaced thematic break", "* * *\n0.1.2\n---\n", true],
+    ["a Setext heading after a dashed thematic break", "- - -\n0.1.2\n---\n", true],
+    ["a Setext heading in a block quote after prose", "Intro\n> 0.1.2\n> ---\n", true],
+    ["a Setext heading in a second list item", "- intro\n- 0.1.2\n  ---\n", true],
+    ["a version followed by a period", "## 1.2.3. Notes\n", true],
+    ["a release word over a bold version", "## Release **1.2.3**\n", true],
+    ["an HTML heading over nested tags", "<h2>\n<strong>\n1.2.3\n</strong>\n</h2>\n", true],
+    ["a heading indented as code", "    ## 0.1.2\n", false],
+    ["an empty HTML heading over prose", "<h2></h2>\n1.2.3 is supported\n", false],
+    ["a quoted fence line inside a top-level fence", "```md\n> ```\n## 0.1.2\n```\n", false],
+    ["an HTML heading whose attribute holds a >", '<h2 title=">">1.2.3</h2>\n', true],
+    ["a heading inside an HTML attribute", '<div title="<h2>1.2.3</h2>">Notes</div>\n', false],
+    ["a heading inside a script", "<script>\nconst s = '<h2>1.2.3</h2>';\n</script>\n", false],
   ])("FSM-6 AC3: K2 reads %s as %s", (_name, text, heading) => {
     expect(hasReleaseHeading(text)).toBe(heading);
   });
@@ -638,13 +655,16 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
 
   it("FSM-6 AC7: a release with no --date is dated today in UTC", async () => {
     const paths = before011();
+    const today = () => new Date().toISOString().slice(0, 10);
+    const before = today();
     const r = await release("0.1.1", {
       outputs: paths.outputs,
       releasesPath: paths.releasesPath,
       changelogDir: paths.changelogDir,
       packageVersion: "0.1.1",
     });
-    expect(r.date).toBe(new Date().toISOString().slice(0, 10));
+    // Read the clock on both sides, so a run across UTC midnight still passes.
+    expect([before, today()]).toContain(r.date);
     expect(readFileSync(paths.outputs.changelog, "utf8")).toContain(`## 0.1.1 - ${r.date}`);
   });
 
