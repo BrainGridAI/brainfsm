@@ -6,3 +6,10 @@ coverage/
 .DS_Store
 .env
 .env.*.local
+# The changelog's entry list: generated from changelog/entries/ by `pnpm gen:changelog`.
+# Never edit or commit it (changelog/README.md).
+/changelog/index.generated.ts
+/changelog/index.generated.ts.*.tmp
+/CHANGELOG.md.*.tmp
+/docs/changelog.md.*.tmp
+/changelog/releases.json.*.tmp

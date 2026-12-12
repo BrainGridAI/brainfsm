@@ -41,6 +41,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 | Graph verifier (`verifyMachine`), TS lexer (`lex.ts`), and correlation scanner (`correlate-scanner.ts`, `scanner-*.ts`) | `src/testing/` |
 | Mermaid `stateDiagram-v2` exporter and `inspectGraph` | `src/mermaid/index.ts` |
 | Unit, SQLite CAS concurrency integration, and V8 microbenchmarks | `tests/unit/`, `tests/integration/`, `tests/bench/` |
+| Customer changelog: one typed file per entry; `CHANGELOG.md` and `docs/changelog.md` are generated, list released versions only, and change only in a version pull request (`pnpm changelog release <version>`) | `changelog/entries/`, how to add one: [changelog/README.md](changelog/README.md) |
 
 ## Non-negotiables
 
@@ -71,6 +72,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 |---|---|
 | no-test-retry | `retry` in `vitest.config.ts` |
 | console-in-server | `console.*` inside `src/` (telemetry routes through `FsmLogger` only) |
+| changelog-index | a hand edit of `CHANGELOG.md` or `docs/changelog.md`, a tracked `changelog/index.generated.ts` or other hand-kept changelog, and a malformed entry or release (`pnpm changelog check`, `tests/unit/changelog-index.test.ts`) |
 
 ## Copy rules
 
