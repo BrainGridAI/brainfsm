@@ -308,6 +308,11 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ["a version split by an output element", "## 1.<output>2</output>.3\n", true],
     ["a version split by a big element", "<h2>Release 1.2.<big>3</big></h2>\n", true],
     ["a version split by a custom element", "<h2>1.<my-tag>2.3</my-tag></h2>\n", true],
+    ["a version after a center block", "<h2>Release<center>1.2.3</center></h2>\n", true],
+    ["a version split by a center block", "<h2>1.<center>2.3</center></h2>\n", false],
+    ["a version after a search block", "<h2>Release<search>1.2.3</search></h2>\n", true],
+    ["a version after a dir block", "<h2>Release<dir><li>1.2.3</li></dir></h2>\n", true],
+    ["a version after an xmp block", "<h2>Release<xmp>1.2.3</xmp></h2>\n", true],
     [
       "a version after text hidden by a padded value",
       '## <span hidden=" until-found ">Notes</span>1.2.3\n',

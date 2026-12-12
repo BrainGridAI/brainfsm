@@ -215,7 +215,8 @@ const HIDDEN_TAGS = new Set([
 ]);
 const HEADING_TAG_RE = /^h[1-6]$/;
 /**
- * The elements that break a line of text in a browser's default style sheet, and an image, which
+ * The elements that break a line of text in the default style sheet of the HTML standard
+ * (`display: block`, `list-item` or a table part, in its "Rendering" section), and an image, which
  * shows between the words around it. Their text is kept apart from their neighbours by a space.
  * Every other element, a custom or an unknown one too, is inline (the CSS default), so its text
  * joins the text around it: `1.<output>2</output>.3` reads `1.2.3`.
@@ -226,9 +227,14 @@ const BREAK_TAGS = new Set([
   "aside",
   "blockquote",
   "br",
+  "caption",
+  "center",
+  "col",
+  "colgroup",
   "dd",
   "details",
   "dialog",
+  "dir",
   "div",
   "dl",
   "dt",
@@ -237,6 +243,7 @@ const BREAK_TAGS = new Set([
   "figure",
   "footer",
   "form",
+  "frameset",
   "h1",
   "h2",
   "h3",
@@ -249,12 +256,17 @@ const BREAK_TAGS = new Set([
   "img",
   "legend",
   "li",
+  "listing",
   "main",
   "menu",
   "nav",
   "ol",
+  "optgroup",
+  "option",
   "p",
+  "plaintext",
   "pre",
+  "search",
   "section",
   "summary",
   "table",
@@ -265,6 +277,7 @@ const BREAK_TAGS = new Set([
   "thead",
   "tr",
   "ul",
+  "xmp",
 ]);
 /**
  * K2 reads only the start of a heading: a release heading is told by its first words. The read
