@@ -215,43 +215,56 @@ const HIDDEN_TAGS = new Set([
 ]);
 const HEADING_TAG_RE = /^h[1-6]$/;
 /**
- * The phrasing elements, which sit inside a line of text. Any other element (a `div`, a `p`, a
- * list item) starts its own line, so its text is kept apart from its neighbours by a space.
+ * The elements that break a line of text in a browser's default style sheet, and an image, which
+ * shows between the words around it. Their text is kept apart from their neighbours by a space.
+ * Every other element, a custom or an unknown one too, is inline (the CSS default), so its text
+ * joins the text around it: `1.<output>2</output>.3` reads `1.2.3`.
  */
-const INLINE_TAGS = new Set([
-  "a",
-  "abbr",
-  "b",
-  "bdi",
-  "bdo",
-  "cite",
-  "code",
-  "data",
-  "del",
-  "dfn",
-  "em",
-  "font",
-  "i",
-  "ins",
-  "kbd",
-  "label",
-  "mark",
-  "q",
-  "rb",
-  "ruby",
-  "s",
-  "samp",
-  "small",
-  "span",
-  "strike",
-  "strong",
-  "sub",
-  "sup",
-  "time",
-  "tt",
-  "u",
-  "var",
-  "wbr",
+const BREAK_TAGS = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "br",
+  "dd",
+  "details",
+  "dialog",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hgroup",
+  "hr",
+  "img",
+  "legend",
+  "li",
+  "main",
+  "menu",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "ul",
 ]);
 /**
  * K2 reads only the start of a heading: a release heading is told by its first words. The read
@@ -262,12 +275,13 @@ const HEADING_TEXT_CAP = 256;
 
 /**
  * True for an element a reader never sees: a hidden tag, or one with the `hidden` attribute.
- * `hidden="until-found"` is not hidden: a browser shows it when a search finds its text.
+ * `hidden="until-found"` (that exact keyword, in any case) is not hidden: a browser shows it when
+ * a search finds its text. Any other value, `" until-found "` too, hides it.
  */
 const isHidden = (node) =>
   HIDDEN_TAGS.has(node.nodeName) ||
   (node.attrs ?? []).some(
-    (attr) => attr.name === "hidden" && attr.value.trim().toLowerCase() !== "until-found",
+    (attr) => attr.name === "hidden" && attr.value.toLowerCase() !== "until-found",
   );
 
 /** True when the text read so far is long enough and does not end inside a version. */
@@ -275,8 +289,8 @@ const readEnough = (text) => text.length >= HEADING_TEXT_CAP && !/[\d.]$/.test(t
 
 /**
  * The start of the text a reader sees in a parse5 element, with single spaces: its text nodes
- * outside hidden elements, and a space around each element that is not inline, such as a `<div>`,
- * a `<br>` or an `<img>`. It walks with its own stack, so no nesting depth can overflow the call
+ * outside hidden elements, and a space around each element that breaks the line (BREAK_TAGS),
+ * such as a `<div>`, a `<br>` or an `<img>`. It walks with its own stack, so no nesting depth can overflow the call
  * stack.
  */
 function visibleText(root) {
@@ -288,9 +302,9 @@ function visibleText(root) {
     if (typeof node === "string") piece = node;
     else if (node.nodeName === "#text") piece = node.value;
     else if (node.nodeName === "#comment" || isHidden(node)) continue;
-    else if (!node.childNodes?.length) piece = INLINE_TAGS.has(node.nodeName) ? "" : " ";
+    else if (!node.childNodes?.length) piece = BREAK_TAGS.has(node.nodeName) ? " " : "";
     else {
-      const gap = INLINE_TAGS.has(node.nodeName) ? "" : " ";
+      const gap = BREAK_TAGS.has(node.nodeName) ? " " : "";
       stack.push(gap);
       for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
       stack.push(gap);
