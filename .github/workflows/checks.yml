@@ -27,6 +27,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm preflight
+      - run: pnpm changelog check
       - run: pnpm build
       - run: pnpm lint
       - run: pnpm type-check

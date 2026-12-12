@@ -7,6 +7,8 @@
       "!**/dist",
       "!**/.context",
       "!**/.kit/state",
+      "!**/changelog/index.generated.ts",
+      "!**/changelog/releases.json",
       "!**/pnpm-lock.yaml"
     ]
   },

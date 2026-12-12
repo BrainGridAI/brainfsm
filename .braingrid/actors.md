@@ -61,3 +61,22 @@ Boundaries:
   spreads, computed keys, and decoy object literals.
 - `safeCorrelate` isolates live transitions from throwing correlation functions, cyclic objects, and
   accessor getters.
+
+## Maintainer
+
+ID: `maintainer`
+
+Changes the `brainfsm` repository itself: opens pull requests into `dev`, writes the release note
+of each change a developer can see, and cuts releases to npm.
+
+Can:
+
+- Add a release note as one file in `changelog/entries/`.
+- Preview unreleased entries with `pnpm changelog preview`, and in a version pull request run
+  `pnpm changelog release <version>`, the one step that changes `CHANGELOG.md` and
+  `docs/changelog.md`.
+
+Boundaries:
+
+- Never edits `CHANGELOG.md` or `docs/changelog.md` by hand; `pnpm changelog check` fails a pull
+  request that does.
