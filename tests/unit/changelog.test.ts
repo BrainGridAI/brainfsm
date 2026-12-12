@@ -1,11 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -763,6 +765,85 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     const noTag = run("check-release");
     expect(noTag.status).toBe(1);
     expect(noTag.stderr).toContain("usage: pnpm changelog check-release <tag>");
+  });
+
+  /**
+   * A scratch copy of the repository's changelog tools and files, with package.json at
+   * `version`, as its own git repository. The CLI finds its root from the script's path, so a
+   * run here never writes a real file.
+   */
+  function cliRepo(version: string, releases: ChangelogRelease[]) {
+    const dir = mkdtempSync(join(SCRATCH, "cli-"));
+    const fixture = fixtureChangelog(releases);
+    mkdirSync(join(dir, "scripts"));
+    mkdirSync(join(dir, "docs"));
+    for (const name of ["changelog.mjs", "gen-changelog-index.mjs"]) {
+      copyFileSync(join(ROOT, "scripts", name), join(dir, "scripts", name));
+    }
+    cpSync(fixture.changelogDir, join(dir, "changelog"), { recursive: true });
+    rmSync(join(dir, "changelog", "index.generated.ts"), { force: true });
+    copyFileSync(fixture.releasesPath, join(dir, "changelog", "releases.json"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "cli-fixture", version }));
+    symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+    writeFileSync(join(dir, ".gitignore"), "node_modules\nchangelog/index.generated.ts\n");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: dir, stdio: "pipe", env: gitEnvFor() });
+    git("init", "-q");
+    git("add", ".");
+    const run = (script: string, ...args: string[]) =>
+      spawnSync(process.execPath, [join(dir, "scripts", script), ...args], {
+        cwd: dir,
+        encoding: "utf8",
+        env: gitEnvFor(),
+      });
+    return { dir, run, read: (path: string) => readFileSync(join(dir, path), "utf8") };
+  }
+
+  it("FSM-6 AC7: the CLI releases, generates, checks and previews in a repository", () => {
+    const repo = cliRepo(
+      "0.1.1",
+      BASE_RELEASES.filter((r) => r.version !== "0.1.1"),
+    );
+    const before = repo.run("changelog.mjs", "preview");
+    expect(before.status).toBe(0);
+    expect(before.stdout).toContain("## Unreleased");
+    expect(before.stderr).toBe("");
+    const released = repo.run("changelog.mjs", "release", "0.1.1", "--date", "2026-12-10");
+    expect(released.stderr).toBe("");
+    expect(released.stdout).toBe("released 0.1.1 (2026-12-10) with 1 entries\n");
+    expect(repo.read("CHANGELOG.md")).toBe(BASE_CHANGELOG);
+    expect(repo.read("docs/changelog.md")).toBe(BASE_DOCS);
+    expect(repo.read("changelog/releases.json")).toBe(formatReleases(BASE_RELEASES));
+    expect(repo.run("changelog.mjs", "generate").stdout).toBe("up to date\n");
+    const checked = repo.run("changelog.mjs", "check");
+    expect([checked.status, checked.stdout]).toEqual([0, "changelog: ok\n"]);
+    const after = repo.run("changelog.mjs", "preview");
+    expect(after.stdout).not.toContain("## Unreleased");
+    expect(after.stderr).toBe(
+      "no unreleased entry: every file in changelog/entries/ is released\n",
+    );
+    const tag = repo.run("changelog.mjs", "check-release", "v0.1.1");
+    expect([tag.status, tag.stdout]).toEqual([0, "changelog: release v0.1.1 ok\n"]);
+  });
+
+  it("FSM-6 AC7: the CLI refuses a bad entry, and the generator's --lenient flag skips it", () => {
+    const repo = cliRepo("0.1.1", BASE_RELEASES);
+    writeFileSync(join(repo.dir, "changelog", "entries", "bad_name.ts"), "export default {};\n");
+    const strict = repo.run("gen-changelog-index.mjs");
+    expect(strict.status).toBe(1);
+    expect(strict.stderr).toContain("bad_name.ts");
+    const lenient = repo.run("gen-changelog-index.mjs", "--lenient");
+    expect(lenient.status).toBe(0);
+    expect(lenient.stderr).toContain("WARNING: ");
+    expect(lenient.stderr).toContain("bad_name.ts");
+    rmSync(join(repo.dir, "changelog", "entries", "bad_name.ts"));
+    const entry = join(repo.dir, "changelog", "entries", `${LOGO_STEM}.ts`);
+    const emptied = readFileSync(entry, "utf8").replace(/summary:\s*"[^"]*"/, 'summary: ""');
+    expect(emptied).toContain('summary: ""');
+    writeFileSync(entry, emptied);
+    const generated = repo.run("changelog.mjs", "generate");
+    expect(generated.status).toBe(1);
+    expect(generated.stderr).toContain(`changelog entry ${LOGO_STEM}.ts: summary is empty`);
   });
 
   it("FSM-6 AC7: package.json, the release workflow and vitest.config.ts run the changelog tools", () => {
