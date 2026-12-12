@@ -50,10 +50,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The changelog must list this release: the version pull request ran
       # `pnpm changelog release <version>`, and CHANGELOG.md (it ships in the package) is current.
-      # A manual run has no tag, so it checks package.json's version.
+      # A manual run checks the tag it runs on, or package.json's version when it runs on a branch.
       - name: Check the changelog lists the release
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
           if [ -z "$TAG" ]; then TAG="v$(node -p 'require("./package.json").version')"; fi
           node scripts/changelog.mjs check-release "$TAG"

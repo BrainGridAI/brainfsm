@@ -54,6 +54,8 @@ The fields:
 - `items` holds detail bullets, or `[]`. In `CHANGELOG.md` an entry with no items renders as one
   bullet under its kind.
 - `title`, `summary` and each item's `title` and `body` are one line each.
+- Any other field, such as `version`, is refused: `changelog/releases.json` says which release
+  holds an entry.
 
 ## Release
 
@@ -65,9 +67,9 @@ pnpm changelog release <version>   # e.g. pnpm changelog release 0.1.2; --date Y
 
 It moves every unreleased entry into that release in `changelog/releases.json` and renders both
 markdown files. The release date is today in UTC, or the day `--date` gives: use the day the
-version goes out, on or after the date of every entry it holds. It refuses a version that is not
-above the newest release or not `package.json`'s, a date before the newest release's, an unknown
-option, and a release with no unreleased entry. Commit `changelog/releases.json`, `CHANGELOG.md`
+version goes out. It refuses a version that is not
+above the newest release or not `package.json`'s, a date before the newest release's or before
+an entry's, an unknown option, and a release with no unreleased entry. Commit `changelog/releases.json`, `CHANGELOG.md`
 and `docs/changelog.md` together in the version pull request.
 
 The release workflow runs `node scripts/changelog.mjs check-release <tag>` before it publishes; a
@@ -79,8 +81,9 @@ manual run of the workflow checks `package.json`'s version.
 |---|---|
 | `pnpm changelog preview` | prints `CHANGELOG.md` with an `## Unreleased` section on top |
 | `pnpm changelog check` | checks every entry, `releases.json`, both generated files and the tracked paths |
-| `pnpm changelog generate` | renders both markdown files from the released entries, and rewrites `releases.json` in its format |
+| `pnpm changelog generate` | renders both markdown files from the released entries |
 | `pnpm changelog release <version>` | releases the unreleased entries (above) |
+| `pnpm changelog check-release <tag>` | the release workflow's check: the tag is the newest release and `package.json`'s version |
 | `pnpm gen:changelog` | writes the gitignored index `changelog/index.generated.ts` |
 
 `tests/unit/changelog-index.test.ts` pins the format, the order, the rendering, the release and

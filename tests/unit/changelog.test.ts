@@ -150,6 +150,25 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     }
   });
 
+  it("FSM-6 AC3: a submodule named like markdown is not read as text, and K1 knows .mkd and .org", () => {
+    const dir = mkdtempSync(join(SCRATCH, "git-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: dir, stdio: "pipe", env: gitEnvFor() });
+    git("init", "-q");
+    mkdirSync(join(dir, "docs", "x.md"), { recursive: true });
+    git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},docs/x.md`);
+    const tracked = readTrackedForGuard(dir);
+    expect(tracked).toEqual([{ path: "docs/x.md", mode: "160000", text: undefined }]);
+    expect(sharedChangelogProblems(tracked)).toEqual([]);
+    expect(sharedChangelogProblems([file("docs/HISTORY.mkd"), file("NEWS.org")])).toEqual([
+      expect.stringContaining("docs/HISTORY.mkd: "),
+      expect.stringContaining("NEWS.org: "),
+    ]);
+    expect(sharedChangelogProblems([md("docs/notes.mdown", "## 0.1.2 - 2026-12-12\n")])).toEqual([
+      expect.stringContaining("docs/notes.mdown: "),
+    ]);
+  });
+
   it("FSM-6 AC3: a gitlink or other non-regular entry path is refused", () => {
     const path = "changelog/entries/2026-12-10-01-a.ts";
     expect(sharedChangelogProblems([file(path, "160000")])).toEqual([
@@ -190,6 +209,23 @@ describe("FSM-6 AC3: the guard refuses a tracked hand-kept changelog file", () =
     ["a Setext heading of two lines", "0.1.2\nChanges since the last release\n---\n", true],
     ["indented code over a thematic break", "    0.1.2\n---\n", false],
     ["a CRLF ATX heading", "# Notes\r\n\r\n## 0.1.2\r\n", true],
+    ["a heading after lone CR line ends", "# Notes\r\r## 0.1.2\r", true],
+    ["a Setext heading after a thematic break", "***\n0.1.2\n---\n", true],
+    ["a heading after a fence opener inside an HTML comment", "<!--\n```\n-->\n## 0.1.2\n", true],
+    ["a heading inside an HTML comment", "<!--\n## 0.1.2\n-->\n", false],
+    ["a heading in a block quote", "> ## 0.1.2\n", true],
+    ["a heading in a list item", "- ## 0.1.2\n", true],
+    ["a Setext heading in a block quote", "> 0.1.2\n> ---\n", true],
+    ["an HTML heading", "<h2>0.1.2</h2>\n", true],
+    ["a heading in bold", "## **0.1.2**\n", true],
+    ["a thematic break of spaced stars", "Text\n\n* * *\n", false],
+    ["a heading in an HTML heading of three lines", "<h2>\n  0.1.2\n</h2>\n", true],
+    ["an indented heading in a list item", "- item\n\n    ## 0.1.2\n", true],
+    ["a heading in a fence in a block quote", "> ```md\n> ## 0.1.2\n> ```\n", false],
+    ["a heading in a fence in a list item", "- ```md\n  ## 0.1.2\n  ```\n", false],
+    ["a heading in an HTML comment in a block quote", "> <!--\n> ## 0.1.2\n> -->\n", false],
+    ["a quoted line over an unquoted underline", "> 0.1.2\n---\n", false],
+    ["a four-part number", "## 1.2.3.4 configuration\n", false],
   ])("FSM-6 AC3: K2 reads %s as %s", (_name, text, heading) => {
     expect(hasReleaseHeading(text)).toBe(heading);
   });
@@ -256,17 +292,36 @@ describe("FSM-6 AC4: the repository as committed passes `pnpm changelog check`",
     writeFileSync(paths.releasesPath, JSON.stringify(BASE_RELEASES));
     expect(await check(options)).toEqual([
       expect.stringContaining(
-        "changelog/releases.json: is not in the format pnpm changelog release writes. Run pnpm changelog generate",
+        "changelog/releases.json: is not in the format pnpm changelog release writes",
       ),
     ]);
-    expect(await generate(options)).toEqual([paths.releasesPath]);
+    writeFileSync(paths.releasesPath, formatReleases(BASE_RELEASES));
     expect(await check(options)).toEqual([]);
-    expect(await generate(options)).toEqual([]);
     writeFileSync(paths.releasesPath, "[");
     expect(await check(options)).toEqual([
       expect.stringContaining("changelog/releases.json: is not valid JSON"),
     ]);
     expect(() => readReleases(paths.releasesPath)).toThrow(/^changelog\/releases\.json: /);
+  });
+
+  it("FSM-6 AC4: generate never rewrites releases.json, so a duplicate key stays for check to refuse", async () => {
+    const paths = fixtureChangelog();
+    const text = formatReleases(BASE_RELEASES).replace(
+      `"entries": [\n      "${LOGO_STEM}"\n    ]`,
+      `"entries": [],\n    "entries": [\n      "${LOGO_STEM}"\n    ]`,
+    );
+    expect(text).toContain('"entries": [],');
+    writeFileSync(paths.releasesPath, text);
+    const options = {
+      outputs: paths.outputs,
+      releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
+    };
+    expect(await generate(options)).toEqual([paths.outputs.changelog, paths.outputs.docs]);
+    expect(readFileSync(paths.releasesPath, "utf8")).toBe(text);
+    expect(await check({ ...options, tracked: [] })).toEqual([
+      expect.stringContaining("changelog/releases.json: is not in the format"),
+    ]);
   });
 });
 
@@ -480,7 +535,7 @@ describe("FSM-6 AC6: releases render newest first, kinds in order, unreleased on
       releaseProblems(
         [
           one("0.2.0", "2026-12-11", "2026-12-11-01-d"),
-          one("0.1.0", "2026-12-01", "2026-12-11-01-d"),
+          one("0.1.0", "2026-12-11", "2026-12-11-01-d"),
         ],
         f,
       ),
@@ -559,6 +614,38 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     expect(readFileSync(paths.releasesPath, "utf8")).toBe(releasesBefore);
     expect(() => statSync(paths.outputs.changelog)).toThrow();
     expect(() => statSync(paths.outputs.docs)).toThrow();
+  });
+
+  it("FSM-6 AC7: a release dated before one of its entries is refused, and releases.json too", async () => {
+    const paths = before011();
+    await expect(
+      release("0.1.1", {
+        date: "2026-12-09",
+        outputs: paths.outputs,
+        releasesPath: paths.releasesPath,
+        changelogDir: paths.changelogDir,
+        packageVersion: "0.1.1",
+      }),
+    ).rejects.toThrow(`release date 2026-12-09 is before entry ${LOGO_STEM}'s date 2026-12-10`);
+    expect(() => statSync(paths.outputs.changelog)).toThrow();
+    expect(
+      releaseProblems(
+        [{ version: "0.1.1", date: "2026-12-09", entries: [LOGO_STEM] }],
+        [`${LOGO_STEM}.ts`],
+      ),
+    ).toEqual([expect.stringContaining(`0.1.1: entry '${LOGO_STEM}' is dated after the release`)]);
+  });
+
+  it("FSM-6 AC7: a release with no --date is dated today in UTC", async () => {
+    const paths = before011();
+    const r = await release("0.1.1", {
+      outputs: paths.outputs,
+      releasesPath: paths.releasesPath,
+      changelogDir: paths.changelogDir,
+      packageVersion: "0.1.1",
+    });
+    expect(r.date).toBe(new Date().toISOString().slice(0, 10));
+    expect(readFileSync(paths.outputs.changelog, "utf8")).toContain(`## 0.1.1 - ${r.date}`);
   });
 
   it("FSM-6 AC7: a release with every entry already released is refused", async () => {
@@ -675,6 +762,10 @@ describe("FSM-6 AC7: `pnpm changelog release` moves the unreleased entries into 
     );
     expect(step.slice(0, step.indexOf("check-release"))).not.toContain("if:");
     expect(step).toContain(`TAG="v$(node -p 'require("./package.json").version')"`);
+    // A manual run on a tag checks that tag, never package.json's version in its place.
+    expect(step).toContain(
+      "github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || ''",
+    );
     const checksYml = readFileSync(join(ROOT, ".github", "workflows", "checks.yml"), "utf8");
     expect(checksYml).toContain("- run: pnpm changelog check");
     const config = readFileSync(join(ROOT, "vitest.config.ts"), "utf8");

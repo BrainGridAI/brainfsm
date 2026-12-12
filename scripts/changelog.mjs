@@ -113,8 +113,8 @@ export function render(data, releases, unreleased = false) {
 }
 
 /**
- * Writes both markdown files from releases.json, and releases.json in its own format. Throws on a
- * bad entry or release. Returns the paths it changed.
+ * Writes both markdown files from releases.json. Throws on a bad entry or release. Returns the
+ * paths it changed. It never writes releases.json: only `release` does.
  */
 export async function generate({
   outputs = OUTPUTS,
@@ -129,7 +129,6 @@ export async function generate({
   const wrote = [];
   if (writeAtomic(outputs.changelog, text.changelog)) wrote.push(outputs.changelog);
   if (writeAtomic(outputs.docs, text.docs)) wrote.push(outputs.docs);
-  if (writeAtomic(releasesPath, formatReleases(releases))) wrote.push(releasesPath);
   return wrote;
 }
 
@@ -151,7 +150,7 @@ export async function check({
   if (problems.length > 0) return problems;
   if (readFileSync(releasesPath, "utf8") !== formatReleases(releases)) {
     problems.push(
-      "changelog/releases.json: is not in the format pnpm changelog release writes. Run pnpm changelog generate to rewrite it",
+      "changelog/releases.json: is not in the format pnpm changelog release writes (two-space JSON, each key once, a final newline). Restore the file the release wrote; never edit it by hand",
     );
   }
   const text = render(data, releases);
@@ -179,9 +178,8 @@ export async function preview({ releasesPath = RELEASES_PATH, changelogDir = CHA
   const releases = readReleases(releasesPath);
   const problems = dataProblems(data, releases);
   if (problems.length > 0) throw new Error(problems.join("\n"));
-  const released = new Set(releases.flatMap((r) => r.entries));
-  const unreleased = data.CHANGELOG_FILES.filter((f) => !released.has(f.replace(/\.ts$/, "")));
-  return { text: render(data, releases, true).changelog, unreleased: unreleased.length };
+  const pending = data.unreleasedFiles(releases, data.CHANGELOG_FILES);
+  return { text: render(data, releases, true).changelog, unreleased: pending.length };
 }
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
@@ -221,12 +219,16 @@ export async function release(
   if (newest && date < newest.date) {
     throw new Error(`release date ${date} is before ${newest.version}'s ${newest.date}`);
   }
-  const released = new Set(releases.flatMap((r) => r.entries));
-  const pending = data.CHANGELOG_FILES.map((f) => f.replace(/\.ts$/, "")).filter(
-    (stem) => !released.has(stem),
-  );
+  const pending = data
+    .unreleasedFiles(releases, data.CHANGELOG_FILES)
+    .map((f) => f.replace(/\.ts$/, ""));
   if (pending.length === 0) {
     throw new Error(`release ${version} holds no entry: every entry is already released`);
+  }
+  // A release holds no change made after it: entry files are named for their date.
+  const late = pending.find((stem) => stem.slice(0, 10) > date);
+  if (late) {
+    throw new Error(`release date ${date} is before entry ${late}'s date ${late.slice(0, 10)}`);
   }
   const next = [{ version, date, entries: pending }, ...releases];
   const text = render(data, next);

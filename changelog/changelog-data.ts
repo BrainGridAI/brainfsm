@@ -22,7 +22,8 @@ export const KIND_LABELS: Readonly<Record<ChangelogKind, string>> = Object.freez
   fix: "Fix",
 });
 
-const KIND_ORDER: readonly ChangelogKind[] = ["feature", "improvement", "fix"];
+/** The kinds in release order: `KIND_LABELS`'s keys, so a new kind is added in one place. */
+const KIND_ORDER = Object.freeze(Object.keys(KIND_LABELS) as ChangelogKind[]);
 
 /** A detail bullet on an entry. */
 export interface ChangelogItem {
@@ -71,17 +72,34 @@ export const VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 const stemOf = (file: string) => file.replace(/\.ts$/, "");
 
-/** The fields an entry, an item and a release may have. Any other key is a problem. */
-const ENTRY_KEYS: ReadonlySet<string> = new Set([
-  "slug",
-  "kind",
-  "title",
-  "date",
-  "summary",
-  "items",
-]);
-const ITEM_KEYS: ReadonlySet<string> = new Set(["title", "body"]);
-const RELEASE_KEYS: ReadonlySet<string> = new Set(["version", "date", "entries"]);
+/**
+ * The fields an entry, an item and a release may have; any other key is a problem. Each record
+ * must name every field of its interface, so a new field fails the type check until it is added.
+ */
+const fieldsOf = <T>(fields: Record<keyof T, true>): ReadonlySet<string> =>
+  new Set(Object.keys(fields));
+const ENTRY_KEYS = fieldsOf<ChangelogEntry>({
+  slug: true,
+  kind: true,
+  title: true,
+  date: true,
+  summary: true,
+  items: true,
+});
+const ITEM_KEYS = fieldsOf<ChangelogItem>({ title: true, body: true });
+const RELEASE_KEYS = fieldsOf<ChangelogRelease>({ version: true, date: true, entries: true });
+
+/**
+ * The entry files no release in `releases` holds, in the order of `files`. The preview shows
+ * them under Unreleased, and `pnpm changelog release` moves them into the new release.
+ */
+export function unreleasedFiles(
+  releases: readonly ChangelogRelease[],
+  files: readonly string[],
+): string[] {
+  const released = new Set(releases.flatMap((r) => r.entries));
+  return files.filter((file) => !released.has(stemOf(file)));
+}
 
 /** The keys of `value` that `allowed` does not hold. */
 const extraKeys = (value: object, allowed: ReadonlySet<string>) =>
@@ -154,14 +172,16 @@ export function entryProblems(entries: readonly unknown[], files: readonly strin
       say("items is not a list");
       return;
     }
-    entry.items.forEach((item: unknown, n) => {
+    // An index loop, not forEach: forEach skips the holes of a sparse list like `new Array(1)`.
+    for (let n = 0; n < entry.items.length; n++) {
+      const item: unknown = entry.items[n];
       const it = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
       for (const key of extraKeys(it, ITEM_KEYS))
         say(`item ${n + 1}: '${key}' is not an item field`);
       const itemTitle = line(`item ${n + 1} title`, it.title);
       line(`item ${n + 1} body`, it.body);
       if (itemTitle?.endsWith(".")) say(`item ${n + 1} title ends with a period`);
-    });
+    }
   });
   return problems;
 }
@@ -233,6 +253,8 @@ export function releaseProblems(releases: unknown, files: readonly string[]): st
       const first = owner.get(stem);
       if (first) say(`${name}: entry '${stem}' is also in ${first}`);
       else owner.set(stem, name);
+      // The stem starts with the entry's date; a release holds no change made after it.
+      if (stem.slice(0, 10) > date) say(`${name}: entry '${stem}' is dated after the release`);
     }
   });
   return problems;
@@ -257,10 +279,10 @@ function inKindOrder(entries: readonly ChangelogEntry[]): ChangelogEntry[] {
 function sections(input: Required<RenderInput>): Section[] {
   const { releases, entries, files, unreleased } = input;
   const stems = entries.map((_, i) => stemOf(files[i] ?? ""));
-  const released = new Set(releases.flatMap((r) => r.entries));
   const out: Section[] = [];
   if (unreleased) {
-    const pending = entries.filter((_, i) => !released.has(stems[i] ?? ""));
+    const pendingFiles = new Set(unreleasedFiles(releases, files));
+    const pending = entries.filter((_, i) => pendingFiles.has(files[i] ?? ""));
     if (pending.length > 0) out.push({ entries: inKindOrder(pending) });
   }
   for (const release of releases) {

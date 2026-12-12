@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -147,6 +155,29 @@ describe("FSM-6 AC1: an entry that disagrees with its name or the format fails t
     expect(DATA_ENTRY_FILE_RE.flags).toBe(ENTRY_FILE_RE.flags);
   });
 
+  it("FSM-6 AC1: a sparse items list is refused, not skipped", () => {
+    const file = "2026-12-11-01-x.ts";
+    const problems = entryProblems([logoEntry, { ...entry(), items: new Array(1) }], [LOGO, file]);
+    expect(problems).toEqual([
+      expect.stringContaining(`${file}: item 1 title is not a string`),
+      expect.stringContaining(`${file}: item 1 body is not a string`),
+    ]);
+  });
+
+  it("FSM-6 AC1: the source check reads code, not strings, comments or CRLF line ends", () => {
+    const valid = entrySource(`export default {\n  slug: "x",\n} satisfies ChangelogEntry;`);
+    expect(entrySourceProblem(valid)).toBeNull();
+    expect(entrySourceProblem(valid.replace(/\n/g, "\r\n"))).toBeNull();
+    const template = entrySource(
+      "export default {\n  summary: `\n} satisfies ChangelogEntry;\n`.trim(),\n} as const;",
+    );
+    expect(entrySourceProblem(template)).toMatch(/satisfies ChangelogEntry/);
+    const slashStar = entrySource(
+      `const a = "/*";\nexport default {\n  title: "a } b",\n} satisfies ChangelogEntry;\nconst b = "*/";`,
+    );
+    expect(entrySourceProblem(slashStar)).toBeNull();
+  });
+
   it("FSM-6 AC1.9: an entry with no `satisfies ChangelogEntry` is refused", () => {
     const text = entrySource(`export default {\n  slug: "x",\n};`);
     expect(entrySourceProblem(text)).toMatch(
@@ -238,11 +269,18 @@ describe("FSM-6 AC2: the index lists every entry in newest-first order", () => {
     writeFileSync(join(paths.entriesDir, "2026-09-01-01-one.ts"), body("one"));
     writeFileSync(join(paths.entriesDir, ".DS_Store"), "");
     mkdirSync(join(paths.entriesDir, "2026-09-01-02-a-folder.ts"));
+    symlinkSync(
+      join(paths.entriesDir, "2026-09-01-01-one.ts"),
+      join(paths.entriesDir, "2026-09-01-03-link.ts"),
+    );
     expect(generateChangelogIndex(paths)).toBe(true);
-    const mtime = statSync(paths.indexPath).mtimeMs;
+    const before = statSync(paths.indexPath);
     expect(generateChangelogIndex(paths)).toBe(false);
-    expect(statSync(paths.indexPath).mtimeMs).toBe(mtime);
+    // A rewrite renames a temp file over the index, which gives it a new inode.
+    expect(statSync(paths.indexPath).ino).toBe(before.ino);
+    expect(statSync(paths.indexPath).mtimeMs).toBe(before.mtimeMs);
     expect(readEntryFileNames(paths.entriesDir)).toEqual(["2026-09-01-01-one.ts"]);
+    expect(readFileSync(paths.indexPath, "utf8")).not.toContain("link");
   });
 
   const A = "2026-09-23-02-a.ts";

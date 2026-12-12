@@ -124,9 +124,8 @@ unit test, so also the release workflow and the kit check run through `pnpm veri
 fail and name the file if: `CHANGELOG.md` or `docs/changelog.md` differs from what the entries and
 `changelog/releases.json` render; `releases.json` is malformed, out of order, names a missing
 entry, lists an entry twice, or is not in the format the release command writes; git tracks any
-other file whose name is a changelog name (K1); git tracks a markdown file (`.md`, `.mdx`,
-`.markdown`) other than the two generated ones whose working-tree text has a release heading (K2)
-outside fenced code; git tracks a path under `changelog/entries/` that is not a top-level regular
+other file whose name is a changelog name (K1); git tracks a regular markdown file (K2's
+extensions) other than the two generated ones whose working-tree text has a release heading (K2); git tracks a path under `changelog/entries/` that is not a top-level regular
 entry file; or git tracks `changelog/index.generated.ts`.
 While none of these holds, the check must pass.
 
@@ -230,8 +229,9 @@ When a maintainer runs `pnpm changelog release <version>` (with a date option, o
 in the version pull request, the app must move every entry in no release into a new newest release
 in `changelog/releases.json`, render both markdown files first and write `releases.json` last.
 If the version is not `<major>.<minor>.<patch>`, is not above the newest release, is not
-`package.json`'s version, the date is not a calendar day or is before the newest release's, or no
-entry is unreleased, then it must refuse and write nothing.
+`package.json`'s version, the date is not a calendar day or is before the newest release's or an
+unreleased entry's (D10), an option is unknown, or no entry is unreleased, then it must refuse and
+write nothing but the gitignored index (R2).
 When the release workflow runs for tag `v<version>`, it must run `check-release`, which fails
 unless that version is the newest release, `package.json`'s version, and the check passes.
 
@@ -289,13 +289,17 @@ an entry, preview, release). `README.md` does not change.
 
 - **K1 Changelog names:** a basename, case ignored, of `changelog`, `changes`, `history`, `news`,
   `releases`, `release-notes`, `release_notes` or `releasenotes`, with no extension or one of
-  `.md`, `.mdx`, `.markdown`, `.txt`, `.rst`, `.adoc`. The two generated files are exempt (R3);
+  `.md`, `.mdx`, `.markdown`, `.mkd`, `.mdown`, `.txt`, `.rst`, `.adoc`, `.org` (D10). The two generated files are exempt (R3);
   `changelog/releases.json` and `scripts/changelog.mjs` are not changelog names. Source: brainfs
   BFS-38 K4, the planner's list of the names of hand-kept changelogs.
-- **K2 Release heading:** outside fenced code (backtick or tilde, any length), an ATX heading
-  (level 1 to 6, indented up to 3 spaces) or a Setext heading whose text starts with
+- **K2 Release heading:** outside fenced code (backtick or tilde, any length) and HTML comments,
+  in a `.md`, `.mdx`, `.markdown`, `.mkd` or `.mdown` file, an ATX heading (level 1 to 6, indented
+  up to 3 spaces), a Setext heading or an HTML heading (`<h2>`), also in a block quote or a list
+  item and with emphasis or tags around its text, skipping fences and HTML comments in those
+  containers too (D10), whose text starts with
   `<major>.<minor>.<patch>`, `v<major>.<minor>.<patch>`, `[<major>.<minor>.<patch>`,
-  `Release <version>`, `Version <version>` or `Unreleased`. A version inside other heading text
+  `Release <version>`, `Version <version>` or `Unreleased`, the version not followed by another
+  `.<n>` (`1.2.3.4` is not one). A version inside other heading text
   (`### 2. xstate v5 (5.33.5)`) is not one. Source: Planner's call over the Keep a Changelog forms
   and the headings this repository has.
 
@@ -329,6 +333,9 @@ an entry, preview, release). `README.md` does not change.
   `CHANGELOG.md` and `docs/changelog.md`: a released changelog is history, and a hand edit to
   follow a size change is what AC4 refuses. README and the docs keep the live pins. Advised during
   the review.
+- **D10** (made): K1 adds `.mkd`, `.mdown` and `.org`, and K2 reads `.mkd` and `.mdown` files, HTML
+  comments, block quotes, list items, HTML headings and emphasis, and a release may not be dated
+  before an entry it holds. Advised during the review.
 - **Q2** (open): should the preview and a local release leave out untracked entry files? Default:
   no, they read every entry on disk so a maintainer previews a new note before `git add`; CI and
   the release workflow check a clean checkout, so an untracked entry never ships.

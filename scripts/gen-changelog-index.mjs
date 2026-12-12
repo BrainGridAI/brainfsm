@@ -30,7 +30,14 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -166,39 +173,82 @@ export function checkIndex(entryFileNames, indexText) {
  * `changelog/releases.json` and `scripts/changelog.mjs` are not changelog names.
  */
 export const CHANGELOG_NAME_RE =
-  /^(?:changelog|changes|history|news|releases|release-notes|release_notes|releasenotes)(?:\.(?:md|mdx|markdown|txt|rst|adoc))?$/i;
+  /^(?:changelog|changes|history|news|releases|release-notes|release_notes|releasenotes)(?:\.(?:md|mdx|markdown|mkd|mdown|txt|rst|adoc|org))?$/i;
+/** The markdown files whose text K2 reads. */
+export const MARKDOWN_RE = /\.(?:md|mdx|markdown|mkd|mdown)$/i;
 /** The two changelog files the renderer writes; `pnpm changelog check` holds them current. */
 export const GENERATED_CHANGELOGS = Object.freeze(["CHANGELOG.md", "docs/changelog.md"]);
 /**
  * The start of a release heading's text (K2): `0.1.2`, `v0.1.2`, `[0.1.2]`, `Release 0.1.2`,
  * `Version 0.1.2`, `Unreleased`. A version later in other heading text is not one.
  */
-const RELEASE_TEXT_RE = /^\[?(?:(?:release|version)[ \t]+)?v?\d+\.\d+\.\d+|^\[?unreleased\b/i;
+const RELEASE_TEXT_RE =
+  /^\[?(?:(?:release|version)[ \t]+)?v?\d+\.\d+\.\d+(?![.\d])|^\[?unreleased\b/i;
 /** An ATX heading, indented up to 3 spaces: its text. */
 const ATX_RE = /^ {0,3}#{1,6}(?:[ \t]+(.*))?$/;
 /** A Setext underline: the line above it is a heading. */
 const SETEXT_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+/** A thematic break (`***`, `- - -`, `___`): it ends a paragraph and starts none. */
+const THEMATIC_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+/** Block quote and list markers in front of a line's content (`> `, `- `, `1. `). */
+const CONTAINER_RE = /^(?: {0,3}(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+))+/;
+/** An HTML heading (`<h2>0.1.2</h2>`): its content. */
+const HTML_HEADING_RE = /^ {0,3}<h[1-6]\b[^>]*>(.*)$/i;
 
-/** True when the markdown, outside its fenced code, has a release heading (K2). */
+/** True when a heading's text starts as a release heading's does, markup and tags aside. */
+const isReleaseText = (text) =>
+  RELEASE_TEXT_RE.test(
+    text
+      .replace(/<[^>]*>/g, "")
+      .replace(/^[\s*_`~]+/, "")
+      .trim(),
+  );
+
+/** The block quote and list markers in front of a line, and the line's content after them. */
+function splitContainer(line) {
+  const prefix = CONTAINER_RE.exec(line)?.[0] ?? "";
+  return { quoted: prefix.includes(">"), content: line.slice(prefix.length) };
+}
+
+/**
+ * True when the markdown, outside its fenced code and HTML comments, has a release heading (K2):
+ * an ATX, Setext or HTML heading, also inside a block quote or a list item. It reads the lines
+ * the way CommonMark does closely enough to refuse a hand-kept changelog, and it errs toward a
+ * refusal: an ATX release heading indented as code is refused too.
+ */
 export function hasReleaseHeading(text) {
   const lines = withoutFences(text.replace(/^\uFEFF/, ""));
-  let paragraph = null; // the first line of the open paragraph, a Setext heading's text
-  for (const line of lines) {
-    if (line === null || line.trim() === "") {
+  let paragraph = null; // the open paragraph's first line and whether it was in a block quote
+  let htmlHeading = false; // an HTML heading tag opened on the line before, its text still due
+  for (const raw of lines) {
+    if (raw === null || raw.trim() === "") {
       paragraph = null;
       continue;
     }
-    const atx = ATX_RE.exec(line);
-    if (atx) {
-      if (RELEASE_TEXT_RE.test((atx[1] ?? "").trim())) return true;
+    const { quoted, content } = splitContainer(raw);
+    if (htmlHeading) {
+      htmlHeading = false;
+      if (isReleaseText(content)) return true;
+    }
+    if (paragraph !== null && paragraph.quoted === quoted && SETEXT_RE.test(content)) {
+      if (isReleaseText(paragraph.text)) return true;
       paragraph = null;
-    } else if (paragraph !== null && SETEXT_RE.test(line)) {
-      if (RELEASE_TEXT_RE.test(paragraph.trim())) return true;
+      continue;
+    }
+    if (THEMATIC_RE.test(content)) {
       paragraph = null;
-    } else if (paragraph === null && /^(?: {4}|\t)/.test(line)) {
+      continue;
+    }
+    const heading = ATX_RE.exec(content.trimStart()) ?? HTML_HEADING_RE.exec(content);
+    if (heading) {
+      const headingText = (heading[1] ?? "").replace(/<[^>]*>/g, "").trim();
+      if (isReleaseText(headingText)) return true;
+      htmlHeading = headingText === "" && HTML_HEADING_RE.test(content);
+      paragraph = null;
+    } else if (paragraph === null && content === raw && /^(?: {4}|\t)/.test(raw)) {
       // Indented code: it starts no paragraph, so the next underline is a thematic break.
     } else if (paragraph === null) {
-      paragraph = line;
+      paragraph = { text: content, quoted };
     }
   }
   return false;
@@ -208,22 +258,32 @@ const SYMLINK_MODE = "120000";
 const REGULAR_MODES = Object.freeze(["100644", "100755"]);
 
 /**
- * The markdown's lines with each fenced code block as one `null` (a block boundary), so an
- * example heading in a fence never counts. CommonMark: a backtick fence's info string holds no
- * backtick, and a closing fence is the fence character alone, at least as long as the opening.
+ * The markdown's lines with each fenced code block and each HTML comment as one `null` (a block
+ * boundary), so an example heading in a fence never counts and a fence in a comment hides
+ * nothing. CommonMark: a backtick fence's info string holds no backtick, a closing fence is the
+ * fence character alone, at least as long as the opening, and an unclosed fence runs to the end.
+ * Line ends are LF, CRLF or a lone CR.
  */
 function withoutFences(text) {
   const out = [];
   let fence = null;
-  for (const line of text.split(/\r?\n/)) {
-    if (fence === null) {
-      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  let comment = false;
+  for (const line of text.split(/\r\n?|\n/)) {
+    // A fence or a comment in a block quote or a list item counts as one at the top level.
+    const content = splitContainer(line).content;
+    if (comment) {
+      if (line.includes("-->")) comment = false;
+    } else if (fence === null) {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
       if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
         fence = open[1];
         out.push(null);
+      } else if (/^ {0,3}<!--/.test(content)) {
+        comment = !content.slice(content.indexOf("<!--") + 4).includes("-->");
+        out.push(null);
       } else out.push(line);
     } else {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(content);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
     }
   }
@@ -271,7 +331,7 @@ export function sharedChangelogProblems(tracked) {
       }
     } else if (CHANGELOG_NAME_RE.test(base)) {
       say(path, "is a hand-kept changelog; CHANGELOG.md and docs/changelog.md are generated");
-    } else if (/\.(?:md|mdx|markdown)$/i.test(base) && text && hasReleaseHeading(text)) {
+    } else if (MARKDOWN_RE.test(base) && text && hasReleaseHeading(text)) {
       say(path, "holds a release heading, so it collects release notes in one file");
     }
   }
@@ -279,23 +339,97 @@ export function sharedChangelogProblems(tracked) {
 }
 
 /**
+ * TypeScript source with comments removed and the contents of strings and template literals
+ * blanked, line breaks kept, so a brace, a keyword or a line inside a comment or a string never
+ * counts as code. Template substitutions (`${...}`) stay code.
+ */
+function codeOnly(text) {
+  let out = "";
+  let state = "code";
+  let quote = "";
+  const depths = []; // open braces inside each `${` substitution
+  const blank = (chunk) => chunk.replace(/[^\n]/g, " ");
+  for (let i = 0; i < text.length; ) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (state === "code") {
+      if (c === "/" && next === "/") {
+        const end = text.indexOf("\n", i);
+        i = end === -1 ? text.length : end;
+      } else if (c === "/" && next === "*") {
+        const end = text.indexOf("*/", i + 2);
+        const stop = end === -1 ? text.length : end + 2;
+        out += blank(text.slice(i, stop));
+        i = stop;
+      } else if (c === '"' || c === "'") {
+        state = "string";
+        quote = c;
+        out += c;
+        i++;
+      } else if (c === "`") {
+        state = "template";
+        out += c;
+        i++;
+      } else if (c === "}" && depths.length > 0 && depths[depths.length - 1] === 0) {
+        depths.pop();
+        state = "template";
+        out += " ";
+        i++;
+      } else {
+        if (depths.length > 0 && c === "{") depths[depths.length - 1]++;
+        if (depths.length > 0 && c === "}") depths[depths.length - 1]--;
+        out += c;
+        i++;
+      }
+    } else if (c === "\\") {
+      out += blank(text.slice(i, i + 2));
+      i += 2;
+    } else if (state === "string") {
+      if (c === quote || c === "\n") state = "code";
+      out += c === quote || c === "\n" ? c : " ";
+      i++;
+    } else if (c === "`") {
+      state = "code";
+      out += c;
+      i++;
+    } else if (c === "$" && next === "{") {
+      depths.push(0);
+      state = "code";
+      out += "  ";
+      i += 2;
+    } else {
+      out += c === "\n" ? "\n" : " ";
+      i++;
+    }
+  }
+  return out;
+}
+
+/**
  * What is wrong with an entry file's source, or null. An entry default-exports one object
- * literal and ends it with `} satisfies ChangelogEntry;`, so `tsc` checks its shape. Block
- * comments are removed first, so the two lines in a comment never count.
+ * literal and closes it with the line `} satisfies ChangelogEntry;`, so `tsc` checks its shape.
+ * Comments and string contents never count, and CRLF line ends are read as LF.
  * @param {string} text the file's source
  */
 export function entrySourceProblem(text) {
-  const code = text.replace(/\/\*[\s\S]*?\*\//g, "");
+  const code = codeOnly(text.replace(/\r\n?/g, "\n"));
   const exports = code.match(/^export default\b/gm) ?? [];
-  if (exports.length !== 1 || !/^export default \{$/m.test(code)) {
-    return "it must have one `export default {` line";
+  const at = code.search(/^export default \{$/m);
+  if (exports.length !== 1 || at === -1) return "it must have one `export default {` line";
+  // The brace that closes the default export's object literal.
+  let depth = 0;
+  let close = -1;
+  for (let i = at + "export default ".length; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}" && --depth === 0) {
+      close = i;
+      break;
+    }
   }
-  // The object literal ends at the first line after `export default {` that starts with `}`.
-  const after = code
-    .slice(code.search(/^export default \{$/m))
-    .split("\n")
-    .slice(1);
-  if (after.find((l) => l.startsWith("}")) !== "} satisfies ChangelogEntry;") {
+  const lineStart = code.lastIndexOf("\n", close) + 1;
+  const lineEnd = code.indexOf("\n", close);
+  const line = close === -1 ? "" : code.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  if (line !== "} satisfies ChangelogEntry;") {
     return "its default export must end with the line `} satisfies ChangelogEntry;`";
   }
   return null;
@@ -340,9 +474,10 @@ export function readTrackedForGuard(root = ROOT) {
       const mode = record.slice(0, record.indexOf(" "));
       const path = record.slice(tab + 1);
       const full = join(root, path);
-      const markdown = /\.(?:md|mdx|markdown)$/i.test(path) && !path.startsWith(ENTRIES_PREFIX);
+      // Only a regular file is read: a link or a submodule named `x.md` is no markdown text.
+      const markdown = MARKDOWN_RE.test(path) && !path.startsWith(ENTRIES_PREFIX);
       const text =
-        markdown && mode !== SYMLINK_MODE && existsSync(full)
+        markdown && REGULAR_MODES.includes(mode) && existsSync(full) && lstatSync(full).isFile()
           ? readFileSync(full, "utf8")
           : undefined;
       return { path, mode, text };
