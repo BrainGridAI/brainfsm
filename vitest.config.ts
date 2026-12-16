@@ -13,6 +13,8 @@ generateChangelogIndex({ lenient: true });
 export default defineConfig({
   test: {
     passWithNoTests: false,
+    // The kit gives each check of a check run its worker budget; with none, vitest picks.
+    maxWorkers: Number(process.env.KIT_TEST_WORKERS) || undefined,
     execArgv: ["--expose-gc"],
     benchmark: {
       include: ["tests/bench/**/*.bench.ts"],

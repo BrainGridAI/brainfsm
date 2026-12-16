@@ -13,3 +13,5 @@ coverage/
 /CHANGELOG.md.*.tmp
 /docs/changelog.md.*.tmp
 /changelog/releases.json.*.tmp
+# Scratch files of agents and of the kit.
+.context/
