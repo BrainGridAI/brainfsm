@@ -122,10 +122,15 @@ export const q = (v: unknown, getters?: 1): void => {
     try {
       set = Object.defineProperty(v, "constructor", {
         value: Promise,
-        configurable: d ? d.configurable === true : true,
+        configurable: !d || !!d.configurable,
       });
     } catch {
-      if (d?.get && !getters) return;
+      // `then` reads the first `constructor` on the prototype chain: skip it when that is a getter.
+      for (let o = v as object | null, n = 16; !getters && o; o = proto(o)) {
+        const c = gpd(o, "constructor");
+        if (!n-- || c?.get) return;
+        if (c) break;
+      }
     }
     try {
       pThen.call(v, 0 as never, () => {});

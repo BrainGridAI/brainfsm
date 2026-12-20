@@ -446,3 +446,19 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     });
   });
 });
+
+describe("FSM-10 R1: a promise that cannot take a stand-in constructor runs no getter", () => {
+  it("FSM-10 AC1: a non-extensible subclass promise with an inherited constructor getter is left alone by safeCorrelate", () => {
+    let calls = 0;
+    class Counted<T> extends Promise<T> {}
+    Object.defineProperty(Counted.prototype, "constructor", {
+      get() {
+        calls += 1;
+        return Promise;
+      },
+    });
+    const sealed = Object.preventExtensions(Counted.resolve(1));
+    expect(safeCorrelate(() => sealed as unknown as Record<string, string>, {})).toEqual({});
+    expect(calls).toBe(0);
+  });
+});
