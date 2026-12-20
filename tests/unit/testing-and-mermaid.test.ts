@@ -6490,17 +6490,17 @@ describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the 
   const fileWithKey = (key: string) =>
     `import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (run: { id: string; x: string }) => ({ runId: run.id, ${key}: run.x });\nexport const m = defineMachine({ name: "reservedKey", context: context<{ id: string; x: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
 
-  for (const [label, key, refusedName] of [
-    ["rule", "rule", "rule"],
-    ["branch", "branch", "branch"],
-    ["runId2", "runId2", null],
-    ['the string key "rule"', '"rule"', "rule"],
-    ['the string key "branch"', '"branch"', "branch"],
-    ["the shorthand rule", "runId3: run.x, rule", "rule"],
+  for (const [entry, label, key, refusedName] of [
+    [".1", "rule", "rule", "rule"],
+    [".2", "branch", "branch", "branch"],
+    [".3", "runId2", "runId2", null],
+    ["", 'the string key "rule"', '"rule"', "rule"],
+    ["", 'the string key "branch"', '"branch"', "branch"],
+    ["", "the shorthand rule", "runId3: run.x, rule", "rule"],
     // A computed key is refused whatever its name, so `["rule"]` cannot reach the log either.
-    ['the computed key ["rule"]', '["rule"]', "computed property key refused"],
+    [".4", 'the computed key ["rule"]', '["rule"]', "computed property key refused"],
   ] as const) {
-    it(`FSM-10 AC21: a correlate key ${label} ${refusedName ? "is refused" : "passes"}`, async () => {
+    it(`FSM-10 AC21${entry}: a correlate key ${label} ${refusedName ? "is refused" : "passes"}`, async () => {
       const rootDir = makeFixtureDir({ "machine.ts": fileWithKey(key) });
       const run = assertCorrelatedMachines({ rootDir });
       if (refusedName === null) {

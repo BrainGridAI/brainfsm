@@ -112,13 +112,14 @@ describe("FSM-10 R4: a bad branch id is refused at definition", () => {
     ['a 65-character id and "y"', { value: `a${"b".repeat(64)}` }],
   ];
   for (const [label, desc] of refused) {
-    it(`FSM-10 AC9: ids ${label} give InvalidMachineDefinitionError`, () => {
+    const entry = refused.findIndex(([l]) => l === label) + 1;
+    it(`FSM-10 AC9${entry <= 7 ? `.${entry}` : ""}: ids ${label} give InvalidMachineDefinitionError`, () => {
       const second = label.startsWith('"x" and "x"') ? "x" : "y";
       expect(() => defineWithIds(desc, second)).toThrow(InvalidMachineDefinitionError);
     });
   }
 
-  it("FSM-10 AC9: a getter id gives InvalidMachineDefinitionError, and the getter never runs", () => {
+  it("FSM-10 AC9.8: a getter id gives InvalidMachineDefinitionError, and the getter never runs", () => {
     let calls = 0;
     const get = () => {
       calls += 1;
@@ -128,7 +129,7 @@ describe("FSM-10 R4: a bad branch id is refused at definition", () => {
     expect(calls).toBe(0);
   });
 
-  it('FSM-10 AC9: ids undefined and "y" give a machine with rules "A:GO:0" and "A:GO:y"', () => {
+  it('FSM-10 AC9.9: ids undefined and "y" give a machine with rules "A:GO:0" and "A:GO:y"', () => {
     const m = defineWithIds({ value: undefined }, "y");
     expect(m.transition("A", "GO", {}, {})).toMatchObject({ ok: true, rule: "A:GO:y" });
     const ruleOf0 = defineMachine({
@@ -148,7 +149,7 @@ describe("FSM-10 R4: a bad branch id is refused at definition", () => {
     expect(ruleOf0).toMatchObject({ ok: true, rule: "A:GO:0" });
   });
 
-  it('FSM-10 AC9: ids "x" and "y" give a machine', () => {
+  it('FSM-10 AC9.10: ids "x" and "y" give a machine', () => {
     const m = defineWithIds({ value: "x" }, "y");
     expect(m.transition("A", "GO", {}, {})).toMatchObject({ ok: true, rule: "A:GO:y" });
   });
@@ -227,7 +228,8 @@ describe("FSM-10 R1: a guard fault is reported apart from a refusal", () => {
     ["a string", "true"],
     ["an object", {}],
   ] as const) {
-    it(`FSM-10 AC1: a guard that returns ${label} gives GUARD_FAULT with a TypeError`, () => {
+    const entry = { "42": ".3", undefined: ".4", "a Promise": ".5" }[label as string] ?? "";
+    it(`FSM-10 AC1${entry}: a guard that returns ${label} gives GUARD_FAULT with a TypeError`, () => {
       const { machine, fallbackTaken } = withGuard(() => value);
       const result = machine.transition("A", "GO", {}, {});
       expect(result).toMatchObject({ reason: "GUARD_FAULT", rule: "A:GO:0", branch: 0 });
@@ -642,6 +644,24 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     readonly type = "SAVE";
   }
 
+  /** The refusals of the plan's AC13 table, in its order: entry k is AC13.k. */
+  const AC13_REFUSED: readonly string[] = [
+    "{ data: {} }",
+    "{ type: 7 }",
+    '{ type: "SAVE", data: () => 1 }',
+    '{ type: "SAVE", data: new Date() }',
+    '{ type: "SAVE", data: a cycle }',
+    '{ type: "SAVE", data: { n: NaN } }',
+    '{ type: "SAVE", data: [1, , 3] }',
+    '{ type: "SAVE", data: an object with a getter }',
+    '{ type: "SAVE", data: an object with a symbol key }',
+    '{ type: "SAVE", data: an array with a getter at 0 }',
+    '{ type: "SAVE", data: an array with an extra key }',
+    "an entry whose type is inherited, not own",
+    "an entry whose type is a getter",
+    "an entry whose data is a getter",
+    "an entry whose data is inherited, not own",
+  ];
   const refused: Array<[string, unknown]> = [
     ["{ data: {} }", { data: {} }],
     ["{ type: 7 }", { type: 7 }],
@@ -667,7 +687,8 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     ['{ type: "SAVE", data: undefined inside }', { type: "SAVE", data: { a: undefined } }],
   ];
   for (const [label, entry] of refused) {
-    it(`FSM-10 AC13: ${label} gives InvalidMachineDefinitionError`, () => {
+    const id = AC13_REFUSED.indexOf(label) + 1;
+    it(`FSM-10 AC13${id ? `.${id}` : ""}: ${label} gives InvalidMachineDefinitionError`, () => {
       expect(() => define(entry)).toThrowError(InvalidMachineDefinitionError);
     });
   }
@@ -679,7 +700,7 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(counter.reads).toBe(0);
   });
 
-  it("FSM-10 AC13: a shared value that is no cycle is accepted, copied one time and deeply frozen", () => {
+  it("FSM-10 AC13.16: a shared value that is no cycle is accepted, copied one time and deeply frozen", () => {
     const shared = { n: 1, tags: ["x"] };
     const m = define({
       type: "SAVE",
@@ -969,7 +990,7 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     }
   });
 
-  it("FSM-10 AC13: a null-prototype data object is accepted, and its __proto__ key stays data", () => {
+  it("FSM-10 AC13.17: a null-prototype data object is accepted, and its __proto__ key stays data", () => {
     const data = Object.create(null) as Record<string, unknown>;
     data.__proto__ = { x: 1 };
     const result = define({ type: "SAVE", data }).transition("A", "GO", {}, {});
@@ -979,10 +1000,13 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
   });
 
-  it("FSM-10 AC13: data undefined gives an intent with no data, and a string entry stays a tag", () => {
+  it("FSM-10 AC13.18: data undefined gives an intent with no data", () => {
     expect(define({ type: "SAVE", data: undefined }).transition("A", "GO", {}, {})).toMatchObject({
       intents: [{ type: "SAVE", id: "A:GO:0#0" }],
     });
+  });
+
+  it("FSM-10 AC13.19: a string entry stays a tag", () => {
     const result = define("SAVE").transition("A", "GO", {}, {});
     if (!result.ok) throw new Error("expected ok");
     expect(result.intents).toEqual([{ type: "SAVE", id: "A:GO:0#0" }]);

@@ -173,13 +173,13 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
     },
   });
 
-  for (const [label, thrown, text] of [
-    ['Error("boom")', new Error("boom"), "boom"],
-    ['the string "x"', "x", "x"],
-    ["an object with a cycle", cyclic, "[object Object]"],
-    ["an Error whose message getter throws", hostileMessage, null],
+  for (const [entry, label, thrown, text] of [
+    [1, 'Error("boom")', new Error("boom"), "boom"],
+    [2, 'the string "x"', "x", "x"],
+    [3, "an object with a cycle", cyclic, "[object Object]"],
+    [4, "an Error whose message getter throws", hostileMessage, null],
   ] as const) {
-    it(`FSM-10 AC18: a guard that throws ${label} logs one error record with its rule`, async () => {
+    it(`FSM-10 AC18.${entry}: a guard that throws ${label} logs one error record with its rule`, async () => {
       const { records, logger } = createLogSink();
       const { runner } = countingRunner(() => {
         throw thrown;
