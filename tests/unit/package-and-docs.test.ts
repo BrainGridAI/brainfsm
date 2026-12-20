@@ -414,6 +414,12 @@ export const r = createRunner(m, {
       .find((line) => line.startsWith("| **`brainfsm` (`transition`, unguarded)** |"));
     expect(brainRowLine).toBeDefined();
     expect(brainRowLine).toContain(`\`${brain.version}\``);
+    // The speed figures come from a published run: the row names it, and the note names the same run.
+    const speedRun = brainRowLine?.match(/\(speed: `([^`]+)` run\)/)?.[1];
+    expect(speedRun).toBeDefined();
+    expect(readme).toContain(
+      `Its latency, its throughput, its speed ratios and the hot paths below come from the published \`${speedRun}\` run`,
+    );
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));
