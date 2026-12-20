@@ -134,7 +134,7 @@ export class GuardFaultError extends BrainFsmError<"GUARD_FAULT"> {
     const f = s(from);
     const ev = s(event);
     const r = s(rule);
-    super("GUARD_FAULT", `Guard fault in rule "${r}" on "${ev}" from "${f}"`, machineName, cause);
+    super("GUARD_FAULT", `Guard fault "${r}" on "${ev}" from "${f}"`, machineName, cause);
     this.from = f;
     this.event = ev;
     this.rule = r;

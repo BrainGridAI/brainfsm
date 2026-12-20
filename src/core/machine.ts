@@ -406,7 +406,10 @@ export function defineMachine<
             const ok: unknown = guardFn(input);
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
-              q(ok);
+              // R1: a returned promise is always marked handled, even when that runs a getter.
+              try {
+                pThen.call(ok, 0 as never, () => {});
+              } catch {}
               throw new TypeError("non-boolean guard");
             }
           } catch (cause) {

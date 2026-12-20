@@ -279,7 +279,8 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     });
     expect(safeCorrelate(() => proxyArray as unknown as Record<string, string>, {})).toEqual({});
 
-    // Custom-prototype rejection never invokes Symbol.toStringTag, catch, then, or constructor getters (K4)
+    // Custom-prototype rejection never invokes Symbol.toStringTag, catch, then, or constructor getters
+    // in safeCorrelate (K4); a guard's promise reads its constructor one time (FSM-10 R1)
     let protoGetterCalls = 0;
     const hostileProto: Record<PropertyKey, unknown> = {
       get [Symbol.toStringTag]() {
@@ -334,11 +335,14 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
         B: {},
       },
     });
+    // safeCorrelate never runs a getter of the value it gets.
+    expect(protoGetterCalls).toBe(0);
     expect(guardTrapMachine.transition("A", "GO", {})).toMatchObject({
       ok: false,
       reason: "GUARD_FAULT",
     });
-    expect(protoGetterCalls).toBe(0);
+    // FSM-10 R1: a guard's promise is always marked handled, which reads its constructor one time.
+    expect(protoGetterCalls).toBe(1);
 
     // Rejected Promises with own data constructor or chained Promise prototype are silenced across safeCorrelate, guard, and isOwned
     const unhandledDataCtor: unknown[] = [];
