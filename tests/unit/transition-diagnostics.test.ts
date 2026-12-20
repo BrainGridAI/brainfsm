@@ -791,6 +791,47 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(m.transition("B", "GO", {})).toMatchObject({ to: "C" });
   });
 
+  it("FSM-10 AC13: a shared block reads each event's list before the next event, as in 0.1.x", () => {
+    let target: "B" | "A" = "B";
+    const on = {
+      get GO() {
+        return [
+          {
+            get to() {
+              return target;
+            },
+          },
+        ];
+      },
+      get STOP() {
+        target = "A";
+        return [{ to: "A" }];
+      },
+    };
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null, STOP: null },
+      initial: "A",
+      transitions: { A: {}, B: {} },
+      shared: [{ from: ["A"], on: on as never }],
+    });
+    expect(m.transition("A", "GO", {})).toMatchObject({ to: "B" });
+  });
+
+  it("FSM-10 AC13: an array proxy that reports another key in place of an index is refused", () => {
+    const data = new Proxy(Object.assign([1], { extra: 2 }), {
+      ownKeys: () => ["extra", "length"],
+    });
+    expect(() =>
+      defineMachine({
+        name: "probe",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", effects: [{ type: "X", data }] }] }, B: {} },
+      }),
+    ).toThrow(InvalidMachineDefinitionError);
+  });
+
   it("FSM-10 AC13: a list that two events of one shared block name is read for each event, as in 0.1.x", () => {
     let reads = 0;
     const list = [

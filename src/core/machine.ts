@@ -78,14 +78,26 @@ const plainCopy = (root: unknown, bad: () => Error): unknown => {
     if (typeof v !== "object" || seen.has(v)) throw bad();
     const isArr = Array.isArray(v);
     const names = Reflect.ownKeys(v);
-    // The own length descriptor, not a `length` read that a proxy can change. An array may have
-    // any prototype, so only an object's prototype is read.
-    if (isArr ? names.length !== gpd(v, "length")?.value + 1 : !plainProto(v)) {
+    // An array's keys must be exactly its indices, then `length`, checked against the own
+    // length descriptor and not a `length` read that a proxy can change. An array may have any
+    // prototype, so only an object's prototype is read.
+    if (
+      isArr
+        ? names.length !== gpd(v, "length")?.value + 1 || names.pop() !== "length"
+        : !plainProto(v)
+    ) {
       throw bad();
     }
-    const fields = (isArr ? names.slice(0, -1) : names).map((k, i): [PropertyKey, unknown] => {
-      const d = gpd(v, isArr ? i : k);
-      if (typeof k === "symbol" || !d || !("value" in d) || (!isArr && !d.enumerable)) throw bad();
+    const fields = names.map((k, i): [PropertyKey, unknown] => {
+      const d = gpd(v, k);
+      if (
+        typeof k === "symbol" ||
+        !d ||
+        !("value" in d) ||
+        (isArr ? k !== `${i}` : !d.enumerable)
+      ) {
+        throw bad();
+      }
       return [k, d.value];
     });
     seen.set(v, 0);
@@ -108,7 +120,10 @@ export const q = (v: unknown, getters?: 1): void => {
     const d = gpd(v as object, "constructor");
     let set: unknown;
     try {
-      set = Object.defineProperty(v, "constructor", { value: Promise, configurable: true });
+      set = Object.defineProperty(v, "constructor", {
+        value: Promise,
+        configurable: d ? d.configurable === true : true,
+      });
     } catch {
       if (d?.get && !getters) return;
     }
@@ -361,8 +376,10 @@ export function defineMachine<
     ) => {
       if (!isObj(rawMap)) throw inv(cache ? "shared" : `state "${sName}"`);
       const sIdx = stateLookup[sName] as number;
+      // A shared block reads an event's list for its first source state, in the 0.1.x order,
+      // and every later source state reuses that parse.
       for (const evName of Object.keys(rawMap))
-        install(sName, sIdx, evName, own(rawMap, evName), cache);
+        install(sName, sIdx, evName, cache?.has(evName) ? 0 : own(rawMap, evName), cache);
     };
 
     for (const sName of stateList) installMap(sName, own(rawTransitions, sName));
@@ -371,10 +388,8 @@ export function defineMachine<
       const fromSnap = snapArr(own(block, "from"));
       const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      // The block's `on` map is read one time, so each source state gets the same lists.
-      const onSnap = Object.fromEntries(Object.keys(rawOn).map((ev) => [ev, own(rawOn, ev)]));
       const cache = new Map<string, readonly ParsedBranch[]>();
-      for (const f of fromSnap) installMap(reqState(f, "shared"), onSnap, cache);
+      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, cache);
     }
 
     const staticValidEvents = stateList.map((sName, s) =>
@@ -420,7 +435,6 @@ export function defineMachine<
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
               // R1: a returned promise is always marked handled, even when that runs a getter.
-              // R1: a returned promise is always marked handled.
               q(ok, 1);
               throw new TypeError("non-boolean guard");
             }

@@ -6518,3 +6518,39 @@ describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the 
     });
   }
 });
+
+describe("FSM-10 R4: the verifier refuses a forged edge rule", () => {
+  /** A machine that the registry knows, whose edges differ from a real machine's only in `rule`. */
+  const forgeWithRule = (rule: unknown) => {
+    const real = defineMachine({
+      name: "forgedRule",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    const sym = Symbol.for("brainfsm.internal");
+    const internal = (real as unknown as Record<symbol, Record<string, unknown>>)[sym] as Record<
+      string,
+      unknown
+    >;
+    const edges = (internal.edges as readonly Record<string, unknown>[]).map((e) =>
+      Object.freeze({ ...e, rule }),
+    );
+    const forged = { ...real };
+    Object.defineProperty(forged, sym, {
+      value: Object.freeze({ ...internal, edges: Object.freeze(edges) }),
+    });
+    const registry = (globalThis as unknown as Record<symbol, WeakSet<object>>)[
+      sym
+    ] as WeakSet<object>;
+    WeakSet.prototype.add.call(registry, Object.freeze(forged));
+    return forged as unknown as typeof real;
+  };
+
+  it("FSM-10 AC8: a forged edge with a string rule passes, and one with a non-string or missing rule is refused", () => {
+    expect(inspectGraph(forgeWithRule("A:GO:0")).edges).toMatchObject([{ rule: "A:GO:0" }]);
+    for (const rule of [42, undefined, null]) {
+      expect(() => inspectGraph(forgeWithRule(rule))).toThrowError(InvalidMachineDefinitionError);
+    }
+  });
+});

@@ -74,6 +74,14 @@ describe("FSM-10 R1: a guard promise", () => {
       },
     ],
     [
+      "a non-configurable writable constructor of null",
+      () => {
+        const promise = Promise.reject(new Error("guard"));
+        Object.defineProperty(promise, "constructor", { value: null, writable: true });
+        return { promise, calls: () => 0 };
+      },
+    ],
+    [
       "a frozen native promise",
       () => ({ promise: Object.freeze(Promise.reject(new Error("guard"))), calls: () => 0 }),
     ],
