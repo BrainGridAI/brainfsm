@@ -34,7 +34,7 @@ for a later minor release (D1).
 Starting state of every scenario: the machine `probe` from the gap report. It has the states
 `A` and `B` (`B` is terminal), the event `GO` declared with `payload()`, and one edge
 `A` to `B` on `GO` with the effect `SAVE`. A `Given` replaces the part it names. Runner scenarios
-use the in-memory adapter of the tests, with a version token that changes on every commit, the
+use the in-memory adapter of the tests, with a version token that is a number and adds 1 on every commit, the
 row `kernos:row-1`, and a second row `rival:row-1` for isolation.
 
 ## Surfaces
@@ -63,6 +63,8 @@ When no branch of a cell is taken because each branch has a guard and each guard
 `false`, the app must return `GUARD_BLOCKED`.
 When `assert` or `dispatchOrThrow` meets a guard fault, the app must throw `GuardFaultError`
 with the same `cause`.
+If a guard returns a promise, then the app must attach a rejection handler to it, as it does
+today, so a later rejection is never an unhandled rejection.
 
 ```gherkin
 @AC1 @unit @core
@@ -170,7 +172,8 @@ When the runner loads a row, or gets a current row back from a lost write, whose
 declared, it must reject with `UnknownStateError` (today a `TypeError`), write nothing and run no
 effect. This check stays where it is today, before the ownership check and the attempt count. A
 snapshot whose state is not a string, or that lacks `state`, `ctx` or `row`, keeps today's
-malformed-snapshot `TypeError`.
+malformed-snapshot `TypeError`, and this shape check comes first: a snapshot with the state "Z"
+and no `ctx` gives the `TypeError`.
 If a caller dispatches an event the machine does not declare, then `dispatch` and
 `dispatchOrThrow` must reject with `UnknownEventError` before they read the row.
 
@@ -385,7 +388,7 @@ Scenario Outline: An effect entry is checked at definition
 @AC14 @integration @runner
 Scenario: One commit gives one key, and a lost write gives none
   Given the row "kernos:row-1" is in "A" with token 7, and "A" on "GO" lists { type: "SAVE", data: { table: "orders" } }
-  And a second dispatcher commits "kernos:row-1" first, so the first compareAndSet is lost
+  And a second dispatcher loads "kernos:row-1" at token 7 at the same time, and its compareAndSet commits first, so the first compareAndSet is lost
   When the developer calls dispatch("kernos:row-1", "GO", { payload: {} }) with maxAttempts 1
   Then the result reason is CONFLICT and its SAVE handler ran 0 times
   And the winning compareAndSet got intents [{ type: "SAVE", id: "A:GO:0#0", data: { table: "orders" } }]
@@ -397,14 +400,14 @@ Scenario: One commit gives one key, and a lost write gives none
 @AC19 @integration @runner
 Scenario Outline: Deferred and retried commits hand over the right intent and token
   Given the row "kernos:row-1" is in "A" with token 7, and "A" on "GO" loops to "A" with the effects ["SAVE", "SAVE"]
-  When <act>
+  When <act>, each dispatch with the options { payload: {} }
   Then the SAVE handler calls are <calls>
 
   Examples:
     | act                                                                                          | calls                                          |
     | the developer dispatches with deferEffects and runs runPostCommit                             | 2: ids "A:GO:0#0" and "A:GO:0#1", both token 7  |
     | the developer dispatches with deferEffects and the host transaction rolls back               | 0                                              |
-    | the developer dispatches with maxAttempts 2 and the first write loses to a commit to token 8 | 2: ids "A:GO:0#0" and "A:GO:0#1", both token 8  |
+    | the developer dispatches with maxAttempts 2 and the first write loses to a commit of the same A to A loop that sets token 8 | 2 on the retrying runner: ids "A:GO:0#0" and "A:GO:0#1", both token 8 (the competing runner has its own handler spy) |
     | the developer dispatches two times, one after the other                                      | 4: two with token 7, two with token 8          |
 ```
 
@@ -507,7 +510,7 @@ Scenario Outline: Shared results are frozen and reused
 @AC20 @unit @core
 Scenario: The other pure methods stay silent
   Given the machine "probe" with a correlate function and a guard that throws
-  When the developer calls assert, can, validEvents and isTerminal on "A" and "GO"
+  When the developer calls assert, can, validEvents and isTerminal on "A" and "GO" with the payload {}
   Then no console method and no correlate function ran
 ```
 
@@ -616,8 +619,8 @@ Scenario Outline: Each docs example runs and gives the result the docs state
     | UNKNOWN_STATE             | UNKNOWN_STATE for the stored status "LOST"                                |
     | UNKNOWN_EVENT             | UNKNOWN_EVENT for "REFUND_ALL"                                            |
     | intents                   | intents [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }] |
-    | handler intent and token  | the SEND_RECEIPT handler gets intent id "PLACED:PAY:card#0" and token 3   |
-    | intents in compareAndSet  | the outbox row key "order-17:3:PLACED:PAY:card#0"                         |
+    | handler intent and token  | the SEND_RECEIPT handler gets intent id "PLACED:PAY:card#0" and token "3" |
+    | intents in compareAndSet  | the outbox row key `["order-17","3","PLACED:PAY:card#0"]`, the JSON array of the tuple |
     | error classes             | assert throws GuardFaultError, MissingPayloadError, UnknownStateError and UnknownEventError |
     | inspectGraph rule         | the edge PLACED to PAID on PAY carries rule "PLACED:PAY:card"           |
     | dispatch rule and intents | dispatch of PAY on order-17 is ok with rule "PLACED:PAY:card" and its intents |
@@ -795,7 +798,9 @@ against D4 (D4).
   response, or when the adapter has no changing token? Recommendation: no, because only the host
   knows its operation id and how to encode its own key and token; the docs show an operation id
   in the payload, an injective encoding of the whole tuple (entity key, token, intent id), for
-  example `JSON.stringify([key, token, intent.id])` over primitive parts, and an outbox keyed on it.
+  example `JSON.stringify([key, token, intent.id])` where the key and the token are each a string (an
+  adapter with any other key or token maps it to a string that it never reuses for another value,
+  or gets no per-commit key), and an outbox keyed on it.
   Default: per commit only.
 
 ## Technical design
@@ -872,17 +877,17 @@ a payload event, and a payload flag per event. This plan adds no machine state.
 
 ```ts
 type PlainData = string | number | boolean | null | readonly PlainData[] | { readonly [k: string]: PlainData };
-type EffectEntry<Effect extends string> = Effect | { readonly type: Effect; readonly data?: PlainData };
-interface TransitionBranch<State, Event, Ctx, Payload, Effect> {
+type EffectEntry<Effect extends string> = Effect | { readonly type: Effect; readonly data?: PlainData | undefined };
+interface TransitionBranch<State extends string, Event extends string, Ctx, Payload, Effect extends string> {
   readonly to: State;
   readonly id?: string | undefined;                      // new
   readonly guard?: ((input: GuardInput<Event, Ctx, Payload>) => boolean) | undefined;
   readonly effects?: readonly EffectEntry<Effect>[] | undefined;   // was readonly Effect[]
 }
 interface EffectIntent<Effect extends string> {
-  readonly type: Effect; readonly id: string; readonly data?: PlainData;
+  readonly type: Effect; readonly id: string; readonly data?: PlainData | undefined;
 }
-type TransitionSuccess<State, Event, Effect> = {
+type TransitionSuccess<State extends string, Event extends string, Effect extends string> = {
   readonly ok: true; readonly from: State; readonly event: Event; readonly to: State;
   readonly effects: readonly Effect[];
   readonly rule: string;                                 // new
@@ -891,7 +896,7 @@ type TransitionSuccess<State, Event, Effect> = {
 type TransitionFailureReason =
   | "NO_TRANSITION" | "GUARD_BLOCKED"
   | "GUARD_FAULT" | "MISSING_PAYLOAD" | "UNKNOWN_STATE" | "UNKNOWN_EVENT";   // 4 new
-type TransitionFailure<State, Event> =
+type TransitionFailure<State extends string, Event extends string> =
   | { readonly ok: false; readonly from: State; readonly event: Event;
       readonly reason: "NO_TRANSITION" | "MISSING_PAYLOAD" | "UNKNOWN_STATE" | "UNKNOWN_EVENT" }
   | { readonly ok: false; readonly from: State; readonly event: Event;
@@ -1002,6 +1007,7 @@ create:
 ## Record
 
 - Agent: Claude Code. Session ID: 893ac6d3-1bb1-4667-b795-bb1b6b328258.
+- Build agent: Claude Code (claude-opus-5-5). Build session: 893ac6d3-1bb1-4667-b795-bb1b6b328258.
 - Baseline: `origin/dev @ f2717abfd3fdf695c2045567947f4356606f2d06 fetched 2026-12-20T18:38:39Z`.
 - Inputs checked: thrown and non-boolean guard → AC1 · missing, undefined and null payload → AC3,
   AC4 · unknown, prototype-key and non-string state and event → AC5 · corrupt stored row and
@@ -1015,16 +1021,16 @@ create:
 
 | ID | Title | Gap | Proves | Blocked by |
 |---|---|---|---|---|
-| FSM-15 | Each transition result names the branch rule that decided it, and the library stays general purpose | L5 | AC8, AC9, AC10, AC11, AC17, AC22, AC25 | none |
-| FSM-16 | A crashing guard is reported as a fault with its cause and rule, never as a refusal | L1 | AC1, AC2, AC7, AC18, AC20, AC21 | FSM-15 |
-| FSM-17 | A payload event called without its payload is refused before any guard runs | L2 | AC3, AC4 | FSM-16 |
-| FSM-18 | An unknown state or event gets its own reason, apart from a missing edge | L3 | AC5, AC6 | FSM-17 |
-| FSM-19 | Effects reach the host as typed intents with idempotency fields, and 0.2.0 is documented | L6 | AC12, AC13, AC14, AC15, AC16, AC19, AC23, AC24 | FSM-18 |
+| FSM-20 | Each transition result names the branch rule that decided it, and the library stays general purpose | L5 | AC8, AC9, AC10, AC11, AC17, AC21, AC22, AC25 | none |
+| FSM-21 | A crashing guard is reported as a fault with its cause and rule, never as a refusal | L1 | AC1, AC2, AC7, AC18, AC20 | FSM-20 |
+| FSM-22 | A payload event called without its payload is refused before any guard runs | L2 | AC3, AC4 | FSM-21 |
+| FSM-23 | An unknown state or event gets its own reason, apart from a missing edge | L3 | AC5, AC6 | FSM-22 |
+| FSM-24 | Effects reach the host as typed intents with idempotency fields, and 0.2.0 is documented | L6 | AC12, AC13, AC14, AC15, AC16, AC19, AC23, AC24 | FSM-23 |
 
-Scenario → child: AC1 FSM-16 · AC2 FSM-16 · AC3 FSM-17 · AC4 FSM-17 · AC5 FSM-18 · AC6 FSM-18 ·
-AC7 FSM-16 · AC8 FSM-15 · AC9 FSM-15 · AC10 FSM-15 · AC11 FSM-15 · AC12 FSM-19 · AC13 FSM-19 ·
-AC14 FSM-19 · AC15 FSM-19 · AC16 FSM-19 · AC17 FSM-15 · AC18 FSM-16 · AC19 FSM-19 · AC20 FSM-16 ·
-AC21 FSM-16 · AC22 FSM-15 · AC23 FSM-19 · AC24 FSM-19 · AC25 FSM-15.
+Scenario → child: AC1 FSM-21 · AC2 FSM-21 · AC3 FSM-22 · AC4 FSM-22 · AC5 FSM-23 · AC6 FSM-23 ·
+AC7 FSM-21 · AC8 FSM-20 · AC9 FSM-20 · AC10 FSM-20 · AC11 FSM-20 · AC12 FSM-24 · AC13 FSM-24 ·
+AC14 FSM-24 · AC15 FSM-24 · AC16 FSM-24 · AC17 FSM-20 · AC18 FSM-21 · AC19 FSM-24 · AC20 FSM-21 ·
+AC21 FSM-20 · AC22 FSM-20 · AC23 FSM-24 · AC24 FSM-24 · AC25 FSM-20.
 
 Later gaps, not in this tree: FSM-11 (L4), FSM-12 (L7), FSM-13 (L8), FSM-14 (L9), each blocked by
 FSM-10 and each carrying the general-purpose rules for its planning.
