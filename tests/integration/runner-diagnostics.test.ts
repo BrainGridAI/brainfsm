@@ -205,37 +205,44 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
     });
   }
 
-  it("FSM-10 AC18: a logger that returns a rejected promise with a throwing then getter leaves no unhandled rejection", async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      // A sink may return a promise though the type says void: the runner must still handle it.
-      const rejectedSink = (): Promise<never> => {
-        const p = Promise.reject(new Error("sink failed"));
-        Object.defineProperty(p, "th" + "en", {
-          get() {
-            throw new Error("then getter");
-          },
-        });
-        return p;
-      };
-      const logger = {
-        info: rejectedSink,
-        warn: rejectedSink,
-        error: rejectedSink,
-      } as unknown as FsmLogger;
-      const { runner } = countingRunner(() => {
-        throw new Error("boom");
-      }, logger);
-      const result = await runner.dispatch("kernos:row-1", "GO", { payload: {} });
-      expect(result).toMatchObject({ ok: false, reason: "GUARD_FAULT" });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-    }
-  });
+  for (const [label, constructorGetter] of [
+    ["", false],
+    [" and a fixed constructor getter", true],
+  ] as const) {
+    it(`FSM-10 AC18: a logger that returns a rejected promise with a throwing then getter${label} leaves no unhandled rejection`, async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        // A sink may return a promise though the type says void: the runner must still handle it.
+        const rejectedSink = (): Promise<never> => {
+          const p = Promise.reject(new Error("sink failed"));
+          Object.defineProperty(p, "th" + "en", {
+            get() {
+              throw new Error("then getter");
+            },
+          });
+          // A fixed getter: the runner cannot set its own stand-in, so it reads this one.
+          if (constructorGetter) Object.defineProperty(p, "constructor", { get: () => Promise });
+          return p;
+        };
+        const logger = {
+          info: rejectedSink,
+          warn: rejectedSink,
+          error: rejectedSink,
+        } as unknown as FsmLogger;
+        const { runner } = countingRunner(() => {
+          throw new Error("boom");
+        }, logger);
+        const result = await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+        expect(result).toMatchObject({ ok: false, reason: "GUARD_FAULT" });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+  }
 });
 
 const spyRunner = (

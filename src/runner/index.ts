@@ -384,8 +384,9 @@ function silenceThenable(value: unknown): void {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return;
   }
-  // A native promise is marked handled without a read of its own `then`, which may throw.
-  silencePromise(value);
+  // A native promise is marked handled without a read of its own `then`, which may throw. As on the
+  // guard path, a `constructor` getter the runner cannot replace may run, so the handler attaches.
+  silencePromise(value, 1);
   try {
     const thenFn = (value as { then?: unknown }).then;
     if (typeof thenFn === "function") {
