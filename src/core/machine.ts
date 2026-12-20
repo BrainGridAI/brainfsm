@@ -51,7 +51,8 @@ const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
 const ID_RE = /^[A-Za-z_][\w.-]{0,63}$/;
-const OBJ_PROTO = Object.prototype;
+/** A plain object has the prototype Object.prototype or null. */
+const plainProto = (o: object) => [Object.prototype, null].includes(proto(o));
 
 /**
  * Returns a deep-frozen copy of plain data, or throws `bad`. Each property is read one time, as
@@ -77,9 +78,9 @@ const plainCopy = (root: unknown, bad: () => Error): unknown => {
     if (typeof v !== "object" || seen.has(v)) throw bad();
     const isArr = Array.isArray(v);
     const names = Reflect.ownKeys(v);
-    const p = proto(v);
-    // The own length descriptor, not a `length` read that a proxy can change.
-    if (isArr ? names.length !== gpd(v, "length")?.value + 1 : p !== OBJ_PROTO && p !== null) {
+    // The own length descriptor, not a `length` read that a proxy can change. An array may have
+    // any prototype, so only an object's prototype is read.
+    if (isArr ? names.length !== gpd(v, "length")?.value + 1 : !plainProto(v)) {
       throw bad();
     }
     const fields = (isArr ? names.slice(0, -1) : names).map((k, i): [PropertyKey, unknown] => {
@@ -96,19 +97,20 @@ const plainCopy = (root: unknown, bad: () => Error): unknown => {
 const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
 
 /**
- * Marks a promise handled and runs no getter of the caller's. `then` reads `constructor` and its
- * species first, so an own `constructor` of Promise stands in while `then` attaches, and the old
- * property comes back at once. A value that is no promise only gets its property back. If the
- * stand-in cannot be set, a data `constructor` lets `then` run; a getter one is left alone.
+ * Marks a promise handled. `then` reads `constructor` and its species first, so an own
+ * `constructor` of Promise stands in while `then` attaches, and the old property comes back at
+ * once. A value that is no promise only gets its property back. If the stand-in cannot be set,
+ * `then` runs on the value as it is when its `constructor` is data, or when `getters` allows a
+ * getter (a guard's promise, R1); correlate and isOwned run no getter of the caller's.
  */
-export const q = (v: unknown): void => {
+export const q = (v: unknown, getters?: 1): void => {
   try {
     const d = gpd(v as object, "constructor");
     let set: unknown;
     try {
       set = Object.defineProperty(v, "constructor", { value: Promise, configurable: true });
     } catch {
-      if (d?.get) return;
+      if (d?.get && !getters) return;
     }
     try {
       pThen.call(v, 0 as never, () => {});
@@ -261,8 +263,7 @@ export function defineMachine<
           let type = entry;
           let data: unknown;
           if (typeof entry !== "string") {
-            const p = isObj(entry) ? proto(entry) : 0;
-            if (p !== OBJ_PROTO && p !== null) throw badEffect();
+            if (!isObj(entry) || !plainProto(entry)) throw badEffect();
             const t = gpd(entry, "type");
             const d = gpd(entry, "data");
             if (
@@ -286,7 +287,7 @@ export function defineMachine<
       sIdx: number,
       eventName: string,
       rawBranches: unknown,
-      cache?: Map<unknown, readonly ParsedBranch[]>,
+      cache?: Map<string, readonly [unknown, readonly ParsedBranch[]]>,
     ) => {
       const eIdx = eventLookup[eventName];
       if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
@@ -294,12 +295,13 @@ export function defineMachine<
       if (terminalSet.has(fromState)) {
         throw fail(`terminal "${fromState}" has "${eventName}"`);
       }
-      // A shared block reads each branch list one time for all its source states (its cache).
+      // A shared block reads each event's branch list one time for all its source states.
       // An own cell reads its list itself, in the 0.1.x order.
-      let parsed = cache?.get(rawBranches);
+      const hit = cache?.get(eventName);
+      let parsed = hit && hit[0] === rawBranches ? hit[1] : undefined;
       if (!parsed) {
         parsed = parseBranches(rawBranches, fromState, eventName);
-        cache?.set(rawBranches, parsed);
+        cache?.set(eventName, [rawBranches, parsed]);
       }
       const cellIdx = sIdx * E + eIdx;
       if (cells[cellIdx] !== undefined) {
@@ -356,7 +358,7 @@ export function defineMachine<
     const installMap = (
       sName: string,
       rawMap: unknown,
-      cache?: Map<unknown, readonly ParsedBranch[]>,
+      cache?: Map<string, readonly [unknown, readonly ParsedBranch[]]>,
     ) => {
       if (!isObj(rawMap)) throw inv(cache ? "shared" : `state "${sName}"`);
       const sIdx = stateLookup[sName] as number;
@@ -370,7 +372,7 @@ export function defineMachine<
       const fromSnap = snapArr(own(block, "from"));
       const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      const cache = new Map<unknown, readonly ParsedBranch[]>();
+      const cache = new Map<string, readonly [unknown, readonly ParsedBranch[]]>();
       for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, cache);
     }
 
@@ -418,7 +420,7 @@ export function defineMachine<
             if (ok !== false) {
               // R1: a returned promise is always marked handled, even when that runs a getter.
               // R1: a returned promise is always marked handled.
-              q(ok);
+              q(ok, 1);
               throw new TypeError("non-boolean guard");
             }
           } catch (cause) {

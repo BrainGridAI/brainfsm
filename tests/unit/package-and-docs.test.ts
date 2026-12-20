@@ -105,7 +105,7 @@ function stripFencedAndInlineCode(markdown: string): string {
 }
 
 /** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-10 D5). */
-const K1 = 4096;
+const K1 = 4128;
 
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
   it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", {

@@ -763,6 +763,43 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     }
   });
 
+  it("FSM-10 AC13: a list that two events of one shared block name is read for each event, as in 0.1.x", () => {
+    let reads = 0;
+    const list = [
+      {
+        get to(): "B" | "C" {
+          reads += 1;
+          return reads === 1 ? "B" : "C";
+        },
+      },
+    ];
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null, STOP: null },
+      initial: "A",
+      transitions: { A: {}, B: {}, C: {} },
+      shared: [{ from: ["A"], on: { GO: list, STOP: list } }],
+    });
+    expect(reads).toBe(2);
+    expect(m.transition("A", "GO", {})).toMatchObject({ to: "B" });
+    expect(m.transition("A", "STOP", {})).toMatchObject({ to: "C" });
+  });
+
+  it("FSM-10 AC13: an array proxy whose prototype trap throws is copied, as no array prototype is read", () => {
+    const data = new Proxy([1], {
+      getPrototypeOf() {
+        throw new Error("proto");
+      },
+    });
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B", effects: [{ type: "X", data }] }] }, B: {} },
+    });
+    expect(m.transition("A", "GO", {})).toMatchObject({ intents: [{ type: "X", data: [1] }] });
+  });
+
   it("FSM-10 AC13: a list that an own cell and a shared block both name is read by each, as in 0.1.x", () => {
     let reads = 0;
     const list = [

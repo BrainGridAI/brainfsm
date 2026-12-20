@@ -720,9 +720,9 @@ against D4 (D4).
 
 ## Constraints
 
-- **K1 Core ceiling:** each gzip measurement of the core `<= 4,096` B (D5, which replaced D3's
-  `3,584` B; it was `3,072` B, and
-  the baseline is `3,067` B). Source: D5, which replaces RB2's value in `CLAUDE.md`,
+- **K1 Core ceiling:** each gzip measurement of the core `<= 4,128` B (D6, which replaced D5's
+  `4,096` B and D3's `3,584` B; it was `3,072` B, and
+  the baseline is `3,067` B). Source: D6, which replaces RB2's value in `CLAUDE.md`,
   `K1_MAX_GZIP_BYTES` in `scripts/build.mjs` and `tests/unit/package-and-docs.test.ts`.
 - **K2 Runtime dependencies:** `0`. Source: CLAUDE.md, Isomorphic purity.
 - **K3 Host-domain words:** kit, factory, stage, review, round, finding, shard, check run,
@@ -774,6 +774,11 @@ against D4 (D4).
   `3,584` B: with L1, L2, L3 and L5 built the core was `3,534` B, and L6 adds `400` B (`3,934` B
   measured). Decided: Nico, "yes, raise K1 to 4,096 B for all three measurements. Go on with C5
   and finish FSM-10."
+- **D6** (made): K1 becomes `4,128` B for all three gzip measurements, in place of D5's
+  `4,096` B, so the core can mark every guard promise handled (review finding FND48). Decided:
+  Nico, "Nico chose A: fix FND48 now. Raise the core ceiling K1 from 4,096 B to 4,128 B gzipped.
+  Record that frozen promises stay unfixable and that the core mutates the returned value, in the
+  PR and in the changelog in general-purpose words."
 - **Q1** (answered by D3): raise K1 from `3,072` B to `3,584` B for all three gzip measurements? The five
   changes add four reasons, two result fields, rule id encoding, intent compilation and four
   error classes to a core that has `5` B left. Recommendation: yes, `3,584` B, because the other

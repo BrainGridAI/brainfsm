@@ -24,7 +24,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC_DIR = join(ROOT, "src");
 const DIST_DIR = join(ROOT, "dist");
 const BUILD_TSCONFIG = join(ROOT, "tsconfig.build.json");
-const K1_MAX_GZIP_BYTES = 4096;
+const K1_MAX_GZIP_BYTES = 4128;
 
 const NODE_BUILTIN_SET = new Set(
   builtinModules.flatMap((mod) =>
