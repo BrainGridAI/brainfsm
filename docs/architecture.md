@@ -90,6 +90,6 @@ Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed cor
 
 ## Why the Engine Runs on the Calling Thread
 
-1. **Pure V8 table lookup costs `13.84` ns.** Crossing a Node N-API boundary with JS object and string marshaling costs an estimated tens to hundreds of nanoseconds before Rust runs one instruction (not measured here). Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
+1. **Pure V8 table lookup costs `13.84` ns (measured on `0.1.1`).** Crossing a Node N-API boundary with JS object and string marshaling costs an estimated tens to hundreds of nanoseconds before Rust runs one instruction (not measured here). Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
 2. **Cross-thread IPC costs `12,921.53` ns per step.** Passing `{ state, event, synthAttempts }` over `MessageChannel` (`postMessage` structured clone + event-loop wake-up) across the `5`-step `researchRun` lifecycle is **`933.6x` slower** than evaluating the transition inline on the calling V8 thread.
 3. **Database I/O (`0.5 to 5` ms) dominates entity lifecycles.** Atomic SQL Compare-And-Set (`WHERE status = $1 AND version = $2`) enforces concurrency correctness across pods and threads.

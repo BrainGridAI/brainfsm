@@ -420,6 +420,16 @@ export const r = createRunner(m, {
     expect(readme).toContain(
       `Its latency, its throughput, its speed ratios and the hot paths below come from the published \`${speedRun}\` run`,
     );
+    // Every line that quotes that latency names the same run.
+    const latency = brainRowLine?.match(/\| \*\*`([\d.]+)`\*\* \|/)?.[1];
+    expect(latency).toBeDefined();
+    for (const file of ["README.md", "docs/architecture.md", "docs/comparison.md"]) {
+      const quoting = readFileSync(join(ROOT, file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(`\`${latency}\``));
+      expect(quoting.length, file).toBeGreaterThan(0);
+      for (const line of quoting) expect(line, file).toContain(`\`${speedRun}\``);
+    }
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));

@@ -17,7 +17,7 @@
 
 - **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
 - **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
-- **Small and fast.** `0` runtime dependencies. `3,363` B gzipped after tree-shaking, or `4,108` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
+- **Small and fast.** `0` runtime dependencies. `3,363` B gzipped after tree-shaking, or `4,108` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second, measured on `0.1.1`) on an Apple Silicon Mac and allocates `0` B.
 - **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
@@ -368,7 +368,7 @@ How `brainfsm` compares with `xstate`, `ts-pattern` plus hand-written SQL, and d
 | | `brainfsm` | `xstate` v5 | `ts-pattern` + hand-written SQL | Workflow engines (`Temporal`, `Inngest`) |
 | --- | --- | --- | --- | --- |
 | Model | Flat state table + CAS runner | Actor statecharts | Pattern matching | Durable workflow replay |
-| Latency per transition | **`13.84` ns** | `2,208.19` to `5,673.79` ns | `251.86` ns | Not measured (network step) |
+| Latency per transition | **`13.84` ns** (`0.1.1` run) | `2,208.19` to `5,673.79` ns | `251.86` ns | Not measured (network step) |
 | Safe concurrent writes | **Built in (`@braingrid/brainfsm/runner`)** | None | Hand-written per table | Step retries, no row CAS |
 | Effects after commit | **Built in (`deferEffects`)** | Actions fire before you save | Hand-written | Durable `step.run` |
 | Trap-state check in CI | **Built in (`verifyMachine`)** | External tools only | None | None |
