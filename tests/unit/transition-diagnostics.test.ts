@@ -722,14 +722,16 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(result.ok).toBe(true);
   });
 
-  it("FSM-10 AC13: arrays with a non-enumerable index, a null prototype or another realm are accepted", () => {
+  it("FSM-10 AC13: arrays with a non-enumerable index, a null or other prototype, or another realm are accepted", () => {
     const hidden = Object.defineProperty([], 0, { value: 1 });
     const bare = Object.setPrototypeOf([1, 2], null);
+    const odd = Object.setPrototypeOf([5], {});
     const foreign = runInNewContext("[3, [4]]") as unknown[];
     expect(Object.getPrototypeOf(foreign)).not.toBe(Array.prototype);
     for (const [data, copy] of [
       [hidden, [1]],
       [bare, [1, 2]],
+      [odd, [5]],
       [foreign, [3, [4]]],
     ] as const) {
       const result = define({ type: "SAVE", data }).transition("A", "GO", {}, {});

@@ -985,6 +985,7 @@ export const r = createRunner(m, {
         stepId: string;
         version: number;
         effects: readonly string[];
+        token?: string;
         intentIds?: readonly string[];
       },
     };
@@ -1020,6 +1021,7 @@ export const r = createRunner(m, {
             stepId: "cas-queued-to-running",
             version: nextVersion,
             effects: p.effects,
+            token: String(p.token),
             intentIds: p.intents.map((intent) => intent.id),
           },
         };
@@ -1059,7 +1061,8 @@ export const r = createRunner(m, {
       7,
     );
     expect(casCommits).toBe(1);
-    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "1", "QUEUED:START:0#0"])]);
+    // The key holds the token that the commit replaced (version 0), as each effect handler gets.
+    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
 
     // A receipt that the 0.1.x recipe stored has no intent ids: the replay keys on the effect tag.
     checkpoints.clear();

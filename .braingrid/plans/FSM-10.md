@@ -415,7 +415,8 @@ Scenario Outline: Deferred and retried commits hand over the right intent and to
 number, a boolean, `null`, a dense array of plain data, or an object whose prototype is
 `Object.prototype` or `null` with only own enumerable string-keyed data properties holding plain
 data; an array must have only its index data properties and `length`, with no accessor, extra
-property or symbol key; a value may appear more than once if it holds no cycle, and `data: undefined` means no data.
+property or symbol key; a value may appear more than once if it holds no cycle; data nests at most
+`64` levels deep (D6); and `data: undefined` means no data.
 Out: data computed per call from `ctx` or `payload` (Q3) · data typed per effect tag (Q3) ·
 one run per logical dispatch when a caller resends a dispatch after a lost response, or the
 adapter reuses a token for an entity (Q6).
@@ -774,6 +775,11 @@ against D4 (D4).
   `3,584` B: with L1, L2, L3 and L5 built the core was `3,534` B, and L6 adds `400` B (`3,934` B
   measured). Decided: Nico, "yes, raise K1 to 4,096 B for all three measurements. Go on with C5
   and finish FSM-10."
+- **D6** (agent): effect data nests at most `64` levels deep, and deeper data makes `defineMachine`
+  throw `InvalidMachineDefinitionError`. A recursive copy with no limit overflows the call stack
+  at a depth that varies by engine, and a copy with no recursion does not fit under K1 (`14` B
+  left at `4,082` B). A fixed limit gives the same refusal on every engine; JSON-like effect data
+  is far shallower. Source: review finding FND29.
 - **Q1** (answered by D3): raise K1 from `3,072` B to `3,584` B for all three gzip measurements? The five
   changes add four reasons, two result fields, rule id encoding, intent compilation and four
   error classes to a core that has `5` B left. Recommendation: yes, `3,584` B, because the other

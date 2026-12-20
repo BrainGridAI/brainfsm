@@ -8,6 +8,7 @@
       "!**/.context",
       "!**/.kit/state",
       "!**/.kit/runs",
+      "!**/.kit/scratch",
       "!**/changelog/index.generated.ts",
       "!**/changelog/releases.json",
       "!**/pnpm-lock.yaml"

@@ -57,7 +57,8 @@ const OBJ_PROTO = Object.prototype;
  * Returns a deep-frozen copy of plain data, or throws `bad`. Each property is read one time, as
  * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, nesting
  * deeper than `MAX_DATA_DEPTH`, a value that is not finite, a non-enumerable object property, or
- * an object that is not plain is refused. A value may repeat (no cycle): it is copied one time.
+ * an object that is not plain is refused. An array may have any prototype: its copy is a plain
+ * array. A value may repeat (no cycle): it is copied one time.
  */
 const MAX_DATA_DEPTH = 64;
 const plainCopy = (
@@ -75,11 +76,7 @@ const plainCopy = (
   const isArr = Array.isArray(v);
   const keys = Reflect.ownKeys(v);
   const p = proto(v);
-  if (
-    isArr
-      ? (p !== null && !Array.isArray(p)) || keys.length !== v.length + 1
-      : p !== OBJ_PROTO && p !== null
-  ) {
+  if (isArr ? keys.length !== v.length + 1 : p !== OBJ_PROTO && p !== null) {
     throw bad();
   }
   path.push(v);

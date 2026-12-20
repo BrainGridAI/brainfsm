@@ -563,6 +563,8 @@ interface WorkflowRunReceipt {
   stepId: string;
   version: number;
   effects: readonly WorkflowEffect[];
+  /** The token (version) that this commit replaced. Absent on a receipt of the 0.1.x recipe. */
+  token?: string;
   /** Absent on a receipt that the 0.1.x recipe stored before the upgrade. */
   intentIds?: readonly string[];
 }
@@ -612,7 +614,7 @@ export async function executeWorkflowSteps(
 ): Promise<void> {
   // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
   // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects,
-  // intentIds: params.intents.map((intent) => intent.id) }`
+  // token: String(params.token), intentIds: params.intents.map((intent) => intent.id) }`
   // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
   const runner = createRunner(workflowEntityMachine, {
     adapter,
@@ -636,21 +638,20 @@ export async function executeWorkflowSteps(
     const transitioned = await runner.dispatchOrThrow(key, "START", {
       isOwned: (snap) => snap.ctx.leaseToken === leaseToken,
     });
-    return {
-      stepId,
-      version: transitioned.row.version,
-      effects: transitioned.effects,
-      intentIds: transitioned.intents.map((intent) => intent.id),
-    };
+    // The adapter wrote the receipt, with the token this commit replaced, in the same write.
+    const stored = transitioned.row.lastReceipt;
+    if (stored?.stepId !== stepId) throw new Error("compareAndSet did not store the step receipt");
+    return stored;
   });
 
-  // A receipt stored by the 0.1.x recipe has no intent ids: its effect tags take their place.
+  // A receipt stored by the 0.1.x recipe has no token and no intent ids: its committed version
+  // and its effect tags take their place.
+  const token = receipt.token ?? String(receipt.version);
   for (const intentId of receipt.intentIds ?? receipt.effects) {
     await step.run(`effect-${intentId}-${receipt.version}`, async () => {
-      // Key downstream calls by the whole entity key, the commit and the intent id: two effects
-      // with one tag stay apart, and so do two tenants. The committed version names one commit
-      // as the replaced token does, because the version only goes up by one.
-      return JSON.stringify([key.tenantId, key.id, String(receipt.version), intentId]);
+      // Key downstream calls as each effect handler does: the whole entity key, the replaced
+      // token and the intent id. Two effects with one tag stay apart, and so do two tenants.
+      return JSON.stringify([key.tenantId, key.id, token, intentId]);
     });
   }
 }
