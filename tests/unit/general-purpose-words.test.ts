@@ -23,6 +23,7 @@ const HOST_WORDS = [
   "sandbox",
   "task",
   "braingrid",
+  "check run",
 ] as const;
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
@@ -32,11 +33,29 @@ const GUARDED_FILES = [
   "tests/unit/transition-diagnostics.test.ts",
   "tests/integration/runner-diagnostics.test.ts",
   "tests/unit/docs-examples.test.ts",
+  "tests/fixtures/legacy-transitions-0.1.1.json",
 ];
-const TEXT_FILE = /\.(md|ts|mts|cts|js|mjs|cjs|json|svg)$/;
+/** A file with a NUL character is binary (an image, a font) and holds no prose. */
+const isBinary = (content: string) => content.includes("\u0000");
+
+/** The guarded files that hold the npm package name. */
+const PACKAGE_NAME_FILES = [
+  "README.md",
+  "changelog/entries/2026-12-06-01-define-verify-and-run-state-machines.ts",
+  "docs/adapters.md",
+  "docs/api.md",
+  "docs/architecture.md",
+  "docs/changelog.md",
+  "docs/comparison.md",
+  "docs/examples/order-workflow.ts",
+  "docs/testing.md",
+  "src/testing/scanner-aliases.ts",
+  "src/testing/scanner-rules.ts",
+  "src/testing/scanner-tsconfig.ts",
+];
 
 interface AllowEntry {
-  /** A guarded path, or "*" for every guarded file. */
+  /** The guarded path that holds the occurrence. */
   readonly file: string;
   readonly word: (typeof HOST_WORDS)[number];
   /** The exact text of the allowed occurrence; only a word inside this text is allowed. */
@@ -46,11 +65,31 @@ interface AllowEntry {
 }
 
 const ALLOW: readonly AllowEntry[] = [
-  {
-    file: "*",
-    word: "braingrid",
+  ...PACKAGE_NAME_FILES.map((file) => ({
+    file,
+    word: "braingrid" as const,
     text: "@braingrid/brainfsm",
     reason: "the npm package name and its subpaths, which users must type to install and import",
+  })),
+  {
+    file: "tests/fixtures/legacy-transitions-0.1.1.json",
+    word: "sandbox",
+    text: '"sandbox"',
+    reason:
+      "the name of a 0.1.1 test machine for an isolated compute environment; the fixture records its old results byte for byte",
+  },
+  {
+    file: "tests/fixtures/legacy-transitions-0.1.1.json",
+    word: "release",
+    text: '"RELEASE_VM"',
+    reason:
+      "an event of that 0.1.1 test machine that frees a virtual machine, recorded byte for byte",
+  },
+  {
+    file: "tests/fixtures/legacy-transitions-0.1.1.json",
+    word: "review",
+    text: '"IN_REVIEW"',
+    reason: "a document state of a 0.1.1 test machine, recorded byte for byte",
   },
   {
     file: "README.md",
@@ -146,9 +185,14 @@ const ALLOW: readonly AllowEntry[] = [
 
 const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const HOST_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:${HOST_WORDS.map(escapeRe).join("|")}|check\\s+run)(?![\\p{L}\\p{N}])`,
+  `(?<![\\p{L}\\p{N}])(?:${HOST_WORDS.map((w) => escapeRe(w).replace(" ", "\\s+")).join("|")})(?![\\p{L}\\p{N}])`,
   "giu",
 );
+/** An allow text covers only a whole name: no letter, digit, `-` or `_` may extend it. */
+const NAME_CHAR = /[\p{L}\p{N}_-]/u;
+const extendsName = (content: string, at: number, text: string) =>
+  (NAME_CHAR.test(text.at(-1) ?? "") && NAME_CHAR.test(content[at + text.length] ?? "")) ||
+  (NAME_CHAR.test(text[0] ?? "") && NAME_CHAR.test(content[at - 1] ?? ""));
 
 /** Returns one problem line per host word with no allow-list entry, and per entry with no reason. */
 function findHostWords(files: ReadonlyMap<string, string>, allow: readonly AllowEntry[]): string[] {
@@ -162,13 +206,15 @@ function findHostWords(files: ReadonlyMap<string, string>, allow: readonly Allow
   for (const [file, content] of files) {
     const spans: Array<[number, number, string]> = [];
     for (const entry of valid) {
-      if (entry.file !== "*" && entry.file !== file) continue;
+      if (entry.file !== file) continue;
       for (
         let at = content.indexOf(entry.text);
         at >= 0;
         at = content.indexOf(entry.text, at + 1)
       ) {
-        spans.push([at, at + entry.text.length, entry.word]);
+        if (!extendsName(content, at, entry.text)) {
+          spans.push([at, at + entry.text.length, entry.word]);
+        }
       }
     }
     for (const m of content.matchAll(HOST_RE)) {
@@ -192,7 +238,8 @@ const walk = (dir: string): string[] =>
 const readGuardedTree = (): Map<string, string> => {
   const files = new Map<string, string>();
   for (const rel of [...GUARDED_DIRS.flatMap(walk), ...GUARDED_FILES]) {
-    if (TEXT_FILE.test(rel)) files.set(rel, readFileSync(join(ROOT, rel), "utf8"));
+    const content = readFileSync(join(ROOT, rel), "utf8");
+    if (!isBinary(content)) files.set(rel, content);
   }
   return files;
 };
@@ -254,6 +301,33 @@ describe("FSM-10 R10: the library stays general purpose", () => {
     expect(findHostWords(tree, ALLOW)).toEqual([
       `docs/api.md:${`${before}x`.split("\n").length}: "braingrid"`,
     ]);
+  });
+
+  it("FSM-10 AC22.6b: the package name covers no longer package name, and only in a listed file", () => {
+    const tree = readGuardedTree();
+    const before = tree.get("docs/api.md") ?? "";
+    tree.set("docs/api.md", `${before}npm i @braingrid/brainfsm-private\n`);
+    const line = `${before}x`.split("\n").length;
+    expect(findHostWords(tree, ALLOW)).toEqual([`docs/api.md:${line}: "braingrid"`]);
+    const unlisted = new Map([["docs/new-page.md", 'import "@braingrid/brainfsm";\n']]);
+    expect(findHostWords(unlisted, ALLOW)).toEqual(['docs/new-page.md:1: "braingrid"']);
+  });
+
+  it("FSM-10 AC22.6c: a guarded file is read whatever its extension, and a binary file is skipped", () => {
+    expect(isBinary("kit stage")).toBe(false);
+    expect(isBinary("\u0000PNG")).toBe(true);
+    const files = new Map([["docs/example.mdx", "the kit stage\n"]]);
+    expect(findHostWords(files, ALLOW)).toEqual([
+      'docs/example.mdx:1: "kit"',
+      'docs/example.mdx:1: "stage"',
+    ]);
+    const entry: AllowEntry = {
+      file: "README.md",
+      word: "check run",
+      text: "a check run",
+      reason: "a typed entry for the two-word host term",
+    };
+    expect(findHostWords(new Map([["README.md", "a check run"]]), [entry])).toEqual([]);
   });
 
   it("FSM-10 AC22.7: a word counts only when no letter or digit touches it", () => {

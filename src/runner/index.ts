@@ -153,7 +153,8 @@ export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>, Token = u
 /**
  * Runs once per intent of a committed transition, in order. `intent` is the typed effect with its
  * stable id, and `token` is the token the write replaced: the same for each delivery of one
- * commit, so `[key, token, intent.id]` keys an idempotent side effect.
+ * commit. When the adapter never reuses a token for an entity (a version that only goes up),
+ * `[key, token, intent.id]` keys an idempotent side effect; with no token it does not.
  */
 export type EffectHandler<
   State extends string,
@@ -612,7 +613,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   };
 
   // `safeCorrelate` strips K3 + `Object.prototype` keys; this pass also strips runner-emitted keys
-  // (`error`, `effect`), control-char-padded reserved keys, and non-ASCII homoglyphs while preserving
+  // (`error`, `effect`, `rule`, `branch`), control-char-padded reserved keys, and non-ASCII homoglyphs while preserving
   // original ASCII keys for `safeLog`'s `#2` collision-disambiguating sanitization.
   const logWithCorrelation = (
     level: "info" | "warn" | "error",
@@ -705,7 +706,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         // A stored state the machine does not declare is corrupt data, not a retry: keep legacy
         // states in transitions during a migration.
         throw normalized.undeclaredState !== null
-          ? new UnknownStateError(machineName, normalized.undeclaredState, event)
+          ? new UnknownStateError(
+              machineName,
+              sanitizeControlChars(normalized.undeclaredState),
+              event,
+            )
           : new TypeError(
               "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
             );
@@ -1152,7 +1157,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             const curNorm = normalizeSnapshot<State, Ctx, Token, Row>(rawCurrent, declaredStates);
             if (!curNorm.ok) {
               throw curNorm.undeclaredState !== null
-                ? new UnknownStateError(machineName, curNorm.undeclaredState, event)
+                ? new UnknownStateError(
+                    machineName,
+                    sanitizeControlChars(curNorm.undeclaredState),
+                    event,
+                  )
                 : new TypeError(
                     "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
                   );

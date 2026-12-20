@@ -104,6 +104,9 @@ function stripFencedAndInlineCode(markdown: string): string {
   return lines.join("\n");
 }
 
+/** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-10 D5). */
+const K1 = 4096;
+
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
   it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", {
     timeout: 60_000,
@@ -219,14 +222,14 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(pingCount).toBe(1);
     expect(infoPayloads[0]?.entityId).toBe("ent-7");
 
-    // 4. Transitive .mjs closure of dist/index.mjs <= 4096 bytes (K1).
+    // 4. Transitive .mjs closure of dist/index.mjs <= K1 bytes.
     const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
     expect(closureFiles.length).toBeGreaterThanOrEqual(4);
     const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
-    expect(gzipBytes).toBeLessThanOrEqual(4096);
+    expect(gzipBytes).toBeLessThanOrEqual(K1);
 
-    // 5. All 10 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
+    // 5. All 14 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
     const { buildSync } = await import("esbuild");
     const minifiedErrBundle = buildSync({
       stdin: {
@@ -242,6 +245,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             InvalidRunnerConfigError,
             MachineVerificationError,
             MachineCorrelationError,
+            GuardFaultError,
+            MissingPayloadError,
+            UnknownStateError,
+            UnknownEventError,
           } from "./dist/index.mjs";
           export const names = [
             new NoTransitionError("m", "A", "GO").name,
@@ -258,6 +265,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             new InvalidRunnerConfigError("bad").name,
             new MachineVerificationError("m", []).name,
             new MachineCorrelationError([]).name,
+            new GuardFaultError("m", "A", "GO", "A:GO:0", 0, new Error("x")).name,
+            new MissingPayloadError("m", "GO", "A").name,
+            new UnknownStateError("m", "Z", "GO").name,
+            new UnknownEventError("m", "NOPE", "A").name,
           ];
         `,
         resolveDir: ROOT,
@@ -284,6 +295,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "InvalidRunnerConfigError",
       "MachineVerificationError",
       "MachineCorrelationError",
+      "GuardFaultError",
+      "MissingPayloadError",
+      "UnknownStateError",
+      "UnknownEventError",
     ]);
 
     // 6. Legacy moduleResolution: "node10" resolves unified types across brainfsm and all 3 subpaths.
@@ -384,8 +399,8 @@ export const r = createRunner(m, {
     const brain = byId.get("brainfsm-transition");
     expect(brain).toBeDefined();
     if (!brain) return;
-    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(4096);
-    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(4096);
+    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(K1);
+    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(K1);
 
     const xstateStateless = byId.get("xstate-transition");
     expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(12_000);
@@ -970,7 +985,7 @@ export const r = createRunner(m, {
         stepId: string;
         version: number;
         effects: readonly string[];
-        intentIds: readonly string[];
+        intentIds?: readonly string[];
       },
     };
     const wfAdapter = {
@@ -1044,7 +1059,23 @@ export const r = createRunner(m, {
       7,
     );
     expect(casCommits).toBe(1);
-    expect(effectRuns).toEqual([JSON.stringify(["run-1", "1", "QUEUED:START:0#0"])]);
+    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "1", "QUEUED:START:0#0"])]);
+
+    // A receipt that the 0.1.x recipe stored has no intent ids: the replay keys on the effect tag.
+    checkpoints.clear();
+    effectRuns.length = 0;
+    dbRow = {
+      ...dbRow,
+      lastReceipt: { stepId: "cas-queued-to-running", version: 1, effects: ["EMIT_STARTED"] },
+    };
+    await wfMod.exports.executeWorkflowSteps(
+      stepTools,
+      wfAdapter,
+      { tenantId: "t-1", id: "run-1" },
+      7,
+    );
+    expect(casCommits).toBe(1);
+    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "1", "EMIT_STARTED"])]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {
@@ -1515,7 +1546,6 @@ describe("FSM-10 R12: no dependency exists for one host only", () => {
 
 describe("FSM-10 R8: the build stays inside the core ceiling", () => {
   it("FSM-10 AC16: the dist closure is at or below K1, the README states it, and there are no dependencies", () => {
-    const K1 = 4096;
     const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
     const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;

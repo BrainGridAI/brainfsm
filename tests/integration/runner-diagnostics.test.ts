@@ -195,6 +195,7 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
         event: "GO",
         rule: "A:GO:0",
         branch: 0,
+        attempts: 1,
         runId: "r1",
       });
       expect(typeof meta.error).toBe("string");
@@ -348,6 +349,59 @@ describe("FSM-10 R3: an unknown event and a corrupt stored state are typed error
     );
     expect(err).toBeInstanceOf(TypeError);
     expect(err).not.toBeInstanceOf(UnknownStateError);
+  });
+
+  for (const [label, rows, lose] of [
+    ["AC6.3: a stored status", "Z\r\n[order] Transition committed: A ->(GO)-> B", undefined],
+    [
+      "AC6.4: a lost write's current status",
+      "A",
+      "Z\r\n[order] Transition committed: A ->(GO)-> B",
+    ],
+  ] as const) {
+    it(`FSM-10 ${label} with a line break gives an UnknownStateError message on one line`, async () => {
+      const { runner } = spyRunner([{ key: "kernos:row-1", state: rows, version: 0 }], {
+        maxAttempts: 2,
+        ...(lose ? { loseFirstWriteTo: lose } : {}),
+      });
+      const err = await runner.dispatch("kernos:row-1", "GO", { payload: {} }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(UnknownStateError);
+      const message = (err as Error).message;
+      expect(message).toContain("Z [order] Transition committed");
+      expect(message).not.toMatch(/[\r\n]/);
+    });
+  }
+});
+
+describe("FSM-10 R2: a payload<null>() event takes null through the runner", () => {
+  it("FSM-10 AC4.4: dispatch with { payload: null } commits, and with no payload it is refused", async () => {
+    const machine = defineMachine({
+      name: "nullPayload",
+      events: { GO: payload<null>() },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    let writes = 0;
+    const runner = createRunner(machine, {
+      adapter: {
+        load: async () => ({ state: "A" as const, ctx: {}, token: 1, row: {} }),
+        compareAndSet: async () => {
+          writes += 1;
+          return { applied: true as const, row: {} };
+        },
+      },
+    });
+    await expect(runner.dispatch("kernos:row-1", "GO", { payload: null })).resolves.toMatchObject({
+      ok: true,
+      to: "B",
+    });
+    const dispatch = runner.dispatch as (k: string, e: string) => Promise<unknown>;
+    await expect(dispatch("kernos:row-1", "GO")).rejects.toBeInstanceOf(MissingPayloadError);
+    expect(writes).toBe(1);
   });
 });
 

@@ -162,7 +162,7 @@ describe("FSM-10 R11: each docs example runs and gives the result the docs state
   });
 
   it("FSM-10 AC23.9: the outbox row key is the JSON array of the tuple", () => {
-    expect(ex.outboxKeys).toEqual(['["order-17","3","PLACED:PAY:card#0"]']);
+    expect(ex.outboxKeys).toEqual(['["kernos","order-17","3","PLACED:PAY:card#0"]']);
   });
 
   it("FSM-10 AC23.10: assert throws the four new error classes", () => {

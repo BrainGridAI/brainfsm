@@ -76,7 +76,7 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 - Set mirror timestamps (`completed_at = CASE WHEN $6 THEN NOW() ELSE completed_at END` when `input.effects.includes("PUBLISH_REPORT")`).
 - Insert transactional outbox rows (`INSERT INTO outbox_events ...`) inside the same ACID commit as the `UPDATE` statement, one per intent, while keeping fast in-process notifications (`revalidateTag`, WebSocket broadcast) in `createRunner` `effects` handlers.
 
-Key each outbox row on the entity key, the token that the write replaced (`input.token`) and `intent.id`, with an injective encoding of the whole tuple, for example `JSON.stringify([key, token, intent.id])` where the key and the token are strings. An adapter with another key or token type maps each to a string that it never reuses for another value. The key is the same for each delivery of one commit and different for two commits only when the adapter never reuses a token for an entity: a version column that only goes up does this. Each `effects` handler gets the same `intent` and `token`, so it can use the same key. [docs/api.md](./api.md#an-outbox-in-the-same-write-intents-in-compareandset) shows a worked example.
+Key each outbox row on the entity key, the token that the write replaced (`input.token`) and `intent.id`, with an injective encoding of the whole tuple, for example `JSON.stringify([key, token, intent.id])` where the key and the token are strings. An adapter with another key or token type maps each to a string that it never reuses for another value. The key is the same for each delivery of one commit and different for two commits only when the adapter never reuses a token for an entity: a version column that only goes up does this. Each `effects` handler gets the same `intent` and `token`, so it can use the same key. When two machines share an outbox or a downstream service, put the machine name in the entity key too: two machines can reach the same rule id, such as `PENDING:APPROVE:0#0`, at the same token. [docs/api.md](./api.md#an-outbox-in-the-same-write-intents-in-compareandset) shows a worked example.
 
 A row whose stored status the machine does not declare makes `dispatch` reject with `UnknownStateError`, with no write and no effect: keep legacy states in `transitions` during a migration (Pattern 6).
 
@@ -563,7 +563,8 @@ interface WorkflowRunReceipt {
   stepId: string;
   version: number;
   effects: readonly WorkflowEffect[];
-  intentIds: readonly string[];
+  /** Absent on a receipt that the 0.1.x recipe stored before the upgrade. */
+  intentIds?: readonly string[];
 }
 
 interface WorkflowRunRow {
@@ -643,10 +644,13 @@ export async function executeWorkflowSteps(
     };
   });
 
-  for (const intentId of receipt.intentIds) {
+  // A receipt stored by the 0.1.x recipe has no intent ids: its effect tags take their place.
+  for (const intentId of receipt.intentIds ?? receipt.effects) {
     await step.run(`effect-${intentId}-${receipt.version}`, async () => {
-      // Key downstream calls by (key.id, version, intent id): two effects with one tag stay apart.
-      return JSON.stringify([key.id, String(receipt.version), intentId]);
+      // Key downstream calls by the whole entity key, the commit and the intent id: two effects
+      // with one tag stay apart, and so do two tenants. The committed version names one commit
+      // as the replaced token does, because the version only goes up by one.
+      return JSON.stringify([key.tenantId, key.id, String(receipt.version), intentId]);
     });
   }
 }

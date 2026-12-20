@@ -239,6 +239,8 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
         error: "forged-err",
         effect: "forged-eff",
         organizationId: "forged-org",
+        rule: "forged-rule",
+        branch: "forged-branch",
         safeId: "entity-7",
       }),
     });
@@ -265,6 +267,9 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     expect(loggedMeta[0]?.error).toBeUndefined();
     expect(loggedMeta[0]?.effect).toBeUndefined();
     expect(loggedMeta[0]?.organizationId).toBeUndefined();
+    // FSM-10 R6: the commit record has no runner `branch`, so only the filter keeps it out.
+    expect(loggedMeta[0]?.branch).toBeUndefined();
+    expect(loggedMeta[0]?.rule).toBe("A:GO:0");
 
     // Prototype-mutated Array and Proxy-wrapped Array returned from correlate() are rejected as non-record returns
     const protoArray = Object.setPrototypeOf(["r-1", "tok"], Object.prototype);

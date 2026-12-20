@@ -34,8 +34,9 @@ data.
 | `GUARD_FAULT` | A guard threw, or returned a value that is not a boolean. No later branch runs. The result holds `cause`, `rule` and `branch`. | `GuardFaultError` |
 | `GUARD_BLOCKED` | Each branch has a guard and each guard returned `false`. The result lists the `refused` rules. | `GuardBlockedError` |
 
-The core checks in this order: state, event, edge, payload, guards. A success, an edge without a
-payload problem and a guard refusal return one frozen object per branch or cell on every call. An
+The core checks in this order: state, event, edge, payload, guards. A success returns one frozen
+object per branch, and a `NO_TRANSITION`, `MISSING_PAYLOAD` or `GUARD_BLOCKED` result returns one
+frozen object per cell, the same object on every call. An
 `UNKNOWN_STATE`, `UNKNOWN_EVENT` or `GUARD_FAULT` result is built per call and frozen at its top
 level; its `cause` is the thrown value itself.
 
@@ -47,8 +48,8 @@ rule id when you reorder the branches. The same rule shows on successes, on `GUA
 `refused`, on `inspectGraph` edges, on `dispatch` results and in the `Transition committed` log.
 
 **Effect intents.** List an effect as a tag, or as `{ type, data }` with plain data (strings,
-finite numbers, booleans, `null`, dense arrays and plain objects of these). `defineMachine` copies
-the data and freezes the copy. A success keeps `effects` as the list of tags and adds `intents`:
+finite numbers, booleans, `null`, dense arrays and plain objects of these, at most `64` levels
+deep, with no cycle). `defineMachine` copies the data and freezes the copy. A success keeps `effects` as the list of tags and adds `intents`:
 one `{ type, id, data? }` per entry, where `id` is `<rule>#<position>`. The runner passes
 `intents` to `compareAndSet`, so the adapter can write an outbox in the same transaction, and
 calls each handler once per intent with its `intent` and the `token` that the write replaced.
@@ -56,6 +57,8 @@ calls each handler once per intent with its `intent` and the `token` that the wr
 The examples below use one order and payment machine. They come from
 [`examples/order-workflow.ts`](./examples/order-workflow.ts), which the test suite runs. Apps
 import from `@braingrid/brainfsm` and `@braingrid/brainfsm/runner`.
+
+<!-- example: order machine -->
 
 ```ts
 export const orderMachine = defineMachine({
@@ -214,32 +217,34 @@ as the adapter never reuses a token for an entity.
 
 ```ts
 const adapter = {
-  async load(orderId: string) {
-    const row = db.orders.get(orderId);
+  async load(key: OrderKey) {
+    const row = db.orders.get(rowId(key));
     return row ? { state: row.status, ctx: row.order, token: String(row.version), row } : null;
   },
   async compareAndSet(input: {
-    key: string;
+    key: OrderKey;
     from: OrderState;
     to: OrderState;
     token: string | undefined;
     intents: readonly { type: string; id: string; data?: unknown }[];
   }) {
     // One transaction: the status write and the outbox rows commit together, or neither does.
-    const row = db.orders.get(input.key);
+    const row = db.orders.get(rowId(input.key));
     if (!row || row.status !== input.from || String(row.version) !== input.token) {
       return { applied: false as const };
     }
     const next = { ...row, status: input.to, version: row.version + 1 };
-    db.orders.set(input.key, next);
+    db.orders.set(rowId(input.key), next);
     for (const intent of input.intents) {
-      // The same key for each delivery of one commit: an injective encoding of the tuple.
-      db.outbox.set(JSON.stringify([input.key, input.token, intent.id]), intent);
+      // The same key for each delivery of one commit: an injective encoding of the whole tuple,
+      // tenant included.
+      const { tenantId, orderId } = input.key;
+      db.outbox.set(JSON.stringify([tenantId, orderId, input.token, intent.id]), intent);
     }
     return { applied: true as const, row: next };
   },
 };
-// outbox key: ["order-17","3","PLACED:PAY:card#0"]
+// outbox key: ["kernos","order-17","3","PLACED:PAY:card#0"]
 ```
 
 ### Each handler gets its intent and the token (`intent`, `token`)
@@ -265,9 +270,13 @@ const runner = createRunner(orderMachine, {
 <!-- example: dispatch rule and intents -->
 
 ```ts
-export const dispatched = await runner.dispatch("order-17", "PAY", {
-  payload: { method: "card", authorization: "approved" },
-});
+export const dispatched = await runner.dispatch(
+  { tenantId: "kernos", orderId: "order-17" },
+  "PAY",
+  {
+    payload: { method: "card", authorization: "approved" },
+  },
+);
 // dispatched: { ok: true, to: "PAID", rule: "PLACED:PAY:card", intents: [{ type: "SEND_RECEIPT", ... }] }
 ```
 
@@ -276,8 +285,12 @@ export const dispatched = await runner.dispatch("order-17", "PAY", {
 <!-- example: dispatch refused -->
 
 ```ts
-export const dispatchDeclined = await runner.dispatch("order-18", "PAY", {
-  payload: { method: "card", authorization: "declined" },
-});
+export const dispatchDeclined = await runner.dispatch(
+  { tenantId: "kernos", orderId: "order-18" },
+  "PAY",
+  {
+    payload: { method: "card", authorization: "declined" },
+  },
+);
 // dispatchDeclined: { ok: false, reason: "GUARD_BLOCKED", refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"] }
 ```

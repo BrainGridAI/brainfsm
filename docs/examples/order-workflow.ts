@@ -36,6 +36,7 @@ const cardApproved = (payment: Payment): boolean => {
   return payment.authorization === "approved";
 };
 
+// #region order machine
 export const orderMachine = defineMachine({
   name: "order",
   context: context<Order>(),
@@ -64,6 +65,7 @@ export const orderMachine = defineMachine({
     CANCELLED: {},
   },
 });
+// #endregion
 
 const order: Order = { orderId: "order-17", creditApproved: false };
 
@@ -146,40 +148,54 @@ export const paidByCard = inspectGraph(orderMachine).edges.find(
 // paidByCard: { from: "PLACED", to: "PAID", event: "PAY", rule: "PLACED:PAY:card", ... }
 // #endregion
 
-/** One order row and its outbox, kept in memory in place of a database for this example. */
+/** A row is found by its tenant and its order id, never by the order id alone. */
+interface OrderKey {
+  readonly tenantId: string;
+  readonly orderId: string;
+}
+const rowId = (key: OrderKey) => JSON.stringify([key.tenantId, key.orderId]);
+
+/** The order rows and their outbox, kept in memory in place of a database for this example. */
 const db = {
-  orders: new Map([["order-17", { status: "PLACED" as OrderState, version: 3, order }]]),
+  orders: new Map([
+    [
+      rowId({ tenantId: "kernos", orderId: "order-17" }),
+      { status: "PLACED" as OrderState, version: 3, order },
+    ],
+  ]),
   outbox: new Map<string, { type: string; id: string; data?: unknown }>(),
 };
 
 // #region intents in compareAndSet
 const adapter = {
-  async load(orderId: string) {
-    const row = db.orders.get(orderId);
+  async load(key: OrderKey) {
+    const row = db.orders.get(rowId(key));
     return row ? { state: row.status, ctx: row.order, token: String(row.version), row } : null;
   },
   async compareAndSet(input: {
-    key: string;
+    key: OrderKey;
     from: OrderState;
     to: OrderState;
     token: string | undefined;
     intents: readonly { type: string; id: string; data?: unknown }[];
   }) {
     // One transaction: the status write and the outbox rows commit together, or neither does.
-    const row = db.orders.get(input.key);
+    const row = db.orders.get(rowId(input.key));
     if (!row || row.status !== input.from || String(row.version) !== input.token) {
       return { applied: false as const };
     }
     const next = { ...row, status: input.to, version: row.version + 1 };
-    db.orders.set(input.key, next);
+    db.orders.set(rowId(input.key), next);
     for (const intent of input.intents) {
-      // The same key for each delivery of one commit: an injective encoding of the tuple.
-      db.outbox.set(JSON.stringify([input.key, input.token, intent.id]), intent);
+      // The same key for each delivery of one commit: an injective encoding of the whole tuple,
+      // tenant included.
+      const { tenantId, orderId } = input.key;
+      db.outbox.set(JSON.stringify([tenantId, orderId, input.token, intent.id]), intent);
     }
     return { applied: true as const, row: next };
   },
 };
-// outbox key: ["order-17","3","PLACED:PAY:card#0"]
+// outbox key: ["kernos","order-17","3","PLACED:PAY:card#0"]
 // #endregion
 
 // #region handler intent and token
@@ -197,24 +213,32 @@ const runner = createRunner(orderMachine, {
 // #endregion
 
 // #region dispatch rule and intents
-export const dispatched = await runner.dispatch("order-17", "PAY", {
-  payload: { method: "card", authorization: "approved" },
-});
+export const dispatched = await runner.dispatch(
+  { tenantId: "kernos", orderId: "order-17" },
+  "PAY",
+  {
+    payload: { method: "card", authorization: "approved" },
+  },
+);
 // dispatched: { ok: true, to: "PAID", rule: "PLACED:PAY:card", intents: [{ type: "SEND_RECEIPT", ... }] }
 // #endregion
 
 export const outboxKeys = [...db.outbox.keys()];
 
-db.orders.set("order-18", {
+db.orders.set(rowId({ tenantId: "kernos", orderId: "order-18" }), {
   status: "PLACED",
   version: 1,
   order: { ...order, orderId: "order-18" },
 });
 
 // #region dispatch refused
-export const dispatchDeclined = await runner.dispatch("order-18", "PAY", {
-  payload: { method: "card", authorization: "declined" },
-});
+export const dispatchDeclined = await runner.dispatch(
+  { tenantId: "kernos", orderId: "order-18" },
+  "PAY",
+  {
+    payload: { method: "card", authorization: "declined" },
+  },
+);
 // dispatchDeclined: { ok: false, reason: "GUARD_BLOCKED", refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"] }
 // #endregion
 

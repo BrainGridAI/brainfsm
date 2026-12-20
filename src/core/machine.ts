@@ -55,29 +55,43 @@ const OBJ_PROTO = Object.prototype;
 
 /**
  * Returns a deep-frozen copy of plain data, or throws `bad`. Each property is read one time, as
- * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, a value
- * that is not finite, or an object that is not plain is refused. A value may repeat (no cycle).
+ * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, nesting
+ * deeper than `MAX_DATA_DEPTH`, a value that is not finite, a non-enumerable object property, or
+ * an object that is not plain is refused. A value may repeat (no cycle): it is copied one time.
  */
-const plainCopy = (v: unknown, bad: () => Error, path: unknown[] = []): unknown => {
+const MAX_DATA_DEPTH = 64;
+const plainCopy = (
+  v: unknown,
+  bad: () => Error,
+  path: unknown[] = [],
+  done = new Map<unknown, unknown>(),
+): unknown => {
   if (v === null || typeof v === "string" || typeof v === "boolean") return v;
   if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (!v || typeof v !== "object" || path.includes(v)) throw bad();
+  if (done.has(v)) return done.get(v);
+  if (!v || typeof v !== "object" || path.includes(v) || path.length >= MAX_DATA_DEPTH) {
+    throw bad();
+  }
   const isArr = Array.isArray(v);
   const keys = Reflect.ownKeys(v);
   const p = proto(v);
   if (
-    isArr ? p !== Array.prototype || keys.length !== v.length + 1 : p !== OBJ_PROTO && p !== null
+    isArr
+      ? (p !== null && !Array.isArray(p)) || keys.length !== v.length + 1
+      : p !== OBJ_PROTO && p !== null
   ) {
     throw bad();
   }
   path.push(v);
   const entries = (isArr ? keys.slice(0, -1) : keys).map((k, i) => {
     const d = gpd(v, isArr ? i : k);
-    if (typeof k === "symbol" || !d || !("value" in d) || !d.enumerable) throw bad();
-    return [k, plainCopy(d.value, bad, path)] as const;
+    if (typeof k === "symbol" || !d || !("value" in d) || (!isArr && !d.enumerable)) throw bad();
+    return [k, plainCopy(d.value, bad, path, done)] as const;
   });
   path.pop();
-  return freeze(isArr ? entries.map((e) => e[1]) : Object.fromEntries(entries));
+  const copy = freeze(isArr ? entries.map((e) => e[1]) : Object.fromEntries(entries));
+  done.set(v, copy);
+  return copy;
 };
 const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
 
@@ -184,33 +198,27 @@ export function defineMachine<
       freeze({ ok: false as const, from, event, reason: "NO_TRANSITION" as const });
     const rawEdges: InternalEdgeDescriptor[] = [];
 
-    const install = (
-      fromState: string,
-      sIdx: number,
-      eventName: string,
+    interface ParsedBranch {
+      readonly toState: State;
+      readonly id: string | undefined;
+      readonly guard: CompiledBranch<State, Event, Ctx, Effect>["guard"];
+      readonly entries: readonly { readonly type: Effect; readonly data: unknown }[];
+    }
+    const parsedLists = new Map<unknown, readonly ParsedBranch[]>();
+    const parseBranches = (
       rawBranches: unknown,
-      shared: boolean,
-    ) => {
-      const eIdx = eventLookup[eventName];
-      if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
-      if (rawBranches === undefined) return;
-      if (terminalSet.has(fromState)) {
-        throw fail(`terminal "${fromState}" has "${eventName}"`);
-      }
+      fromState: string,
+      eventName: string,
+    ): readonly ParsedBranch[] => {
       const branchSnap = snapArr(rawBranches);
       if (!branchSnap?.length) {
         throw fail(`empty "${fromState}"."${eventName}"`);
       }
-      const cellIdx = sIdx * E + eIdx;
-      if (cells[cellIdx] !== undefined) {
-        throw fail(`duplicate "${fromState}"."${eventName}"`);
-      }
-
       const ids = new Set<string>();
-      const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
+      return branchSnap.map((rawBranch, branchIndex) => {
         const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
         const toState = reqState(own(rawBranch, "to"), loc);
-        const idDesc = Object.getOwnPropertyDescriptor(rawBranch, "id");
+        const idDesc = gpd(rawBranch, "id");
         const id: unknown = idDesc?.value;
         if (
           (idDesc && !("value" in idDesc)) ||
@@ -219,7 +227,6 @@ export function defineMachine<
           throw inv(`id on ${loc}`);
         }
         if (id) ids.add(id);
-        const rule = `${esc(fromState)}:${esc(eventName)}:${id ?? branchIndex}`;
         const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
           rawBranch,
           "guard",
@@ -233,7 +240,7 @@ export function defineMachine<
         if (!snap) throw badEffect();
         // A string entry is `{ type }`. An object entry is read through its own data properties
         // `type` and `data`, one time each, and its data is copied and deeply frozen.
-        const intents = snap.map((entry, pos) => {
+        const entries = snap.map((entry) => {
           let type = entry;
           let data: unknown;
           if (typeof entry !== "string") {
@@ -251,9 +258,42 @@ export function defineMachine<
             type = t.value;
             data = d?.value === undefined ? undefined : plainCopy(d.value, badEffect);
           }
-          const id = `${rule}#${pos}`;
+          return { type: type as Effect, data };
+        });
+        return { toState, id: id as string | undefined, guard: rawGuard ?? null, entries };
+      });
+    };
+
+    const install = (
+      fromState: string,
+      sIdx: number,
+      eventName: string,
+      rawBranches: unknown,
+      shared: boolean,
+    ) => {
+      const eIdx = eventLookup[eventName];
+      if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
+      if (rawBranches === undefined) return;
+      if (terminalSet.has(fromState)) {
+        throw fail(`terminal "${fromState}" has "${eventName}"`);
+      }
+      // A declaration is read one time: a shared block reuses it for each source state.
+      let parsed = parsedLists.get(rawBranches);
+      if (!parsed) {
+        parsed = parseBranches(rawBranches, fromState, eventName);
+        parsedLists.set(rawBranches, parsed);
+      }
+      const cellIdx = sIdx * E + eIdx;
+      if (cells[cellIdx] !== undefined) {
+        throw fail(`duplicate "${fromState}"."${eventName}"`);
+      }
+
+      const compiledBranches = parsed.map(({ toState, id, guard, entries }, branchIndex) => {
+        const rule = `${esc(fromState)}:${esc(eventName)}:${id ?? branchIndex}`;
+        const intents = entries.map(({ type, data }, pos) => {
+          const intentId = `${rule}#${pos}`;
           return freeze(
-            data === undefined ? { type, id } : { type, id, data },
+            data === undefined ? { type, id: intentId } : { type, id: intentId, data },
           ) as EffectIntent<Effect>;
         });
         const effects = freeze(intents.map((i) => i.type));
@@ -266,7 +306,6 @@ export function defineMachine<
           rule,
           intents: freeze(intents),
         });
-        const guard = rawGuard ?? null;
         rawEdges.push(
           freeze({
             from: fromState,
@@ -305,20 +344,30 @@ export function defineMachine<
       cells[cellIdx] = freeze(compiledBranches);
     };
 
-    const installMap = (sName: string, rawMap: unknown, shared: boolean) => {
-      if (!isObj(rawMap)) throw inv(shared ? "shared" : `state "${sName}"`);
+    const readMap = (rawMap: unknown, at: string) => {
+      if (!isObj(rawMap)) throw inv(at);
+      return Object.keys(rawMap).map((evName) => [evName, own(rawMap, evName)] as const);
+    };
+    const installMap = (
+      sName: string,
+      entries: (readonly [string, unknown])[],
+      shared: boolean,
+    ) => {
       const sIdx = stateLookup[sName] as number;
-      for (const evName of Object.keys(rawMap))
-        install(sName, sIdx, evName, own(rawMap, evName), shared);
+      for (const [evName, rawBranches] of entries)
+        install(sName, sIdx, evName, rawBranches, shared);
     };
 
-    for (const sName of stateList) installMap(sName, own(rawTransitions, sName), false);
+    for (const sName of stateList) {
+      installMap(sName, readMap(own(rawTransitions, sName), `state "${sName}"`), false);
+    }
 
     for (const block of optArr("shared")) {
       const fromSnap = snapArr(own(block, "from"));
       const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, true);
+      const onEntries = readMap(rawOn, "shared");
+      for (const f of fromSnap) installMap(reqState(f, "shared"), onEntries, true);
     }
 
     const staticValidEvents = stateList.map((sName, s) =>

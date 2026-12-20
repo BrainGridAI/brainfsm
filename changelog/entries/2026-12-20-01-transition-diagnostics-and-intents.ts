@@ -23,7 +23,7 @@ export default {
     },
     {
       title: "Breaking for exhaustive `switch` statements, fixtures and branch `id` fields",
-      body: "`TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have new members, results and `inspectGraph` edges have new fields, and `TransitionBranch.effects` accepts objects. `defineMachine` now checks a branch `id`, and the scanner refuses a `correlate` that returns `rule` or `branch`.",
+      body: "`TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have new members, results and `inspectGraph` edges have new fields, and `TransitionBranch.effects` accepts objects. `defineMachine` now checks a branch `id`, the scanner refuses a `correlate` that returns `rule` or `branch`, and the runner drops those two keys from the correlation fields of its log records.",
     },
     {
       title: "Name a branch with `id`",

@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   defineMachine,
@@ -605,21 +606,32 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   const getterArray = [0];
   Object.defineProperty(getterArray, 0, { get: () => 1, enumerable: true });
   const extraArray = Object.assign([1, 2], { extra: 3 });
-  let reads = 0;
-  const typeGetter = Object.defineProperty({}, "type", {
-    enumerable: true,
-    get: () => {
-      reads += 1;
-      return "SAVE";
-    },
-  });
-  const dataGetter = Object.defineProperty({ type: "SAVE" }, "data", {
-    enumerable: true,
-    get: () => {
-      reads += 1;
-      return {};
-    },
-  });
+  const symbolArray = Object.assign([1], { [Symbol("k")]: 1 });
+  /** Nests `depth` arrays: depth 1 is `[0]`. */
+  const nest = (depth: number): unknown => {
+    let v: unknown = 0;
+    for (let i = 0; i < depth; i += 1) v = [v];
+    return v;
+  };
+  const accessorEntries = () => {
+    const counter = { reads: 0 };
+    const typeGetter = Object.defineProperty({}, "type", {
+      enumerable: true,
+      get: () => {
+        counter.reads += 1;
+        return "SAVE";
+      },
+    });
+    const dataGetter = Object.defineProperty({ type: "SAVE" }, "data", {
+      enumerable: true,
+      get: () => {
+        counter.reads += 1;
+        return {};
+      },
+    });
+    return { counter, typeGetter, dataGetter };
+  };
+  const { typeGetter, dataGetter } = accessorEntries();
   const inheritedType = Object.create({ type: "SAVE" });
   const inheritedData = Object.assign(Object.create(Object.create(null, { data: { value: {} } })), {
     type: "SAVE",
@@ -641,6 +653,9 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     ['{ type: "SAVE", data: an object with a symbol key }', { type: "SAVE", data: symbolData }],
     ['{ type: "SAVE", data: an array with a getter at 0 }', { type: "SAVE", data: getterArray }],
     ['{ type: "SAVE", data: an array with an extra key }', { type: "SAVE", data: extraArray }],
+    ['{ type: "SAVE", data: an array with a symbol key }', { type: "SAVE", data: symbolArray }],
+    ['{ type: "SAVE", data: 65 nested arrays }', { type: "SAVE", data: nest(65) }],
+    ['{ type: "SAVE", data: 10,000 nested arrays }', { type: "SAVE", data: nest(10_000) }],
     ["an entry whose type is inherited, not own", inheritedType],
     ["an entry whose type is a getter", typeGetter],
     ["an entry whose data is a getter", dataGetter],
@@ -658,11 +673,14 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   }
 
   it("FSM-10 AC13: an accessor type or data is refused without a call", () => {
-    expect(reads).toBe(0);
+    const { counter, typeGetter: t, dataGetter: d } = accessorEntries();
+    expect(() => define(t)).toThrowError(InvalidMachineDefinitionError);
+    expect(() => define(d)).toThrowError(InvalidMachineDefinitionError);
+    expect(counter.reads).toBe(0);
   });
 
-  it("FSM-10 AC13: a shared value that is no cycle is accepted, as two frozen copies", () => {
-    const shared = { n: 1 };
+  it("FSM-10 AC13: a shared value that is no cycle is accepted, copied one time and deeply frozen", () => {
+    const shared = { n: 1, tags: ["x"] };
     const m = define({
       type: "SAVE",
       data: { a: shared, b: shared, list: [shared, null, "x", true] },
@@ -670,10 +688,81 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     const result = m.transition("A", "GO", {}, {});
     expect(result).toMatchObject({
       intents: [
-        { type: "SAVE", data: { a: { n: 1 }, b: { n: 1 }, list: [{ n: 1 }, null, "x", true] } },
+        {
+          type: "SAVE",
+          data: {
+            a: { n: 1, tags: ["x"] },
+            b: { n: 1, tags: ["x"] },
+            list: [{ n: 1, tags: ["x"] }, null, "x", true],
+          },
+        },
       ],
     });
+    const data = (result.ok ? result.intents[0]?.data : {}) as Record<string, unknown>;
+    const a = data.a as { tags: unknown[] };
+    expect(data.b).toBe(data.a);
+    expect((data.list as unknown[])[0]).toBe(data.a);
+    for (const part of [data, a, a.tags, data.list]) expect(Object.isFrozen(part)).toBe(true);
     expect(Object.isFrozen(shared)).toBe(false);
+  });
+
+  it("FSM-10 AC13: a value repeated at every level of 30 is copied 31 times, not 2^30", () => {
+    let data: Record<string, unknown> = { n: 0 };
+    for (let i = 0; i < 30; i += 1) data = { left: data, right: data };
+    const started = performance.now();
+    const m = define({ type: "SAVE", data });
+    expect(performance.now() - started).toBeLessThan(1_000);
+    const result = m.transition("A", "GO", {}, {});
+    const copy = result.ok ? (result.intents[0]?.data as Record<string, unknown>) : {};
+    expect(copy.left).toBe(copy.right);
+  });
+
+  it("FSM-10 AC13: 64 nested arrays are accepted, the limit below the refused 65", () => {
+    const result = define({ type: "SAVE", data: nest(64) }).transition("A", "GO", {}, {});
+    expect(result.ok).toBe(true);
+  });
+
+  it("FSM-10 AC13: arrays with a non-enumerable index, a null prototype or another realm are accepted", () => {
+    const hidden = Object.defineProperty([], 0, { value: 1 });
+    const bare = Object.setPrototypeOf([1, 2], null);
+    const foreign = runInNewContext("[3, [4]]") as unknown[];
+    expect(Object.getPrototypeOf(foreign)).not.toBe(Array.prototype);
+    for (const [data, copy] of [
+      [hidden, [1]],
+      [bare, [1, 2]],
+      [foreign, [3, [4]]],
+    ] as const) {
+      const result = define({ type: "SAVE", data }).transition("A", "GO", {}, {});
+      expect(result.ok && result.intents[0]?.data).toEqual(copy);
+      expect(Array.isArray(result.ok && result.intents[0]?.data)).toBe(true);
+    }
+  });
+
+  it("FSM-10 AC13: a shared block reads its branch id, effect type and data one time for all source states", () => {
+    const reads: Record<string, number> = {};
+    const count = <T extends object>(target: T): T =>
+      new Proxy(target, {
+        getOwnPropertyDescriptor(t, key) {
+          if (typeof key === "string") reads[key] = (reads[key] ?? 0) + 1;
+          return Reflect.getOwnPropertyDescriptor(t, key);
+        },
+      });
+    const entry = count({ type: "LOG", data: { level: "info" } });
+    const branch = count({ id: "stop", to: "C", effects: [entry] });
+    const m = defineMachine({
+      name: "probe",
+      events: { STOP: null },
+      initial: "A",
+      transitions: { A: {}, B: {}, C: {} },
+      shared: [{ from: ["A", "B"], on: { STOP: [branch as never] } }],
+    });
+    expect(reads).toMatchObject({ id: 1, type: 1, data: 1 });
+    for (const from of ["A", "B"] as const) {
+      expect(m.transition(from, "STOP", {})).toMatchObject({
+        rule: `${from}:STOP:stop`,
+        intents: [{ type: "LOG", id: `${from}:STOP:stop#0`, data: { level: "info" } }],
+      });
+    }
   });
 
   it("FSM-10 AC13: a null-prototype data object is accepted, and its __proto__ key stays data", () => {

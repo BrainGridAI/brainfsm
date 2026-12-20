@@ -6465,6 +6465,28 @@ describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the 
     expect(toMermaid(withId)).not.toContain("approve");
   });
 
+  const namespaceFile = (members: readonly string[]) =>
+    `import * as fsm from "@braingrid/brainfsm";\nexport const corr = (run: { id: string }) => ({ runId: run.id });\nexport const m = fsm.defineMachine({ name: "nsErrors", context: fsm.context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n${members.map((n, i) => `export const e${i} = fsm.${n};\n`).join("")}`;
+
+  it("FSM-10 AC21: the 4 new error classes read through a brainfsm namespace import pass the scanner", async () => {
+    const rootDir = makeFixtureDir({
+      "machine.ts": namespaceFile([
+        "GuardFaultError",
+        "MissingPayloadError",
+        "UnknownStateError",
+        "UnknownEventError",
+      ]),
+    });
+    await expect(assertCorrelatedMachines({ rootDir })).resolves.toEqual({
+      checkedFiles: 1,
+      checkedMachines: 1,
+    });
+    const control = makeFixtureDir({ "machine.ts": namespaceFile(["NotAnExportError"]) });
+    await expect(assertCorrelatedMachines({ rootDir: control })).rejects.toBeInstanceOf(
+      MachineCorrelationError,
+    );
+  });
+
   const fileWithKey = (key: string) =>
     `import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (run: { id: string; x: string }) => ({ runId: run.id, ${key}: run.x });\nexport const m = defineMachine({ name: "reservedKey", context: context<{ id: string; x: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
 
@@ -6472,7 +6494,8 @@ describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the 
     ["rule", "rule", "rule"],
     ["branch", "branch", "branch"],
     ["runId2", "runId2", null],
-    ['the computed key ["rule"]', '["rule"]', "rule"],
+    // A computed key is refused whatever its name, so `["rule"]` cannot reach the log either.
+    ['the computed key ["rule"]', '["rule"]', "computed property key refused"],
   ] as const) {
     it(`FSM-10 AC21: a correlate key ${label} ${refusedName ? "is refused" : "passes"}`, async () => {
       const rootDir = makeFixtureDir({ "machine.ts": fileWithKey(key) });
@@ -6486,8 +6509,9 @@ describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the 
         (e: unknown) => e,
       );
       expect(err).toBeInstanceOf(MachineCorrelationError);
-      if (key.startsWith("[")) return;
-      expect((err as MachineCorrelationError).message).toContain(`"${refusedName}"`);
+      expect((err as MachineCorrelationError).message).toContain(
+        key.startsWith("[") ? refusedName : `"${refusedName}"`,
+      );
     });
   }
 });

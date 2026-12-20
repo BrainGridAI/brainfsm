@@ -685,7 +685,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       }),
     ).toThrowError(InvalidMachineDefinitionError);
 
-    // Non-boolean / async Promise-returning guard passed via cast fails closed as GUARD_BLOCKED
+    // Non-boolean / async Promise-returning guard passed via cast fails closed as GUARD_FAULT
     const asyncGuardMachine = defineMachine({
       name: "asyncGuard",
       events: { GO: null },
