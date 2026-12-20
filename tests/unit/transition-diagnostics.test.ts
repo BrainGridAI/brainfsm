@@ -654,8 +654,6 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     ['{ type: "SAVE", data: an array with a getter at 0 }', { type: "SAVE", data: getterArray }],
     ['{ type: "SAVE", data: an array with an extra key }', { type: "SAVE", data: extraArray }],
     ['{ type: "SAVE", data: an array with a symbol key }', { type: "SAVE", data: symbolArray }],
-    ['{ type: "SAVE", data: 65 nested arrays }', { type: "SAVE", data: nest(65) }],
-    ['{ type: "SAVE", data: 10,000 nested arrays }', { type: "SAVE", data: nest(10_000) }],
     ["an entry whose type is inherited, not own", inheritedType],
     ["an entry whose type is a getter", typeGetter],
     ["an entry whose data is a getter", dataGetter],
@@ -717,9 +715,16 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(copy.left).toBe(copy.right);
   });
 
-  it("FSM-10 AC13: 64 nested arrays are accepted, the limit below the refused 65", () => {
-    const result = define({ type: "SAVE", data: nest(64) }).transition("A", "GO", {}, {});
-    expect(result.ok).toBe(true);
+  it("FSM-10 AC13: 10,000 nested arrays are accepted and copied deeply frozen, with no depth limit", () => {
+    const result = define({ type: "SAVE", data: nest(10_000) }).transition("A", "GO", {}, {});
+    let level = result.ok ? result.intents[0]?.data : undefined;
+    let depth = 0;
+    while (Array.isArray(level)) {
+      expect(Object.isFrozen(level)).toBe(true);
+      level = level[0];
+      depth += 1;
+    }
+    expect([depth, level]).toEqual([10_000, 0]);
   });
 
   it("FSM-10 AC13: arrays with a non-enumerable index, a null or other prototype, or another realm are accepted", () => {

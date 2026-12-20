@@ -22,6 +22,8 @@ import type {
 } from "./types.js";
 
 const freeze = Object.freeze;
+const gpd = Object.getOwnPropertyDescriptor;
+const proto = Object.getPrototypeOf;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const defSym = <T extends object>(o: T, value: unknown): T =>
   Object.defineProperty(o, INTERNAL_SYMBOL, { value });
@@ -35,7 +37,7 @@ try {
   const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
   REGISTRY = gDesc && !(gDesc.writable || gDesc.configurable) ? gDesc.value : 0;
 } catch {}
-if (!(REGISTRY instanceof WeakSet) || Object.getPrototypeOf(REGISTRY) !== WeakSet.prototype) {
+if (!(REGISTRY instanceof WeakSet) || proto(REGISTRY) !== WeakSet.prototype) {
   REGISTRY = new WeakSet();
   try {
     defSym(globalThis, REGISTRY);
@@ -49,54 +51,52 @@ const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
 const ID_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
-const gpd = Object.getOwnPropertyDescriptor;
-const proto = Object.getPrototypeOf;
 const OBJ_PROTO = Object.prototype;
 
 /**
  * Returns a deep-frozen copy of plain data, or throws `bad`. Each property is read one time, as
- * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, nesting
- * deeper than `MAX_DATA_DEPTH`, a value that is not finite, a non-enumerable object property, or
- * an object that is not plain is refused. An array may have any prototype: its copy is a plain
- * array. A value may repeat (no cycle): it is copied one time.
+ * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, a value
+ * that is not finite, a non-enumerable object property, or an object that is not plain is
+ * refused. An array may have any prototype: its copy is a plain array. A value may repeat (no
+ * cycle): it is copied one time. The walk keeps its own stack, so any depth of data is copied.
  */
-const MAX_DATA_DEPTH = 64;
-const plainCopy = (
-  v: unknown,
-  bad: () => Error,
-  path: unknown[] = [],
-  done = new Map<unknown, unknown>(),
-): unknown => {
-  if (v === null || typeof v === "string" || typeof v === "boolean") return v;
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (done.has(v)) return done.get(v);
-  if (!v || typeof v !== "object" || path.includes(v) || path.length >= MAX_DATA_DEPTH) {
-    throw bad();
+const plainCopy = (root: unknown, bad: () => Error): unknown => {
+  // 0 marks an object on the open path (seen again, it is a cycle); a frozen copy marks a done one.
+  const seen = new Map<unknown, unknown>();
+  // A frame with entries closes its object; a frame of one value opens it.
+  const stack: [unknown, [PropertyKey, unknown][]?][] = [[root]];
+  while (stack.length) {
+    const [v, entries] = stack.pop() as [unknown, [PropertyKey, unknown][]?];
+    if (entries) {
+      const copied = entries.map(([k, x]) => [k, seen.get(x) ?? x] as const);
+      seen.set(v, freeze(Array.isArray(v) ? copied.map((e) => e[1]) : Object.fromEntries(copied)));
+      continue;
+    }
+    const done = v === null || typeof v === "string" || typeof v === "boolean";
+    if (done || Number.isFinite(v) || seen.get(v)) continue;
+    if (typeof v !== "object" || seen.has(v)) throw bad();
+    const isArr = Array.isArray(v);
+    const names = Reflect.ownKeys(v);
+    const p = proto(v);
+    if (isArr ? names.length !== v.length + 1 : p !== OBJ_PROTO && p !== null) throw bad();
+    const fields = (isArr ? names.slice(0, -1) : names).map((k, i): [PropertyKey, unknown] => {
+      const d = gpd(v, isArr ? i : k);
+      if (typeof k === "symbol" || !d || !("value" in d) || (!isArr && !d.enumerable)) throw bad();
+      return [k, d.value];
+    });
+    seen.set(v, 0);
+    stack.push([v, fields]);
+    for (const [, x] of fields) stack.push([x]);
   }
-  const isArr = Array.isArray(v);
-  const keys = Reflect.ownKeys(v);
-  const p = proto(v);
-  if (isArr ? keys.length !== v.length + 1 : p !== OBJ_PROTO && p !== null) {
-    throw bad();
-  }
-  path.push(v);
-  const entries = (isArr ? keys.slice(0, -1) : keys).map((k, i) => {
-    const d = gpd(v, isArr ? i : k);
-    if (typeof k === "symbol" || !d || !("value" in d) || (!isArr && !d.enumerable)) throw bad();
-    return [k, plainCopy(d.value, bad, path, done)] as const;
-  });
-  path.pop();
-  const copy = freeze(isArr ? entries.map((e) => e[1]) : Object.fromEntries(entries));
-  done.set(v, copy);
-  return copy;
+  return seen.get(root) ?? root;
 };
 const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
 
 export const q = (v: unknown): void => {
   try {
-    for (let o = v as object | null, n = 16; o; o = Object.getPrototypeOf(o)) {
+    for (let o = v as object | null, n = 16; o; o = proto(o)) {
       if (!n--) return;
-      const d = Object.getOwnPropertyDescriptor(o, "constructor");
+      const d = gpd(o, "constructor");
       if (d) {
         if (d.get) return;
         break;
@@ -191,16 +191,22 @@ export function defineMachine<
     const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
     const failCells: Array<TransitionFailure<State, Event> | undefined> = [];
     const missCells: Array<TransitionFailure<State, Event> | undefined> = [];
-    const failSingle = <Ev extends Event>(from: State, event: Ev): TransitionFailure<State, Ev> =>
-      freeze({ ok: false as const, from, event, reason: "NO_TRANSITION" as const });
+    /** A frozen failure result; each call site's result type names its exact shape. */
+    const failure = (
+      from: unknown,
+      event: unknown,
+      reason: TransitionFailure<State, Event>["reason"],
+      more?: object,
+    ): never => freeze({ ok: false, from, event, reason, ...more }) as never;
     const rawEdges: InternalEdgeDescriptor[] = [];
 
-    interface ParsedBranch {
-      readonly toState: State;
-      readonly id: string | undefined;
-      readonly guard: CompiledBranch<State, Event, Ctx, Effect>["guard"];
-      readonly entries: readonly { readonly type: Effect; readonly data: unknown }[];
-    }
+    /** A branch read one time: its target, its id, its guard, and each effect as [type, data]. */
+    type ParsedBranch = readonly [
+      toState: State,
+      id: string | undefined,
+      guard: CompiledBranch<State, Event, Ctx, Effect>["guard"],
+      entries: readonly (readonly [type: Effect, data: unknown])[],
+    ];
     const parsedLists = new Map<unknown, readonly ParsedBranch[]>();
     const parseBranches = (
       rawBranches: unknown,
@@ -255,9 +261,9 @@ export function defineMachine<
             type = t.value;
             data = d?.value === undefined ? undefined : plainCopy(d.value, badEffect);
           }
-          return { type: type as Effect, data };
+          return [type as Effect, data] as const;
         });
-        return { toState, id: id as string | undefined, guard: rawGuard ?? null, entries };
+        return [toState, id as string | undefined, rawGuard ?? null, entries] as const;
       });
     };
 
@@ -285,9 +291,9 @@ export function defineMachine<
         throw fail(`duplicate "${fromState}"."${eventName}"`);
       }
 
-      const compiledBranches = parsed.map(({ toState, id, guard, entries }, branchIndex) => {
+      const compiledBranches = parsed.map(([toState, id, guard, entries], branchIndex) => {
         const rule = `${esc(fromState)}:${esc(eventName)}:${id ?? branchIndex}`;
-        const intents = entries.map(({ type, data }, pos) => {
+        const intents = entries.map(([type, data], pos) => {
           const intentId = `${rule}#${pos}`;
           return freeze(
             data === undefined ? { type, id: intentId } : { type, id: intentId, data },
@@ -323,20 +329,11 @@ export function defineMachine<
         compiledBranches.length === 1 && firstBranch?.guard === null
           ? firstBranch.result
           : undefined;
-      failCells[cellIdx] = freeze({
-        ok: false as const,
-        from: fromState as State,
-        event: eventName as Event,
-        reason: "GUARD_BLOCKED" as const,
+      failCells[cellIdx] = failure(fromState, eventName, "GUARD_BLOCKED", {
         refused: freeze(compiledBranches.map((b) => b.result.rule)),
       });
       if (eventRequiresPayload[eIdx]) {
-        missCells[cellIdx] = freeze({
-          ok: false as const,
-          from: fromState as State,
-          event: eventName as Event,
-          reason: "MISSING_PAYLOAD" as const,
-        });
+        missCells[cellIdx] = failure(fromState, eventName, "MISSING_PAYLOAD");
       }
       cells[cellIdx] = freeze(compiledBranches);
     };
@@ -372,7 +369,7 @@ export function defineMachine<
         eventList.filter((evName, e) => {
           const idx = s * E + e;
           if (cells[idx] !== undefined) return true;
-          failCells[idx] = failSingle(sName, evName);
+          failCells[idx] = failure(sName, evName, "NO_TRANSITION");
           return false;
         }),
       ),
@@ -388,12 +385,7 @@ export function defineMachine<
       const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
       if (sIdx === undefined || eIdx === undefined) {
         // State first, then event. Built per call: the bad value is in it.
-        return freeze({
-          ok: false as const,
-          from: state,
-          event,
-          reason: sIdx === undefined ? ("UNKNOWN_STATE" as const) : ("UNKNOWN_EVENT" as const),
-        });
+        return failure(state, event, sIdx === undefined ? "UNKNOWN_STATE" : "UNKNOWN_EVENT");
       }
       const cellIdx = sIdx * E + eIdx;
       // A payload event called without its payload stops before any guard (edge, payload, guards).
@@ -419,15 +411,7 @@ export function defineMachine<
             }
           } catch (cause) {
             // Stop at the first fault: a later branch, guarded or not, never runs.
-            return freeze({
-              ok: false as const,
-              from: state,
-              event,
-              reason: "GUARD_FAULT" as const,
-              rule: b.result.rule,
-              branch,
-              cause,
-            });
+            return failure(state, event, "GUARD_FAULT", { rule: b.result.rule, branch, cause });
           }
         }
       }

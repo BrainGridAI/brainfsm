@@ -48,8 +48,8 @@ rule id when you reorder the branches. The same rule shows on successes, on `GUA
 `refused`, on `inspectGraph` edges, on `dispatch` results and in the `Transition committed` log.
 
 **Effect intents.** List an effect as a tag, or as `{ type, data }` with plain data (strings,
-finite numbers, booleans, `null`, dense arrays and plain objects of these, at most `64` levels
-deep, with no cycle). `defineMachine` copies the data and freezes the copy. A success keeps `effects` as the list of tags and adds `intents`:
+finite numbers, booleans, `null`, dense arrays and plain objects of these, with no cycle).
+`defineMachine` copies the data and freezes the copy. A success keeps `effects` as the list of tags and adds `intents`:
 one `{ type, id, data? }` per entry, where `id` is `<rule>#<position>`. The runner passes
 `intents` to `compareAndSet`, so the adapter can write an outbox in the same transaction, and
 calls each handler once per intent with its `intent` and the `token` that the write replaced.

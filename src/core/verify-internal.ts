@@ -9,15 +9,15 @@ import type {
 } from "./types.js";
 
 const freeze = Object.freeze;
+const gpd = Object.getOwnPropertyDescriptor;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const wsHas = WeakSet.prototype.has;
-const MACHINE_REGISTRY = Object.getOwnPropertyDescriptor(defineMachine, INTERNAL_SYMBOL)
-  ?.value as WeakSet<object>;
+const MACHINE_REGISTRY = gpd(defineMachine, INTERNAL_SYMBOL)?.value as WeakSet<object>;
 
 const safeFallbackName = (machine: unknown): string => {
   try {
     if (machine !== null && typeof machine === "object" && Object.hasOwn(machine, "name")) {
-      const desc = Object.getOwnPropertyDescriptor(machine, "name");
+      const desc = gpd(machine, "name");
       if (desc && "value" in desc && typeof desc.value === "string" && desc.value.trim()) {
         return desc.value;
       }
@@ -63,7 +63,7 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
     isBranded =
       machine !== null && typeof machine === "object" && wsHas.call(MACHINE_REGISTRY, machine);
     if (isBranded) {
-      internalDesc = Object.getOwnPropertyDescriptor(machine, INTERNAL_SYMBOL);
+      internalDesc = gpd(machine, INTERNAL_SYMBOL);
     }
   } catch {
     isBranded = false;
