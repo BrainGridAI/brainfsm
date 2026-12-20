@@ -58,6 +58,26 @@ describe("FSM-10 R1: a guard promise", () => {
       },
     ],
     [
+      "a null prototype and an own constructor getter that throws",
+      () => {
+        let calls = 0;
+        const promise = Promise.reject(new Error("guard"));
+        Object.setPrototypeOf(promise, null);
+        Object.defineProperty(promise, "constructor", {
+          configurable: true,
+          get: () => {
+            calls += 1;
+            throw new Error("oops");
+          },
+        });
+        return { promise, calls: () => calls };
+      },
+    ],
+    [
+      "a frozen native promise",
+      () => ({ promise: Object.freeze(Promise.reject(new Error("guard"))), calls: () => 0 }),
+    ],
+    [
       "a subclass whose species getter throws",
       () => ({ promise: BadSpecies.reject(new Error("guard")), calls: () => 0 }),
     ],
@@ -92,6 +112,17 @@ describe("FSM-10 R1: a guard promise", () => {
       }
     });
   }
+
+  it("FSM-10 AC1: a guard promise keeps its own constructor property as it was", () => {
+    const getter = () => Promise;
+    const promise = Promise.reject(new Error("guard"));
+    Object.defineProperty(promise, "constructor", { configurable: true, get: getter });
+    const before = Object.getOwnPropertyDescriptor(promise, "constructor");
+    const plain = Promise.reject(new Error("guard"));
+    for (const value of [promise, plain]) guardOn(value).transition("A", "GO", {});
+    expect(Object.getOwnPropertyDescriptor(promise, "constructor")).toEqual(before);
+    expect(Object.getOwnPropertyNames(plain)).toEqual([]);
+  });
 
   it("FSM-10 AC1: a guard that returns a plain object gives GUARD_FAULT and the object is not changed", () => {
     const value = { ok: 1 };

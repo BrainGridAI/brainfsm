@@ -95,17 +95,29 @@ const plainCopy = (root: unknown, bad: () => Error): unknown => {
 };
 const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
 
+/**
+ * Marks a promise handled and runs no getter of the caller's. `then` reads `constructor` and its
+ * species first, so an own `constructor` of Promise stands in while `then` attaches, and the old
+ * property comes back at once. A value that is no promise only gets its property back. If the
+ * stand-in cannot be set, a data `constructor` lets `then` run; a getter one is left alone.
+ */
 export const q = (v: unknown): void => {
   try {
-    for (let o = v as object | null, n = 16; o; o = proto(o)) {
-      if (!n--) return;
-      const d = gpd(o, "constructor");
-      if (d) {
-        if (d.get) return;
-        break;
-      }
+    const d = gpd(v as object, "constructor");
+    let set: unknown;
+    try {
+      set = Object.defineProperty(v, "constructor", { value: Promise, configurable: true });
+    } catch {
+      if (d?.get) return;
     }
-    pThen.call(v, 0 as never, () => {});
+    try {
+      pThen.call(v, 0 as never, () => {});
+    } finally {
+      set &&
+        (d
+          ? Object.defineProperty(v, "constructor", d)
+          : delete (v as { constructor?: unknown }).constructor);
+    }
   } catch {}
 };
 
@@ -405,15 +417,8 @@ export function defineMachine<
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
               // R1: a returned promise is always marked handled, even when that runs a getter.
-              // An own `constructor` of Promise first, so no constructor or species lookup of the
-              // caller's can stop `then`. Only a frozen promise with a hostile lookup stays out.
-              try {
-                ok instanceof Promise &&
-                  Object.defineProperty(ok, "constructor", { value: Promise });
-              } catch {}
-              try {
-                pThen.call(ok, 0 as never, () => {});
-              } catch {}
+              // R1: a returned promise is always marked handled.
+              q(ok);
               throw new TypeError("non-boolean guard");
             }
           } catch (cause) {
