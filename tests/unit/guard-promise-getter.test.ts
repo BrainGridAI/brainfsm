@@ -173,4 +173,21 @@ describe("FSM-10 R1: the limit of marking a promise handled", () => {
     hostile = false;
     p.catch(() => {});
   });
+
+  it("FSM-10 AC1: no code can replace a non-configurable constructor getter that throws, so then cannot attach", () => {
+    let hostile = true;
+    const p = Promise.reject(new Error("guard"));
+    Object.defineProperty(p, "constructor", {
+      configurable: false,
+      get: () => {
+        if (hostile) throw new Error("oops");
+        return Promise;
+      },
+    });
+    expect(() => Object.defineProperty(p, "constructor", { value: Promise })).toThrow(TypeError);
+    expect(() => Promise.prototype.then.call(p, undefined, () => {})).toThrow("oops");
+    // Clean up: the test, not the library, lets the lookup pass and handles the promise.
+    hostile = false;
+    p.catch(() => {});
+  });
 });
