@@ -1591,3 +1591,21 @@ describe("FSM-10 R2: the docs name each log record the runner writes", () => {
     );
   });
 });
+
+describe("FSM-10 R3 and R1: the docs name the new error and the guard promise limit", () => {
+  it("FSM-10 AC6: the migration recipe says an undeclared stored state rejects with UnknownStateError", () => {
+    const doc = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    expect(doc).toContain(
+      "rejects undeclared database strings with `UnknownStateError` naming the undeclared state",
+    );
+    expect(doc).not.toContain("undeclared database strings with `TypeError`");
+  });
+
+  it("FSM-10 AC1: the architecture guide states the one guard promise that cannot be handled", () => {
+    const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
+    expect(doc).toContain(
+      "cannot be redefined (for example a frozen one), which no code can mark handled",
+    );
+    expect(doc).not.toContain("so it never raises an unhandled rejection");
+  });
+});
