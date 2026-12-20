@@ -283,9 +283,9 @@ export function defineMachine<
       if (terminalSet.has(fromState)) {
         throw fail(`terminal "${fromState}" has "${eventName}"`);
       }
-      // A declaration is read one time: a shared block, or a branch list that two cells name,
-      // compiles from that one read.
-      let parsed = parsedLists.get(rawBranches);
+      // A shared block is read one time for all its source states. An own cell reads its list
+      // itself, as 0.1.x did, so a list that two cells name is read for each cell.
+      let parsed = shared && parsedLists.get(rawBranches);
       if (!parsed) {
         parsed = parseBranches(rawBranches, fromState, eventName);
         parsedLists.set(rawBranches, parsed);

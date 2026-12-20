@@ -763,13 +763,13 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     }
   });
 
-  it("FSM-10 AC13: a branch list that two cells name is read one time, and both cells compile from that read", () => {
+  it("FSM-10 AC13: a branch list that two own cells name is read for each cell, as in 0.1.x", () => {
     let reads = 0;
     const list = [
       {
-        get to(): "C" {
+        get to(): "B" | "C" {
           reads += 1;
-          return "C";
+          return reads === 1 ? "B" : "C";
         },
       },
     ];
@@ -779,8 +779,8 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
       initial: "A",
       transitions: { A: { GO: list }, B: { GO: list }, C: {} },
     });
-    expect(reads).toBe(1);
-    expect(m.transition("A", "GO", {})).toMatchObject({ to: "C", rule: "A:GO:0" });
+    expect(reads).toBe(2);
+    expect(m.transition("A", "GO", {})).toMatchObject({ to: "B", rule: "A:GO:0" });
     expect(m.transition("B", "GO", {})).toMatchObject({ to: "C", rule: "B:GO:0" });
   });
 

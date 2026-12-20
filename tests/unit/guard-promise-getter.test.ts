@@ -86,4 +86,31 @@ describe("FSM-10 R1: the limit of marking a promise handled", () => {
       "Promise.resolve: threw before attaching",
     ]);
   });
+
+  it("FSM-10 AC1: no built-in attaches a handler to a promise subclass whose species getter throws", () => {
+    let hostile = true;
+    class Hostile<T> extends Promise<T> {
+      static override get [Symbol.species](): PromiseConstructor {
+        if (hostile) throw new Error("oops");
+        return Promise;
+      }
+    }
+    const p = Hostile.reject(new Error("guard"));
+    const tries = [
+      () => Promise.prototype.then.call(p, undefined, () => {}),
+      () => Promise.prototype.catch.call(p, () => {}),
+      () => Promise.prototype.finally.call(p, () => {}),
+    ].map((attach) => {
+      try {
+        attach();
+        return "attached";
+      } catch {
+        return "threw before attaching";
+      }
+    });
+    expect(tries).toEqual(Array(3).fill("threw before attaching"));
+    // Clean up: the test, not the library, lets the lookup pass and handles the promise.
+    hostile = false;
+    p.catch(() => {});
+  });
 });
