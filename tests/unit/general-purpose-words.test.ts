@@ -31,6 +31,7 @@ const GUARDED_DIRS = ["src", "docs", "changelog/entries"];
 const GUARDED_FILES = [
   "README.md",
   "tests/unit/transition-diagnostics.test.ts",
+  "tests/unit/guard-promise-getter.test.ts",
   "tests/integration/runner-diagnostics.test.ts",
   "tests/unit/docs-examples.test.ts",
   "tests/fixtures/legacy-transitions-0.1.1.json",
