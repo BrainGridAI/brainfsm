@@ -390,7 +390,11 @@ function silenceThenable(value: unknown): void {
   try {
     const thenFn = (value as { then?: unknown }).then;
     if (typeof thenFn === "function") {
-      thenFn.call(value, undefined, () => {});
+      // An own `then` may return a second promise that rejects: handle that one too.
+      silencePromise(
+        thenFn.call(value, undefined, () => {}),
+        1,
+      );
     }
   } catch {
     // Ignore hostile .then getters; caller fails closed.

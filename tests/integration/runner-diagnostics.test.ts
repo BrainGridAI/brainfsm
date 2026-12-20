@@ -205,27 +205,45 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
     });
   }
 
-  for (const [label, constructorGetter] of [
-    ["", false],
-    [" and a fixed constructor getter", true],
+  const THEN = "th" + "en";
+  const throwingThen = (p: Promise<never>) =>
+    Object.defineProperty(p, THEN, {
+      get() {
+        throw new Error("then getter");
+      },
+    });
+  for (const [label, make] of [
+    ["a throwing then getter", () => throwingThen(Promise.reject(new Error("sink failed")))],
+    [
+      // A fixed getter: the runner cannot set its own stand-in, so it reads this one.
+      "a throwing then getter and a fixed constructor getter",
+      () =>
+        Object.defineProperty(
+          throwingThen(Promise.reject(new Error("sink failed"))),
+          "constructor",
+          {
+            get: () => Promise,
+          },
+        ),
+    ],
+    [
+      // The override returns a second promise, which rejects too.
+      "an async then override that rejects",
+      () =>
+        Object.defineProperty(Promise.reject(new Error("sink failed")), THEN, {
+          value: async () => {
+            throw new Error("second");
+          },
+        }),
+    ],
   ] as const) {
-    it(`FSM-10 AC18: a logger that returns a rejected promise with a throwing then getter${label} leaves no unhandled rejection`, async () => {
+    it(`FSM-10 AC18: a logger that returns a rejected promise with ${label} leaves no unhandled rejection`, async () => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
       process.on("unhandledRejection", onUnhandled);
       try {
         // A sink may return a promise though the type says void: the runner must still handle it.
-        const rejectedSink = (): Promise<never> => {
-          const p = Promise.reject(new Error("sink failed"));
-          Object.defineProperty(p, "th" + "en", {
-            get() {
-              throw new Error("then getter");
-            },
-          });
-          // A fixed getter: the runner cannot set its own stand-in, so it reads this one.
-          if (constructorGetter) Object.defineProperty(p, "constructor", { get: () => Promise });
-          return p;
-        };
+        const rejectedSink = (): Promise<never> => make();
         const logger = {
           info: rejectedSink,
           warn: rejectedSink,
