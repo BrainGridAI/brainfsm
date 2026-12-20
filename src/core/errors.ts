@@ -4,6 +4,9 @@ export type BrainFsmErrorCode =
   | "NO_TRANSITION"
   | "GUARD_BLOCKED"
   | "GUARD_FAULT"
+  | "MISSING_PAYLOAD"
+  | "UNKNOWN_STATE"
+  | "UNKNOWN_EVENT"
   | "ENTITY_NOT_FOUND"
   | "TRANSITION_CONFLICT"
   | "OWNERSHIP_LOST"
@@ -136,6 +139,48 @@ export class GuardFaultError extends BrainFsmError<"GUARD_FAULT"> {
     this.event = ev;
     this.rule = r;
     this.branch = branch;
+  }
+}
+
+/** Shared shape of the errors for a bad call: the event, and the state when it is known. */
+class CallError<
+  Code extends "MISSING_PAYLOAD" | "UNKNOWN_STATE" | "UNKNOWN_EVENT",
+> extends BrainFsmError<Code> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
+  declare readonly machineName: string;
+  declare readonly event: string;
+  declare readonly from: string | undefined;
+  constructor(code: Code, machineName: string, event: unknown, from: unknown) {
+    const ev = s(event);
+    const f = from === undefined ? from : s(from);
+    super(code, `${code} "${code === "UNKNOWN_STATE" ? f : ev}"`, machineName);
+    this.event = ev;
+    this.from = f;
+  }
+}
+
+/** A payload event was called without its payload (`undefined`, or no `payload` option). */
+export class MissingPayloadError extends CallError<"MISSING_PAYLOAD"> {
+  /** The state, when known: the runner refuses before it reads the row. */
+  declare readonly from: string | undefined;
+  constructor(machineName: string, event: string, from?: string) {
+    super("MISSING_PAYLOAD", machineName, event, from);
+  }
+}
+
+/** The state is not a declared state of the machine (a call, or a stored row). */
+export class UnknownStateError extends CallError<"UNKNOWN_STATE"> {
+  /** The undeclared state, as a string. */
+  declare readonly from: string;
+  constructor(machineName: string, state: unknown, event: unknown) {
+    super("UNKNOWN_STATE", machineName, event, state === undefined ? "undefined" : state);
+  }
+}
+
+/** The event is not a declared event of the machine. */
+export class UnknownEventError extends CallError<"UNKNOWN_EVENT"> {
+  constructor(machineName: string, event: unknown, from?: unknown) {
+    super("UNKNOWN_EVENT", machineName, event, from);
   }
 }
 

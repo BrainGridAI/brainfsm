@@ -6,9 +6,12 @@ import {
   GuardBlockedError,
   GuardFaultError,
   InvalidRunnerConfigError,
+  MissingPayloadError,
   NoTransitionError,
   OwnershipLostError,
   TransitionConflictError,
+  UnknownEventError,
+  UnknownStateError,
 } from "../core/errors.js";
 import { q as silencePromise } from "../core/machine.js";
 import type {
@@ -33,10 +36,13 @@ export {
   GuardBlockedError,
   GuardFaultError,
   InvalidRunnerConfigError,
+  MissingPayloadError,
   NoTransitionError,
   OwnershipLostError,
   RunnerAttemptError,
   TransitionConflictError,
+  UnknownEventError,
+  UnknownStateError,
 } from "../core/errors.js";
 
 export const MAX_RUNNER_ATTEMPTS = 16;
@@ -462,7 +468,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     machine,
     () => new InvalidRunnerConfigError("machine must be created with defineMachine"),
   );
-  const { name: machineName, declaredStates, internal } = verified;
+  const { name: machineName, declaredStates, declaredEvents, internal } = verified;
 
   if (!config || typeof config !== "object") {
     throw new InvalidRunnerConfigError(
@@ -677,11 +683,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       const normalized = normalizeSnapshot<State, Ctx, Token, Row>(loaded, declaredStates);
       if (!normalized.ok) {
-        throw new TypeError(
-          normalized.undeclaredState !== null
-            ? `adapter.load returned undeclared machine state "${sanitizeControlChars(normalized.undeclaredState)}"; keep legacy states in transitions during migration or return null/undefined`
-            : "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
-        );
+        // A stored state the machine does not declare is corrupt data, not a retry: keep legacy
+        // states in transitions during a migration.
+        throw normalized.undeclaredState !== null
+          ? new UnknownStateError(machineName, normalized.undeclaredState, event)
+          : new TypeError(
+              "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
+            );
       }
       return normalized.snapshot;
     } catch (err) {
@@ -990,16 +998,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         );
       }
     }
-    const requiresPayload = internal.hasPayload(event);
-    if (
-      requiresPayload &&
-      (opts === undefined || opts === null || typeof opts !== "object" || !("payload" in opts))
-    ) {
-      throw new InvalidRunnerConfigError(
-        `[${machineName}] Event "${safeStr(event)}" requires a { payload } option`,
-      );
+    // An undeclared event is a caller error on every row: refuse it before the row is read.
+    if (typeof event !== "string" || !declaredEvents.has(event)) {
+      throw new UnknownEventError(machineName, event);
     }
+    // Read `payload` one time (an inherited one counts) and use that value for the check and the
+    // transition. A payload event without a payload is a caller error on every row: refuse it
+    // before the row is read.
+    const requiresPayload = internal.hasPayload(event);
     const payloadVal = (requiresPayload ? opts?.payload : undefined) as EventPayload<EventsMap, Ev>;
+    if (requiresPayload && payloadVal === undefined) {
+      throw new MissingPayloadError(machineName, event);
+    }
 
     let attempt = 1;
     const initialSnapshot = await loadSafe(key, event, attempt);
@@ -1033,6 +1043,12 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             { from: snapshot.state, event, attempts: attempt },
           );
           return { outcome: freeze({ ...base, reason: evalRes.reason }), hasDeferEffects };
+        }
+        // The checks before load and the snapshot check make these unreachable; fail closed.
+        if (evalRes.reason === "MISSING_PAYLOAD") throw new MissingPayloadError(machineName, event);
+        if (evalRes.reason === "UNKNOWN_EVENT") throw new UnknownEventError(machineName, event);
+        if (evalRes.reason === "UNKNOWN_STATE") {
+          throw new UnknownStateError(machineName, snapshot.state, event);
         }
         if (evalRes.reason === "GUARD_FAULT") {
           const { rule, branch, cause } = evalRes;
@@ -1104,11 +1120,11 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           } else {
             const curNorm = normalizeSnapshot<State, Ctx, Token, Row>(rawCurrent, declaredStates);
             if (!curNorm.ok) {
-              throw new TypeError(
-                curNorm.undeclaredState !== null
-                  ? `adapter.compareAndSet current returned undeclared machine state "${sanitizeControlChars(curNorm.undeclaredState)}"`
-                  : "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
-              );
+              throw curNorm.undeclaredState !== null
+                ? new UnknownStateError(machineName, curNorm.undeclaredState, event)
+                : new TypeError(
+                    "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
+                  );
             }
             normalizedCasCurrent = curNorm.snapshot;
           }

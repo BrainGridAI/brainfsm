@@ -18,6 +18,8 @@ import {
   payload,
   safeCorrelate,
   TransitionConflictError,
+  UnknownEventError,
+  UnknownStateError,
 } from "../../src/index.js";
 
 describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and metadata", () => {
@@ -102,7 +104,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: "__proto__",
       event: "toString",
-      reason: "NO_TRANSITION",
+      reason: "UNKNOWN_STATE",
     });
     expect(machine.isTerminal("constructor" as never)).toBe(false);
     expect(machine.validEvents("__proto__" as never)).toEqual([]);
@@ -818,10 +820,17 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     const sym = Symbol("untrusted");
     expect(
       unionMachine.transition(sym as unknown as "IDLE", sym as unknown as "PING", { count: 0 }),
-    ).toMatchObject({ ok: false, reason: "NO_TRANSITION" });
+    ).toMatchObject({ ok: false, reason: "UNKNOWN_STATE" });
     expect(() =>
       unionMachine.assert(sym as unknown as "IDLE", sym as unknown as "PING", { count: 0 }),
-    ).toThrowError(NoTransitionError);
+    ).toThrowError(UnknownStateError);
+    expect(unionMachine.transition("IDLE", sym as unknown as "PING", { count: 0 })).toMatchObject({
+      ok: false,
+      reason: "UNKNOWN_EVENT",
+    });
+    expect(() => unionMachine.assert("IDLE", sym as unknown as "PING", { count: 0 })).toThrowError(
+      UnknownEventError,
+    );
 
     const symGuardErr = new GuardBlockedError(
       "m",
@@ -901,14 +910,17 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: nullProto,
       event: nullProto as unknown as "START",
-      reason: "NO_TRANSITION",
+      reason: "UNKNOWN_STATE",
     });
     expect(lifecycleMachine.can(nullProto, "START", baseCtx)).toBe(false);
     expect(lifecycleMachine.validEvents(nullProto)).toEqual([]);
     expect(lifecycleMachine.isTerminal(nullProto)).toBe(false);
     expect(() =>
       lifecycleMachine.assert(nullProto, nullProto as unknown as "START", baseCtx),
-    ).toThrowError(NoTransitionError);
+    ).toThrowError(UnknownStateError);
+    expect(new UnknownStateError(nullProto, nullProto, nullProto).message).toBe(
+      '[[object]] UNKNOWN_STATE "[object]"',
+    );
     expect(new NoTransitionError(nullProto, nullProto, nullProto, [nullProto]).message).toBe(
       '[[object]] No transition from "[object]" on "[object]" (valid: [object])',
     );

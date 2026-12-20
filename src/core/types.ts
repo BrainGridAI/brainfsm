@@ -137,14 +137,44 @@ export type TransitionSuccess<State extends string, Event extends string, Effect
   readonly rule: string;
 };
 
-export type TransitionFailureReason = "NO_TRANSITION" | "GUARD_BLOCKED" | "GUARD_FAULT";
+export type TransitionFailureReason =
+  | "NO_TRANSITION"
+  | "GUARD_BLOCKED"
+  | "GUARD_FAULT"
+  | "MISSING_PAYLOAD"
+  | "UNKNOWN_STATE"
+  | "UNKNOWN_EVENT";
 
 export type TransitionFailure<State extends string, Event extends string> =
   | {
       readonly ok: false;
       readonly from: State;
       readonly event: Event;
+      /** The state and the event are declared, and the cell has no edge. */
       readonly reason: "NO_TRANSITION";
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** The event is declared with `payload()` and the payload is `undefined`. No guard ran. */
+      readonly reason: "MISSING_PAYLOAD";
+    }
+  | {
+      readonly ok: false;
+      /** The caller's value, echoed as given. */
+      readonly from: State;
+      readonly event: Event;
+      /** The state is not declared. Checked first. */
+      readonly reason: "UNKNOWN_STATE";
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      /** The caller's value, echoed as given. */
+      readonly event: Event;
+      /** The state is declared and the event is not. */
+      readonly reason: "UNKNOWN_EVENT";
     }
   | {
       readonly ok: false;

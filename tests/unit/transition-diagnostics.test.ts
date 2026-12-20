@@ -4,7 +4,11 @@ import {
   GuardBlockedError,
   GuardFaultError,
   InvalidMachineDefinitionError,
+  MissingPayloadError,
+  NoTransitionError,
   payload,
+  UnknownEventError,
+  UnknownStateError,
 } from "../../src/index.js";
 
 const GO_EVENTS = { GO: payload<Record<string, unknown>>() };
@@ -398,5 +402,147 @@ describe("FSM-10 R7: the pure methods stay silent", () => {
     }
     expect(consoleCalls).toEqual([]);
     expect(correlateCalls).toBe(0);
+  });
+});
+
+describe("FSM-10 R2: a payload event without a payload is refused before the guards", () => {
+  type Guard = (input: { readonly payload: { readonly ok?: boolean } | null }) => boolean;
+  const withGuard = (guard: Guard | null) => {
+    let runs = 0;
+    const counted = guard
+      ? (input: { readonly payload: { readonly ok?: boolean } | null }) => {
+          runs += 1;
+          return guard(input);
+        }
+      : undefined;
+    const machine = defineMachine({
+      name: "probe",
+      events: { GO: payload<{ readonly ok?: boolean } | null>() },
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            counted
+              ? { to: "B", guard: counted as Guard, effects: ["SAVE"] }
+              : { to: "B", effects: ["SAVE"] },
+          ],
+        },
+        B: {},
+      },
+    });
+    return { machine, runs: () => runs };
+  };
+  const call = (m: ReturnType<typeof withGuard>["machine"], ...p: unknown[]) =>
+    (m.transition as (s: string, e: string, c: object, ...rest: unknown[]) => unknown)(
+      "A",
+      "GO",
+      {},
+      ...p,
+    );
+
+  const rows: Array<[string, Guard | null, unknown[], string, number]> = [
+    ["AC3.1: () => true with no payload", () => true, [], "MISSING_PAYLOAD", 0],
+    [
+      "AC3.2: ({payload}) => payload.ok with no payload",
+      ({ payload: p }) => p?.ok === true,
+      [],
+      "MISSING_PAYLOAD",
+      0,
+    ],
+    ["AC3.3: no guard with no payload", null, [], "MISSING_PAYLOAD", 0],
+    ["AC3.4: () => true with the payload undefined", () => true, [undefined], "MISSING_PAYLOAD", 0],
+    ["AC3.5: () => true with the payload {}", () => true, [{}], "ok", 1],
+    ["AC3.6: () => true with the payload null", () => true, [null], "ok", 1],
+  ];
+  for (const [label, guard, args, expected, runs] of rows) {
+    it(`FSM-10 ${label} gives ${expected}, and the guard ran ${runs} times`, () => {
+      const probe = withGuard(guard);
+      const result = call(probe.machine, ...args);
+      if (expected === "ok") {
+        expect(result).toMatchObject({ ok: true, to: "B" });
+      } else {
+        expect(result).toEqual({ ok: false, from: "A", event: "GO", reason: "MISSING_PAYLOAD" });
+        expect(Object.isFrozen(result)).toBe(true);
+        expect(call(probe.machine, ...args)).toBe(result);
+        expect(
+          (probe.machine.can as (s: string, e: string, c: object, ...p: unknown[]) => boolean)(
+            "A",
+            "GO",
+            {},
+            ...args,
+          ),
+        ).toBe(false);
+        expect(() =>
+          (probe.machine.assert as (s: string, e: string, c: object, ...p: unknown[]) => unknown)(
+            "A",
+            "GO",
+            {},
+            ...args,
+          ),
+        ).toThrowError(MissingPayloadError);
+      }
+      expect(probe.runs()).toBe(runs);
+    });
+  }
+
+  it("FSM-10 AC3: a payload<undefined>() event called with undefined is refused, and a shared cell too", () => {
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: payload<undefined>(), STOP: payload<{ readonly why: string }>() },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }] }, B: {}, C: {} },
+      shared: [{ from: ["A", "B"], on: { STOP: [{ to: "C" }] } }],
+    });
+    expect(m.transition("A", "GO", {}, undefined)).toMatchObject({ reason: "MISSING_PAYLOAD" });
+    const stop = m.transition as (s: string, e: string, c: object) => unknown;
+    expect(stop("B", "STOP", {})).toMatchObject({ reason: "MISSING_PAYLOAD", from: "B" });
+    // The edge is checked before the payload: a state with no edge says NO_TRANSITION.
+    expect(stop("C", "GO", {})).toMatchObject({ reason: "NO_TRANSITION" });
+  });
+});
+
+describe("FSM-10 R3: each bad input has its own reason", () => {
+  const probe = defineMachine({
+    name: "probe",
+    events: GO_EVENTS,
+    initial: "A",
+    transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+  });
+  const call = probe.transition as (s: unknown, e: unknown, c: object, p: unknown) => unknown;
+
+  for (const [label, state, event, reason] of [
+    ['AC5.1: "Z" and "GO"', "Z", "GO", "UNKNOWN_STATE"],
+    ['AC5.2: "__proto__" and "GO"', "__proto__", "GO", "UNKNOWN_STATE"],
+    ['AC5.3: 42 and "GO"', 42, "GO", "UNKNOWN_STATE"],
+    ['AC5.4: "A" and "NOPE"', "A", "NOPE", "UNKNOWN_EVENT"],
+    ['AC5.5: "A" and "constructor"', "A", "constructor", "UNKNOWN_EVENT"],
+    ['AC5.6: "Z" and "NOPE"', "Z", "NOPE", "UNKNOWN_STATE"],
+    ['AC5.7: "B" and "GO"', "B", "GO", "NO_TRANSITION"],
+    ['AC5.8: "B" and "NOPE"', "B", "NOPE", "UNKNOWN_EVENT"],
+  ] as const) {
+    it(`FSM-10 ${label} give ${reason}`, () => {
+      const result = call(state, event, {}, {});
+      expect(result).toEqual({ ok: false, from: state, event, reason });
+      expect(Object.isFrozen(result)).toBe(true);
+    });
+  }
+
+  it("FSM-10 AC5: assert throws the error class of each reason", () => {
+    const assert = probe.assert as (s: unknown, e: unknown, c: object, p: unknown) => unknown;
+    expect(() => assert("Z", "GO", {}, {})).toThrowError(UnknownStateError);
+    expect(() => assert("A", "NOPE", {}, {})).toThrowError(UnknownEventError);
+    expect(() => assert("B", "GO", {}, {})).toThrowError(NoTransitionError);
+    let err: unknown;
+    try {
+      assert("Z", "GO", {}, {});
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toMatchObject({
+      code: "UNKNOWN_STATE",
+      from: "Z",
+      event: "GO",
+      machineName: "probe",
+    });
   });
 });

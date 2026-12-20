@@ -16,8 +16,10 @@ import {
   type FsmLogger,
   InvalidRunnerConfigError,
   type LoadedSnapshot,
+  MissingPayloadError,
   OwnershipLostError,
   TransitionConflictError,
+  UnknownStateError,
 } from "../../src/runner/index.js";
 
 interface TenantKey {
@@ -1962,7 +1964,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
           "p-1",
           "WITH_PAYLOAD",
         ),
-      ).rejects.toThrow(/requires a \{ payload \} option/);
+      ).rejects.toThrowError(MissingPayloadError);
 
       const bogusStateRes = await payloadRunner.dispatch("p-1", "PLAIN");
       expect(bogusStateRes.ok).toBe(false);
@@ -2030,7 +2032,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         protoSnapRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
       ).rejects.toThrow(TypeError);
 
-      // Undeclared database state string in load() or compareAndSet current throws TypeError ("Adapter failed")
+      // Undeclared database state string in load() or compareAndSet current throws UnknownStateError ("Adapter failed")
       const undeclaredLoadLogs = createSpyLogger();
       const undeclaredLoadRunner = createRunner(payloadMachine, {
         logger: undeclaredLoadLogs,
@@ -2049,12 +2051,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       });
       await expect(
         undeclaredLoadRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
-      ).rejects.toThrow(TypeError);
+      ).rejects.toThrow(UnknownStateError);
       expect(undeclaredLoadLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(
         true,
       );
 
-      // Malformed compareAndSet return shapes (including current snapshot missing `ctx` or undeclared `state`) throw TypeError and log Adapter failed
+      // Malformed compareAndSet return shapes (including current snapshot missing `ctx`) throw
+      // TypeError, an undeclared current `state` throws UnknownStateError, and each logs Adapter failed
       for (const malformedCas of [
         null,
         { applied: "yes" },
@@ -2082,9 +2085,12 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
             },
           },
         });
+        const undeclared =
+          (malformedCas as { current?: { state?: string } } | null)?.current?.state ===
+          "LEGACY_REMOVED";
         await expect(
           badCasRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
-        ).rejects.toThrow(TypeError);
+        ).rejects.toThrow(undeclared ? UnknownStateError : TypeError);
         expect(casLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
       }
     });
@@ -2414,7 +2420,8 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         }),
       ).toThrowError(InvalidRunnerConfigError);
 
-      // Undeclared DB state string or snapshot missing `"row"` fails closed as TypeError ("Adapter failed")
+      // Undeclared DB state string fails closed as UnknownStateError, and a snapshot missing `"row"`
+      // as TypeError ("Adapter failed")
       const badSnapRunner = createRunner(payloadFreeMachine, {
         adapter: {
           load: async (k: string) =>
@@ -2425,7 +2432,9 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
         },
         effects: { OBSERVE: () => {} },
       });
-      await expect(badSnapRunner.dispatch("undeclared", "PING")).rejects.toThrowError(TypeError);
+      await expect(badSnapRunner.dispatch("undeclared", "PING")).rejects.toThrowError(
+        UnknownStateError,
+      );
       await expect(badSnapRunner.dispatch("missing-row", "PING")).rejects.toThrowError(TypeError);
 
       // deferEffects invoking `run()` inline AND returning a separate rejected Promise rejects with InvalidRunnerConfigError and logs a warning

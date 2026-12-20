@@ -4,7 +4,11 @@ import {
   defineMachine,
   GuardBlockedError,
   GuardFaultError,
+  InvalidRunnerConfigError,
+  MissingPayloadError,
   payload,
+  UnknownEventError,
+  UnknownStateError,
 } from "../../src/index.js";
 import { createRunner, type FsmLogger } from "../../src/runner/index.js";
 
@@ -199,4 +203,150 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
       expect(records.filter((r) => r.message.includes("Transition committed"))).toHaveLength(0);
     });
   }
+});
+
+const spyRunner = (
+  rows: readonly Row[],
+  opts: { maxAttempts?: number; loseFirstWriteTo?: string } = {},
+) => {
+  const store = createMemoryStore(rows);
+  const calls = { load: 0, cas: 0, save: 0 };
+  const runner = createRunner(
+    guardedMachine(() => true),
+    {
+      adapter: {
+        load: (key: string) => {
+          calls.load += 1;
+          return store.adapter.load(key);
+        },
+        compareAndSet: async (input: Parameters<typeof store.adapter.compareAndSet>[0]) => {
+          calls.cas += 1;
+          if (opts.loseFirstWriteTo !== undefined && calls.cas === 1) {
+            const row = store.table.get(input.key) as Row;
+            store.table.set(input.key, {
+              ...row,
+              state: opts.loseFirstWriteTo,
+              version: row.version + 1,
+            });
+            return { applied: false as const };
+          }
+          return store.adapter.compareAndSet(input);
+        },
+      },
+      effects: {
+        SAVE: () => {
+          calls.save += 1;
+        },
+      },
+      ...(opts.maxAttempts ? { maxAttempts: opts.maxAttempts } : {}),
+    },
+  );
+  return { runner, store, calls };
+};
+
+describe("FSM-10 R2: the runner refuses a missing payload before it reads the row", () => {
+  for (const [label, state, args] of [
+    ['AC4.1: the row in "A" and no options', "A", []],
+    ['AC4.2: the row in "A" and { payload: undefined }', "A", [{ payload: undefined }]],
+    ['AC4.3: the row in "B" and no options', "B", []],
+  ] as const) {
+    it(`FSM-10 ${label} rejects with MissingPayloadError before load`, async () => {
+      const { runner, calls } = spyRunner([{ key: "kernos:row-1", state, version: 0 }]);
+      const dispatch = runner.dispatch as (
+        k: string,
+        e: string,
+        ...o: unknown[]
+      ) => Promise<unknown>;
+      const orThrow = runner.dispatchOrThrow as typeof dispatch;
+      await expect(dispatch("kernos:row-1", "GO", ...args)).rejects.toBeInstanceOf(
+        MissingPayloadError,
+      );
+      await expect(orThrow("kernos:row-1", "GO", ...args)).rejects.toBeInstanceOf(
+        MissingPayloadError,
+      );
+      expect(calls).toEqual({ load: 0, cas: 0, save: 0 });
+    });
+  }
+
+  it("FSM-10 AC4: an inherited payload counts, and is read one time", async () => {
+    const { runner, calls } = spyRunner([{ key: "kernos:row-1", state: "A", version: 0 }]);
+    let reads = 0;
+    const options = Object.create({
+      get payload() {
+        reads += 1;
+        return {};
+      },
+    }) as { payload: Record<string, unknown> };
+    await expect(runner.dispatch("kernos:row-1", "GO", options)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(reads).toBe(1);
+    expect(calls.save).toBe(1);
+  });
+
+  it("FSM-10 AC4: bad options keep InvalidRunnerConfigError, checked before the payload", async () => {
+    const { runner, calls } = spyRunner([{ key: "kernos:row-1", state: "A", version: 0 }]);
+    const dispatch = runner.dispatch as (k: string, e: string, o?: unknown) => Promise<unknown>;
+    await expect(dispatch("kernos:row-1", "GO", 5)).rejects.toBeInstanceOf(
+      InvalidRunnerConfigError,
+    );
+    await expect(dispatch("kernos:row-1", "GO", { isOwned: 1 })).rejects.toBeInstanceOf(
+      InvalidRunnerConfigError,
+    );
+    expect(calls.load).toBe(0);
+  });
+});
+
+describe("FSM-10 R3: an unknown event and a corrupt stored state are typed errors", () => {
+  it("FSM-10 AC6: an undeclared event rejects with UnknownEventError before load, before the payload check", async () => {
+    const { runner, calls } = spyRunner([{ key: "kernos:row-1", state: "A", version: 0 }]);
+    const dispatch = runner.dispatch as (k: string, e: string, ...o: unknown[]) => Promise<unknown>;
+    await expect(dispatch("kernos:row-1", "NOPE")).rejects.toBeInstanceOf(UnknownEventError);
+    await expect(dispatch("kernos:row-1", "constructor", { payload: {} })).rejects.toBeInstanceOf(
+      UnknownEventError,
+    );
+    expect(calls.load).toBe(0);
+  });
+
+  for (const [label, rows, lose] of [
+    ['AC6.1: the row "kernos:row-1" is stored with the status "Z"', "Z", undefined],
+    ['AC6.2: the first compareAndSet loses to a writer that stores "Z"', "A", "Z"],
+  ] as const) {
+    it(`FSM-10 ${label}: dispatch rejects with UnknownStateError naming "Z"`, async () => {
+      const { runner, store, calls } = spyRunner(
+        [
+          { key: "kernos:row-1", state: rows, version: 0 },
+          { key: "rival:row-1", state: "A", version: 0 },
+        ],
+        { maxAttempts: 2, ...(lose ? { loseFirstWriteTo: lose } : {}) },
+      );
+      const err = await runner.dispatch("kernos:row-1", "GO", { payload: {} }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(UnknownStateError);
+      expect(err).toMatchObject({ from: "Z", event: "GO" });
+      expect(calls.save).toBe(0);
+      expect(store.table.get("rival:row-1")).toMatchObject({ state: "A", version: 0 });
+    });
+  }
+
+  it('FSM-10 AC6: a snapshot with the state "Z" and no ctx keeps the malformed-snapshot TypeError', async () => {
+    const runner = createRunner(
+      guardedMachine(() => true),
+      {
+        adapter: {
+          load: async () => ({ state: "Z", row: {} }) as never,
+          compareAndSet: async () => ({ applied: false as const }),
+        },
+        effects: { SAVE: () => {} },
+      },
+    );
+    const err = await runner.dispatch("kernos:row-1", "GO", { payload: {} }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(TypeError);
+    expect(err).not.toBeInstanceOf(UnknownStateError);
+  });
 });

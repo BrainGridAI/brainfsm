@@ -2,7 +2,10 @@ import {
   GuardBlockedError,
   GuardFaultError,
   InvalidMachineDefinitionError,
+  MissingPayloadError,
   NoTransitionError,
+  UnknownEventError,
+  UnknownStateError,
 } from "./errors.js";
 import type {
   ContextMarker,
@@ -145,6 +148,7 @@ export function defineMachine<
     const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
     const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
     const failCells: Array<TransitionFailure<State, Event> | undefined> = [];
+    const missCells: Array<TransitionFailure<State, Event> | undefined> = [];
     const failSingle = <Ev extends Event>(from: State, event: Ev): TransitionFailure<State, Ev> =>
       freeze({ ok: false as const, from, event, reason: "NO_TRANSITION" as const });
     const rawEdges: InternalEdgeDescriptor[] = [];
@@ -235,6 +239,14 @@ export function defineMachine<
         reason: "GUARD_BLOCKED" as const,
         refused: freeze(compiledBranches.map((b) => b.result.rule)),
       });
+      if (eventRequiresPayload[eIdx]) {
+        missCells[cellIdx] = freeze({
+          ok: false as const,
+          from: fromState as State,
+          event: eventName as Event,
+          reason: "MISSING_PAYLOAD" as const,
+        });
+      }
       cells[cellIdx] = freeze(compiledBranches);
     };
 
@@ -274,9 +286,19 @@ export function defineMachine<
       const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
       const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
       if (sIdx === undefined || eIdx === undefined) {
-        return failSingle(state, event);
+        // State first, then event. Built per call: the bad value is in it.
+        return freeze({
+          ok: false as const,
+          from: state,
+          event,
+          reason: sIdx === undefined ? ("UNKNOWN_STATE" as const) : ("UNKNOWN_EVENT" as const),
+        });
       }
       const cellIdx = sIdx * E + eIdx;
+      // A payload event called without its payload stops before any guard (edge, payload, guards).
+      if (payloadVal === undefined && missCells[cellIdx]) {
+        return missCells[cellIdx] as TransitionFailure<State, Ev>;
+      }
       const direct = unconditionalCells[cellIdx];
       if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
       const branches = cells[cellIdx];
@@ -350,11 +372,18 @@ export function defineMachine<
       assert: ((s: State, e: Event, ctx: Ctx, p?: unknown) => {
         const result = transitionFast(s, e, ctx, p);
         if (result.ok) return result;
-        throw result.reason === "NO_TRANSITION"
+        const r = result.reason;
+        throw r === "NO_TRANSITION"
           ? new NoTransitionError(name, s, e, validEvents(s))
-          : result.reason === "GUARD_FAULT"
-            ? new GuardFaultError(name, s, e, result.rule, result.branch, result.cause)
-            : new GuardBlockedError(name, s, e);
+          : r === "UNKNOWN_STATE"
+            ? new UnknownStateError(name, s, e)
+            : r === "UNKNOWN_EVENT"
+              ? new UnknownEventError(name, e, s)
+              : r === "MISSING_PAYLOAD"
+                ? new MissingPayloadError(name, e, s)
+                : r === "GUARD_FAULT"
+                  ? new GuardFaultError(name, s, e, result.rule, result.branch, result.cause)
+                  : new GuardBlockedError(name, s, e);
       }) as Machine<State, Event, Ctx, Effect, Terminal, EventsMap>["assert"],
       can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
         transitionFast(s, e, ctx, p).ok) as Machine<
