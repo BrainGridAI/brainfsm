@@ -204,6 +204,38 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
       expect(records.filter((r) => r.message.includes("Transition committed"))).toHaveLength(0);
     });
   }
+
+  it("FSM-10 AC18: a logger that returns a rejected promise with a throwing then getter leaves no unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // A sink may return a promise though the type says void: the runner must still handle it.
+      const rejectedSink = (): Promise<never> => {
+        const p = Promise.reject(new Error("sink failed"));
+        Object.defineProperty(p, "th" + "en", {
+          get() {
+            throw new Error("then getter");
+          },
+        });
+        return p;
+      };
+      const logger = {
+        info: rejectedSink,
+        warn: rejectedSink,
+        error: rejectedSink,
+      } as unknown as FsmLogger;
+      const { runner } = countingRunner(() => {
+        throw new Error("boom");
+      }, logger);
+      const result = await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+      expect(result).toMatchObject({ ok: false, reason: "GUARD_FAULT" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 const spyRunner = (

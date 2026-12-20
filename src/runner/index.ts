@@ -384,6 +384,8 @@ function silenceThenable(value: unknown): void {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return;
   }
+  // A native promise is marked handled without a read of its own `then`, which may throw.
+  silencePromise(value);
   try {
     const thenFn = (value as { then?: unknown }).then;
     if (typeof thenFn === "function") {
