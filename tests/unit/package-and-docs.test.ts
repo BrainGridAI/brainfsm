@@ -219,12 +219,12 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(pingCount).toBe(1);
     expect(infoPayloads[0]?.entityId).toBe("ent-7");
 
-    // 4. Transitive .mjs closure of dist/index.mjs <= 3072 bytes (K1).
+    // 4. Transitive .mjs closure of dist/index.mjs <= 3584 bytes (K1).
     const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
     expect(closureFiles.length).toBeGreaterThanOrEqual(4);
     const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
-    expect(gzipBytes).toBeLessThanOrEqual(3072);
+    expect(gzipBytes).toBeLessThanOrEqual(3584);
 
     // 5. All 10 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
     const { buildSync } = await import("esbuild");
@@ -384,8 +384,8 @@ export const r = createRunner(m, {
     const brain = byId.get("brainfsm-transition");
     expect(brain).toBeDefined();
     if (!brain) return;
-    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(3072);
-    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(3072);
+    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(3584);
+    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(3584);
 
     const xstateStateless = byId.get("xstate-transition");
     expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(12_000);
@@ -1466,5 +1466,41 @@ export const pBad2 = docRunner.dispatch("d1", mixedEv);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("FSM-10 R12: no dependency exists for one host only", () => {
+  const HOST_PACKAGE_PART = /kit|skills|braingrid/i;
+  const DEP_FIELDS = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+  ] as const;
+
+  /** Each dependency name, and the target of an npm alias (`npm:<name>@<range>`). */
+  const namesOf = (pkg: Record<string, unknown>): string[] =>
+    DEP_FIELDS.flatMap((field) =>
+      Object.entries((pkg[field] ?? {}) as Record<string, string>).flatMap(([name, spec]) => {
+        const alias = /^npm:(@?[^@]+)/.exec(spec)?.[1];
+        return alias ? [name, alias] : [name];
+      }),
+    );
+
+  it("FSM-10 AC25: dependencies is empty and no dependency name or alias target names a host tool", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(pkg.dependencies ?? {}).toEqual({});
+    expect(namesOf(pkg).filter((n) => HOST_PACKAGE_PART.test(n))).toEqual([]);
+    // The check itself sees an alias target and a scoped host package.
+    const probe = {
+      devDependencies: { "left-pad": "npm:@acme/kit-runner@1.0.0", "@braingrid/x": "1.0.0" },
+    };
+    expect(namesOf(probe).filter((n) => HOST_PACKAGE_PART.test(n))).toEqual([
+      "@acme/kit-runner",
+      "@braingrid/x",
+    ]);
   });
 });

@@ -61,6 +61,12 @@ export interface TransitionBranch<
   Effect extends string,
 > {
   readonly to: State;
+  /**
+   * Stable name of this branch inside its cell: 1 to 64 ASCII characters, a letter or `_` first,
+   * then letters, digits, `_`, `.` or `-`. The branch's rule id is `<from>:<event>:<id>`, or
+   * `<from>:<event>:<index>` when `id` is absent.
+   */
+  readonly id?: string | undefined;
   readonly guard?: ((input: GuardInput<Event, Ctx, Payload>) => boolean) | undefined;
   readonly effects?: readonly Effect[] | undefined;
 }
@@ -127,6 +133,8 @@ export type TransitionSuccess<State extends string, Event extends string, Effect
   readonly event: Event;
   readonly to: State;
   readonly effects: readonly Effect[];
+  /** Rule id of the branch taken: `<from>:<event>:<id|index>`, with `\\` and `:` in names escaped. */
+  readonly rule: string;
 };
 
 export type TransitionFailureReason = "NO_TRANSITION" | "GUARD_BLOCKED";
@@ -233,6 +241,7 @@ export interface InternalEdgeDescriptor {
   readonly to: string;
   readonly event: string;
   readonly branchIndex: number;
+  readonly rule: string;
   readonly guard: ((input: never) => boolean) | null;
   readonly effects: readonly string[];
   readonly shared: boolean;

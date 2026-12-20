@@ -3446,6 +3446,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ok: true,
         from: "__proto__",
         to: "DONE",
+        rule: "__proto__:__proto__:0",
         event: "__proto__",
         effects: [],
       });
@@ -6438,4 +6439,53 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       }
     });
   });
+});
+
+describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the new log keys", () => {
+  it("FSM-10 AC11: inspectGraph names the rule of each edge, and toMermaid prints the same text", () => {
+    const withId = defineMachine({
+      name: "graphRule",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B", id: "approve" }] }, B: {} },
+    });
+    const withoutId = defineMachine({
+      name: "graphRule",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    const edge = inspectGraph(withId).edges.find((e) => e.from === "A" && e.event === "GO");
+    expect(edge).toMatchObject({ from: "A", to: "B", event: "GO", rule: "A:GO:approve" });
+    expect(withId.transition("A", "GO", {})).toMatchObject({ rule: edge?.rule });
+    expect(inspectGraph(withoutId).edges[0]?.rule).toBe("A:GO:0");
+    expect(toMermaid(withId)).toBe(toMermaid(withoutId));
+    expect(toMermaid(withId)).not.toContain("approve");
+  });
+
+  const fileWithKey = (key: string) =>
+    `import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (run: { id: string; x: string }) => ({ runId: run.id, ${key}: run.x });\nexport const m = defineMachine({ name: "reservedKey", context: context<{ id: string; x: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+
+  for (const [label, key, refusedName] of [
+    ["rule", "rule", "rule"],
+    ["branch", "branch", "branch"],
+    ["runId2", "runId2", null],
+    ['the computed key ["rule"]', '["rule"]', "rule"],
+  ] as const) {
+    it(`FSM-10 AC21: a correlate key ${label} ${refusedName ? "is refused" : "passes"}`, async () => {
+      const rootDir = makeFixtureDir({ "machine.ts": fileWithKey(key) });
+      const run = assertCorrelatedMachines({ rootDir });
+      if (refusedName === null) {
+        await expect(run).resolves.toEqual({ checkedFiles: 1, checkedMachines: 1 });
+        return;
+      }
+      const err = await run.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(MachineCorrelationError);
+      if (key.startsWith("[")) return;
+      expect((err as MachineCorrelationError).message).toContain(`"${refusedName}"`);
+    });
+  }
 });

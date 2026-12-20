@@ -146,6 +146,7 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
       typeof edge.from !== "string" ||
       typeof edge.to !== "string" ||
       typeof edge.event !== "string" ||
+      typeof edge.rule !== "string" ||
       !declaredStates.has(edge.from) ||
       !declaredStates.has(edge.to) ||
       !declaredEvents.has(edge.event) ||

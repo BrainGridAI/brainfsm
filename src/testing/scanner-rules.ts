@@ -6,6 +6,8 @@ export const PROTECTED_SET: ReadonlySet<string> = new Set<string>(PROTECTED_KEYS
 export const RUNNER_RESERVED_KEY_SET: ReadonlySet<string> = new Set<string>([
   "error",
   "effect",
+  "rule",
+  "branch",
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);

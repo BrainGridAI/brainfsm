@@ -43,15 +43,17 @@ const freeze = Object.freeze;
 const EMPTY_FAILURES: readonly never[] = freeze([]);
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]+/gu;
 /**
- * Runtime runner log filter: the 21 `PROTECTED_KEYS` (K3) plus runner-emitted `error` and `effect` fields.
- * The static scanner (`RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts`) checks `error`, `effect`,
- * `__proto__`, and `Object.prototype` names alongside `PROTECTED_SET`; at runtime `safeCorrelate` already
+ * Runtime runner log filter: the 21 `PROTECTED_KEYS` (K3) plus runner-emitted `error`, `effect`, `rule`
+ * and `branch` fields. The static scanner (`RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts`)
+ * checks the same runner fields, `__proto__`, and `Object.prototype` names alongside `PROTECTED_SET`; at runtime `safeCorrelate` already
  * strips `Object.prototype` names before `RESERVED_LOG_KEYS` runs (pinned in `correlate-isolation.test.ts`).
  */
 const RESERVED_LOG_KEYS: ReadonlySet<string> = new Set<string>([
   ...PROTECTED_KEYS,
   "error",
   "effect",
+  "rule",
+  "branch",
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
@@ -217,6 +219,8 @@ export type DispatchSuccess<
   readonly to: State;
   readonly event: Event;
   readonly effects: readonly Effect[];
+  /** Rule id of the branch that was committed (see `TransitionSuccess.rule`). */
+  readonly rule: string;
   readonly row: Row;
   readonly attempts: number;
   readonly effectErrors: readonly EffectFailure<Effect>[];
@@ -685,6 +689,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly committedFrom: State;
     readonly committedTo: State;
     readonly committedEffects: readonly Effect[];
+    readonly committedRule: string;
     readonly committedAttempts: number;
     readonly deferEffects: ((runPostCommit: () => Promise<void>) => void) | undefined;
   }): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
@@ -697,6 +702,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       committedFrom,
       committedTo,
       committedEffects,
+      committedRule,
       committedAttempts,
       deferEffects,
     } = params;
@@ -714,6 +720,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           to: committedTo,
           event,
           effects: committedEffects,
+          rule: committedRule,
           attempts: committedAttempts,
         },
       );
@@ -768,6 +775,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         to: committedTo,
         event,
         effects: committedEffects,
+        rule: committedRule,
         row: committedRow,
         attempts: committedAttempts,
         effectErrors: EMPTY_FAILURES,
@@ -907,6 +915,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       to: committedTo,
       event,
       effects: committedEffects,
+      rule: committedRule,
       row: committedRow,
       attempts: committedAttempts,
       effectErrors: failures.length > 0 ? freeze(failures) : EMPTY_FAILURES,
@@ -1105,6 +1114,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           committedFrom: evalRes.from,
           committedTo: evalRes.to,
           committedEffects: evalRes.effects,
+          committedRule: evalRes.rule,
           committedAttempts: attempt,
           deferEffects,
         });

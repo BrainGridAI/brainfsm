@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { AnyMachine } from "../../src/index.js";
 import { assertCorrelatedMachines, verifyMachine } from "../../src/testing/index.js";
 import {
   ALL_PRODUCTION_MACHINES,
@@ -41,6 +43,7 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
       from: "PUBLISHING",
       event: "DEPLOY_READY",
       to: "BUILDING",
+      rule: "PUBLISHING:DEPLOY_READY:0",
       effects: ["TRIGGER_EDGE_BUILD"],
     });
 
@@ -146,5 +149,32 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
     const noGcDeltaBytes = process.memoryUsage().heapUsed - noGcBefore;
     expect(noGcCount).toBe(100_000);
     expect(noGcDeltaBytes).toBeLessThanOrEqual(32_768);
+  });
+});
+
+describe("FSM-10 R9: a 0.1.x machine with valid input keeps its results", () => {
+  it("FSM-10 AC17: the 20 production machines give the legacy fields recorded on the 0.1.1 build", () => {
+    // Recorded on f2717ab (0.1.1): for each cell of each machine, one input per branch that takes
+    // that branch with a true guard, one input where every guard is false, and one input for each
+    // cell with no edge. Each row: machine, state, event, ctx, payload, to or reason, effects.
+    const rows = JSON.parse(
+      readFileSync(join(ROOT, "tests", "fixtures", "legacy-transitions-0.1.1.json"), "utf8"),
+    ) as Array<[string, string, string, object, object | null, string, string[] | null]>;
+    const byName = new Map<string, AnyMachine>(ALL_PRODUCTION_MACHINES.map((m) => [m.name, m]));
+    expect(rows.length).toBe(440);
+    expect(new Set(rows.map((r) => r[0])).size).toBe(20);
+    for (const [name, state, event, ctx, payload, toOrReason, effects] of rows) {
+      const machine = byName.get(name);
+      expect(machine, name).toBeDefined();
+      const r = machine?.transition(state, event, ctx, ...(payload === null ? [] : [payload]));
+      const legacy = r?.ok
+        ? { ok: true, from: r.from, event: r.event, to: r.to, effects: r.effects }
+        : { ok: false, from: r?.from, event: r?.event, reason: r?.reason };
+      const expected =
+        effects === null
+          ? { ok: false, from: state, event, reason: toOrReason }
+          : { ok: true, from: state, event, to: toOrReason, effects };
+      expect(legacy, `${name} ${state} ${event}`).toEqual(expected);
+    }
   });
 });

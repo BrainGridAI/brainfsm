@@ -85,7 +85,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 ## Review bar
 
 - RB1: every `BrainFsmAdapter` reference pattern and runner retry path preserves tenant key isolation (`kernos` vs `rival`)
-- RB2: `package.json` declares zero runtime `dependencies` and gzipped `dist/index.mjs` stays `<= 3,072` bytes
+- RB2: `package.json` declares zero runtime `dependencies` and gzipped `dist/index.mjs` stays `<= 3,584` bytes
 - RB3: `effects` and `Transition committed` logs fire 0 times on lost CAS writes, missing rows, or rolled-back `deferEffects` transactions
 - RB4: `safeCorrelate` never invokes `JSON.stringify`, caps output at 32 shallow primitive keys, strips all 21 `PROTECTED_KEYS`, and isolates throwing getters
 

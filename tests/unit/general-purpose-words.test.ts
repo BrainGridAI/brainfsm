@@ -1,0 +1,268 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * The library stays general purpose (FSM-10 R10). Each word below names one host's workflow
+ * tooling, not a state machine concept, so none of them may appear in the library's code, docs,
+ * changelog or the tests FSM-10 added, except where an allow-list entry names the file, the exact
+ * text of the occurrence and the general meaning that makes it fit.
+ */
+const HOST_WORDS = [
+  "kit",
+  "factory",
+  "stage",
+  "review",
+  "round",
+  "finding",
+  "shard",
+  "approval",
+  "consent",
+  "merge",
+  "release",
+  "sandbox",
+  "task",
+  "braingrid",
+] as const;
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const GUARDED_DIRS = ["src", "docs", "changelog/entries"];
+const GUARDED_FILES = [
+  "README.md",
+  "tests/unit/transition-diagnostics.test.ts",
+  "tests/integration/runner-diagnostics.test.ts",
+];
+const TEXT_FILE = /\.(md|ts|mts|cts|js|mjs|cjs|json|svg)$/;
+
+interface AllowEntry {
+  /** A guarded path, or "*" for every guarded file. */
+  readonly file: string;
+  readonly word: (typeof HOST_WORDS)[number];
+  /** The exact text of the allowed occurrence; only a word inside this text is allowed. */
+  readonly text: string;
+  /** The general meaning that makes the word fit a general-purpose library. */
+  readonly reason: string;
+}
+
+const ALLOW: readonly AllowEntry[] = [
+  {
+    file: "*",
+    word: "braingrid",
+    text: "@braingrid/brainfsm",
+    reason: "the npm package name and its subpaths, which users must type to install and import",
+  },
+  {
+    file: "README.md",
+    word: "braingrid",
+    text: "%40braingrid%2Fbrainfsm",
+    reason: "the npm package name, URL-encoded in the version badge",
+  },
+  {
+    file: "README.md",
+    word: "braingrid",
+    text: "[BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)",
+    reason: "the publisher credit that an open-source package names",
+  },
+  {
+    file: "README.md",
+    word: "round",
+    text: "A database round trip",
+    reason: "a round trip is a general network term for one request and its response",
+  },
+  {
+    file: "README.md",
+    word: "task",
+    text: "afterResponse: (task: () => Promise<void>) => void",
+    reason: "a callback parameter name of a general web framework hook",
+  },
+  {
+    file: "docs/adapters.md",
+    word: "round",
+    text: "SELECT round-trip",
+    reason: "a round trip is a general network term for one request and its response",
+  },
+  {
+    file: "changelog/entries/2026-12-06-01-define-verify-and-run-state-machines.ts",
+    word: "stage",
+    text: "stage multi-machine transactions",
+    reason: "the general verb (prepare in steps), in a released entry that must stay byte for byte",
+  },
+  {
+    file: "docs/changelog.md",
+    word: "stage",
+    text: "stage multi-machine transactions",
+    reason: "the general verb, generated from the released entry",
+  },
+  {
+    file: "docs/changelog.md",
+    word: "release",
+    text: "Release history for `brainfsm`",
+    reason: "a software version release, the heading the changelog generator writes",
+  },
+  {
+    file: "src/testing/correlate-scanner.ts",
+    word: "merge",
+    text: "const merge = (",
+    reason: "an array union helper",
+  },
+  {
+    file: "src/testing/correlate-scanner.ts",
+    word: "merge",
+    text: ": merge(a.",
+    reason: "calls of the array union helper",
+  },
+  {
+    file: "src/testing/scanner-ts-erase.ts",
+    word: "release",
+    text: "every Node 22 release",
+    reason: "a Node.js version release",
+  },
+  {
+    file: "src/testing/scanner-ts-erase.ts",
+    word: "factory",
+    text: "classic (default factory",
+    reason: "the JSX factory function of the classic JSX transform",
+  },
+  {
+    file: "src/testing/scanner-ts-erase.ts",
+    word: "factory",
+    text: "with the default factory.",
+    reason: "the JSX factory function of the classic JSX transform",
+  },
+  {
+    file: "src/testing/scanner-ts-erase.ts",
+    word: "factory",
+    text: "const factory of",
+    reason: "a loop variable over JSX factory names",
+  },
+  {
+    file: "src/testing/scanner-ts-erase.ts",
+    word: "factory",
+    text: "jsxFactory: factory",
+    reason: "the TypeScript jsxFactory compiler option and its value",
+  },
+];
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const HOST_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${HOST_WORDS.map(escapeRe).join("|")}|check\\s+run)(?![\\p{L}\\p{N}])`,
+  "giu",
+);
+
+/** Returns one problem line per host word with no allow-list entry, and per entry with no reason. */
+function findHostWords(files: ReadonlyMap<string, string>, allow: readonly AllowEntry[]): string[] {
+  const problems: string[] = [];
+  for (const entry of allow) {
+    if (!entry.reason.trim() || !entry.text.trim()) {
+      problems.push(`allow-list entry ${entry.file} "${entry.text}" has no reason or text`);
+    }
+  }
+  const valid = allow.filter((e) => e.reason.trim() && e.text.trim());
+  for (const [file, content] of files) {
+    const spans: Array<[number, number, string]> = [];
+    for (const entry of valid) {
+      if (entry.file !== "*" && entry.file !== file) continue;
+      for (
+        let at = content.indexOf(entry.text);
+        at >= 0;
+        at = content.indexOf(entry.text, at + 1)
+      ) {
+        spans.push([at, at + entry.text.length, entry.word]);
+      }
+    }
+    for (const m of content.matchAll(HOST_RE)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const word = m[0].toLowerCase().replace(/\s+/g, " ");
+      if (spans.some(([a, b, w]) => a <= start && end <= b && w === word)) continue;
+      const line = content.slice(0, start).split("\n").length;
+      problems.push(`${file}:${line}: "${word}"`);
+    }
+  }
+  return problems;
+}
+
+const walk = (dir: string): string[] =>
+  readdirSync(join(ROOT, dir)).flatMap((name) => {
+    const rel = `${dir}/${name}`;
+    return statSync(join(ROOT, rel)).isDirectory() ? walk(rel) : [rel];
+  });
+
+const readGuardedTree = (): Map<string, string> => {
+  const files = new Map<string, string>();
+  for (const rel of [...GUARDED_DIRS.flatMap(walk), ...GUARDED_FILES]) {
+    if (TEXT_FILE.test(rel)) files.set(rel, readFileSync(join(ROOT, rel), "utf8"));
+  }
+  return files;
+};
+
+describe("FSM-10 R10: the library stays general purpose", () => {
+  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
+    for (const rel of GUARDED_FILES) expect(existsSync(join(ROOT, rel)), rel).toBe(true);
+    expect(findHostWords(readGuardedTree(), ALLOW)).toEqual([]);
+  });
+
+  it("FSM-10 AC22.2: a host word in a code comment fails, naming the file, the line and the word", () => {
+    const tree = readGuardedTree();
+    const file = "src/core/machine.ts";
+    const before = tree.get(file) ?? "";
+    tree.set(file, `${before}// run the next kit stage\n`);
+    const line = `${before}x`.split("\n").length;
+    expect(findHostWords(tree, ALLOW)).toEqual([
+      `${file}:${line}: "kit"`,
+      `${file}:${line}: "stage"`,
+    ]);
+  });
+
+  it("FSM-10 AC22.3: host words in the docs fail, check run across a line break included", () => {
+    const tree = readGuardedTree();
+    const file = "docs/api.md";
+    const before = tree.get(file) ?? "";
+    tree.set(file, `${before}a sandbox for each check\nrun\n`);
+    const line = `${before}x`.split("\n").length;
+    expect(findHostWords(tree, ALLOW)).toEqual([
+      `${file}:${line}: "sandbox"`,
+      `${file}:${line}: "check run"`,
+    ]);
+  });
+
+  it("FSM-10 AC22.4: host words in the README fail in any letter case", () => {
+    const tree = readGuardedTree();
+    const before = tree.get("README.md") ?? "";
+    tree.set("README.md", `${before}Approval and consent flow\n`);
+    const line = `${before}x`.split("\n").length;
+    expect(findHostWords(tree, ALLOW)).toEqual([
+      `README.md:${line}: "approval"`,
+      `README.md:${line}: "consent"`,
+    ]);
+  });
+
+  it("FSM-10 AC22.5: an allow-list entry with an empty reason fails, naming the entry", () => {
+    const entry: AllowEntry = { file: "README.md", word: "round", text: "round trip", reason: " " };
+    expect(findHostWords(new Map(), [...ALLOW, entry])).toEqual([
+      'allow-list entry README.md "round trip" has no reason or text',
+    ]);
+  });
+
+  it("FSM-10 AC22.6: the package name in a docs import passes, and only that exact text", () => {
+    const tree = readGuardedTree();
+    const before = tree.get("docs/api.md") ?? "";
+    tree.set("docs/api.md", `${before}import { defineMachine } from "@braingrid/brainfsm";\n`);
+    expect(findHostWords(tree, ALLOW)).toEqual([]);
+    tree.set("docs/api.md", `${before}see braingrid.ai\n`);
+    expect(findHostWords(tree, ALLOW)).toEqual([
+      `docs/api.md:${`${before}x`.split("\n").length}: "braingrid"`,
+    ]);
+  });
+
+  it("FSM-10 AC22.7: a word counts only when no letter or digit touches it", () => {
+    const files = new Map([["x.md", "kitchen kit_stage kit-stage Kit. roundabout tasks"]]);
+    expect(findHostWords(files, [])).toEqual([
+      'x.md:1: "kit"',
+      'x.md:1: "stage"',
+      'x.md:1: "kit"',
+      'x.md:1: "stage"',
+      'x.md:1: "kit"',
+    ]);
+  });
+});

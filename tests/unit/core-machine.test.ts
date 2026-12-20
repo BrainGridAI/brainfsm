@@ -67,6 +67,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       from: "RUNNING",
       event: "CANCEL",
       to: "CANCELLED",
+      rule: "RUNNING:CANCEL:0",
       effects: [],
     });
     expect(machine.can("DRAFT", "START", baseCtx)).toBe(true);
@@ -268,6 +269,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "SYNTH_FAILED",
         to: "SYNTHESIZING",
+        rule: "SYNTHESIZING:SYNTH_FAILED:0",
         effects: [],
       });
       expect(secondSpy).not.toHaveBeenCalled();
@@ -281,6 +283,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "SYNTH_FAILED",
         to: "FAILED",
+        rule: "SYNTHESIZING:SYNTH_FAILED:1",
         effects: ["EMIT_FAILED"],
       });
     });
@@ -333,6 +336,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "ABORT",
         to: "FAILED",
+        rule: "SYNTHESIZING:ABORT:0",
         effects: [],
       });
       expect(captured).toEqual(["timeout"]);
@@ -346,6 +350,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "SYNTH_OK",
         to: "COMPLETED",
+        rule: "SYNTHESIZING:SYNTH_OK:0",
         effects: [],
       });
     });
@@ -650,6 +655,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: true,
       from: "A",
       to: "B",
+      rule: "A:GO:0",
       event: "GO",
       effects: ["EFF_OK"],
     });
@@ -1282,6 +1288,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: true,
       from: "A",
       to: "B",
+      rule: "A:GO:0",
       event: "GO",
       effects: [],
     });
@@ -1291,6 +1298,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: true,
       from: "A",
       to: "B",
+      rule: "A:SUBMIT:0",
       event: "SUBMIT",
       effects: ["SENT"],
     });

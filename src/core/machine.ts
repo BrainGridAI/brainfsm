@@ -40,6 +40,9 @@ const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? [..
 const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
+const ID_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
+
 export const q = (v: unknown): void => {
   try {
     for (let o = v as object | null, n = 16; o; o = Object.getPrototypeOf(o)) {
@@ -167,9 +170,20 @@ export function defineMachine<
         throw fail(`duplicate "${fromState}"."${eventName}"`);
       }
 
+      const ids = new Set<string>();
       const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
         const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
         const toState = reqState(own(rawBranch, "to"), loc);
+        const idDesc = Object.getOwnPropertyDescriptor(rawBranch, "id");
+        const id: unknown = idDesc?.value;
+        if (
+          (idDesc && !("value" in idDesc)) ||
+          (id !== undefined && (typeof id !== "string" || !ID_RE.test(id) || ids.has(id)))
+        ) {
+          throw inv(`id on ${loc}`);
+        }
+        if (id) ids.add(id);
+        const rule = `${esc(fromState)}:${esc(eventName)}:${id ?? branchIndex}`;
         const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
           rawBranch,
           "guard",
@@ -190,6 +204,7 @@ export function defineMachine<
           event: eventName as Event,
           to: toState,
           effects,
+          rule,
         });
         const guard = rawGuard ?? null;
         rawEdges.push(
@@ -198,6 +213,7 @@ export function defineMachine<
             to: toState,
             event: eventName,
             branchIndex,
+            rule,
             guard,
             effects,
             shared,
