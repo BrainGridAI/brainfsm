@@ -263,7 +263,7 @@ CI compiles every recipe under `tsc --strict`. The `node-postgres` recipe is bel
 - [SQLite (`node:sqlite`)](./docs/adapters.md#sqlite-nodesqlite)
 - [Durable workflow engines (Inngest and Temporal)](./docs/adapters.md#durable-workflow-engines-inngest-and-temporal)
 
-If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by the entity key, the replaced token and the intent id (`JSON.stringify([key, token, intent.id])`) so your own retries stay idempotent. Two effects with one tag in one commit have different intent ids. When two machines share an outbox, put the machine name in the key too.
+If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by the entity key, the replaced token and the intent id (`JSON.stringify([key, token, intent.id])` when the key and the token are strings; map any other type to a string first, as [docs/adapters.md](./docs/adapters.md) shows) so your own retries stay idempotent. Two effects with one tag in one commit have different intent ids. When two machines share an outbox, put the machine name in the key too.
 
 ### `node-postgres` (`pg` with Next.js `after()`)
 

@@ -143,6 +143,29 @@ describe("FSM-10 R1: a guard promise", () => {
     }
   });
 
+  it("FSM-10 AC1: a non-extensible guard promise with an inherited constructor getter is handled through that getter", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let calls = 0;
+      class Counted<T> extends Promise<T> {}
+      Object.defineProperty(Counted.prototype, "constructor", {
+        get() {
+          calls += 1;
+          return Promise;
+        },
+      });
+      const promise = Object.preventExtensions(Counted.reject(new Error("guard")));
+      expect(guardOn(promise).transition("A", "GO", {})).toMatchObject({ reason: "GUARD_FAULT" });
+      expect(calls).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("FSM-10 AC1: a guard promise keeps its own constructor property as it was", () => {
     const getter = () => Promise;
     const promise = Promise.reject(new Error("guard"));

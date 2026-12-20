@@ -11,7 +11,7 @@ export default {
     {
       title:
         "Breaking: a guard that throws or returns a value that is not a boolean now gives `GUARD_FAULT`",
-      body: "`assert` and `dispatchOrThrow` throw `GuardFaultError`, not `GuardBlockedError`. The result carries the `rule`, the `branch` index and the error as `cause`. When a guard returns a promise, the core marks it handled so its rejection does not stop the process: it puts an own `constructor` on the returned value while it attaches the handler, then restores the old property; a proxy that refuses to delete it keeps it. A promise whose `constructor` is a getter that throws and cannot be redefined (for example on a frozen promise) cannot be marked handled by any code.",
+      body: "`assert` and `dispatchOrThrow` throw `GuardFaultError`, not `GuardBlockedError`. The result carries the `rule`, the `branch` index and the error as `cause`. A guard must return a boolean. If it returns a promise, the core marks the promise handled so a rejection does not stop the process: it sets a `constructor` property on the returned value for a moment and then restores it, and a proxy that refuses the restore keeps the property. A frozen promise whose `constructor` lookup throws cannot be marked handled, so return a boolean from each guard.",
     },
     {
       title: "Breaking: a payload event called with no payload now fails with `MISSING_PAYLOAD`",
