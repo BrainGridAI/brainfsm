@@ -9,6 +9,7 @@ import {
 } from "./errors.js";
 import type {
   ContextMarker,
+  EffectIntent,
   EventsRecord,
   InternalEdgeDescriptor,
   Machine,
@@ -48,6 +49,36 @@ const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
 const ID_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const gpd = Object.getOwnPropertyDescriptor;
+const proto = Object.getPrototypeOf;
+const OBJ_PROTO = Object.prototype;
+
+/**
+ * Returns a deep-frozen copy of plain data, or throws `bad`. Each property is read one time, as
+ * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, a value
+ * that is not finite, or an object that is not plain is refused. A value may repeat (no cycle).
+ */
+const plainCopy = (v: unknown, bad: () => Error, path: unknown[] = []): unknown => {
+  if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (!v || typeof v !== "object" || path.includes(v)) throw bad();
+  const isArr = Array.isArray(v);
+  const keys = Reflect.ownKeys(v);
+  const p = proto(v);
+  if (
+    isArr ? p !== Array.prototype || keys.length !== v.length + 1 : p !== OBJ_PROTO && p !== null
+  ) {
+    throw bad();
+  }
+  path.push(v);
+  const entries = (isArr ? keys.slice(0, -1) : keys).map((k, i) => {
+    const d = gpd(v, isArr ? i : k);
+    if (typeof k === "symbol" || !d || !("value" in d) || !d.enumerable) throw bad();
+    return [k, plainCopy(d.value, bad, path)] as const;
+  });
+  path.pop();
+  return freeze(isArr ? entries.map((e) => e[1]) : Object.fromEntries(entries));
+};
 const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
 
 export const q = (v: unknown): void => {
@@ -197,12 +228,35 @@ export function defineMachine<
           throw inv(`guard on ${loc}`);
         }
         const rawEffects = own(rawBranch, "effects");
-        const snap = rawEffects === undefined ? [] : snapArr<Effect>(rawEffects);
-        if (!snap?.every((ef) => typeof ef === "string")) {
-          throw inv(`effects on ${loc}`);
-        }
-
-        const effects = freeze(snap);
+        const snap = rawEffects === undefined ? [] : snapArr(rawEffects);
+        const badEffect = () => inv(`effects on ${loc}`);
+        if (!snap) throw badEffect();
+        // A string entry is `{ type }`. An object entry is read through its own data properties
+        // `type` and `data`, one time each, and its data is copied and deeply frozen.
+        const intents = snap.map((entry, pos) => {
+          let type = entry;
+          let data: unknown;
+          if (typeof entry !== "string") {
+            const p = isObj(entry) ? proto(entry) : 0;
+            if (p !== OBJ_PROTO && p !== null) throw badEffect();
+            const t = gpd(entry, "type");
+            const d = gpd(entry, "data");
+            if (
+              typeof t?.value !== "string" ||
+              (d && !("value" in d)) ||
+              (!d && "data" in (entry as object))
+            ) {
+              throw badEffect();
+            }
+            type = t.value;
+            data = d?.value === undefined ? undefined : plainCopy(d.value, badEffect);
+          }
+          const id = `${rule}#${pos}`;
+          return freeze(
+            data === undefined ? { type, id } : { type, id, data },
+          ) as EffectIntent<Effect>;
+        });
+        const effects = freeze(intents.map((i) => i.type));
         const result: TransitionSuccess<State, Event, Effect> = freeze({
           ok: true as const,
           from: fromState as State,
@@ -210,6 +264,7 @@ export function defineMachine<
           to: toState,
           effects,
           rule,
+          intents: freeze(intents),
         });
         const guard = rawGuard ?? null;
         rawEdges.push(

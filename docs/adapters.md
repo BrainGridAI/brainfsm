@@ -22,7 +22,7 @@ export type CasWriteResult<State extends string, Ctx, Token, Row> =
     };
 ```
 
-Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `AdapterFor<typeof myMachine, Key, Token, Row>`, alongside `EffectsFor<typeof myMachine, Key, Row>` for `effects` handler maps):
+Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `AdapterFor<typeof myMachine, Key, Token, Row>`, alongside `EffectsFor<typeof myMachine, Key, Row, Token>` for `effects` handler maps):
 
 1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` (or `undefined`) when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
 2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`).
@@ -69,12 +69,16 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 - **SQL `WHERE` predicate (`AND turn_fence = $expectedFence` or version bump on fence rotation)** guarantees atomic database-level fencing between `load` and `compareAndSet`.
 - **`isOwned(snapshot)`** runs synchronously before `machine.transition` on every attempt (returning `OWNERSHIP_LOST` before `compareAndSet` runs) and on reload after a failed `compareAndSet` write (even at `attempt === maxAttempts`, classifying a mid-flight fence rotation as `{ ok: false, reason: "OWNERSHIP_LOST" }` and `OwnershipLostError` on `dispatchOrThrow` rather than `NO_TRANSITION` or `CONFLICT`). Non-boolean returns (including accidental `async` callbacks) fail closed as `OWNERSHIP_LOST`, whereas synchronous exceptions thrown by `isOwned` or `adapter` log `[<name>] Ownership check threw` or `[<name>] Adapter failed` and propagate to the caller so bugs in host predicates surface directly.
 
-## Pattern 3: Mirror Columns and Outbox Rows via `input.effects`
+## Pattern 3: Mirror Columns and Outbox Rows via `input.effects` and `input.intents`
 
-`compareAndSet` receives `input.effects` (`readonly Effect[]`), the exact frozen list of declarative effect tags selected by the winning transition branch. You can use `input.effects` inside the same SQL statement or database transaction to:
+`compareAndSet` receives `input.effects` (`readonly Effect[]`), the exact frozen list of declarative effect tags selected by the winning transition branch, and `input.intents`, the same effects as typed intents `{ type, id, data? }`. A branch lists an effect as a tag or as `{ type, data }` with plain data; each intent `id` is `<rule>#<position>`. You can use them inside the same SQL statement or database transaction to:
 
 - Set mirror timestamps (`completed_at = CASE WHEN $6 THEN NOW() ELSE completed_at END` when `input.effects.includes("PUBLISH_REPORT")`).
-- Insert transactional outbox rows (`INSERT INTO outbox_events ...`) inside the same ACID commit as the `UPDATE` statement, while keeping fast in-process notifications (`revalidateTag`, WebSocket broadcast) in `createRunner` `effects` handlers.
+- Insert transactional outbox rows (`INSERT INTO outbox_events ...`) inside the same ACID commit as the `UPDATE` statement, one per intent, while keeping fast in-process notifications (`revalidateTag`, WebSocket broadcast) in `createRunner` `effects` handlers.
+
+Key each outbox row on the entity key, the token that the write replaced (`input.token`) and `intent.id`, with an injective encoding of the whole tuple, for example `JSON.stringify([key, token, intent.id])` where the key and the token are strings. An adapter with another key or token type maps each to a string that it never reuses for another value. The key is the same for each delivery of one commit and different for two commits only when the adapter never reuses a token for an entity: a version column that only goes up does this. Each `effects` handler gets the same `intent` and `token`, so it can use the same key. [docs/api.md](./api.md#an-outbox-in-the-same-write-intents-in-compareandset) shows a worked example.
+
+A row whose stored status the machine does not declare makes `dispatch` reject with `UnknownStateError`, with no write and no effect: keep legacy states in `transitions` during a migration (Pattern 6).
 
 ## Pattern 4: Multi-Machine Transactions with `deferEffects`
 
@@ -124,7 +128,7 @@ If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP
 Handle transport timeouts explicitly:
 
 1. Let the `ETIMEDOUT` error surface to your caller or job queue retry policy.
-2. Make external effects idempotent by keying outbound webhooks, emails, or workflow triggers on `(entityId, toState, version)` (`Idempotency-Key: run_123:DISPATCHING:5`).
+2. Make external effects idempotent by keying outbound webhooks, emails, or workflow triggers on the entity key, the replaced token and the intent id (`Idempotency-Key: ["run_123","5","QUEUED:CLAIM:0#0"]`). Each handler gets `intent` and `token`; two effects with one tag in one commit have different intent ids.
 3. On retry, reload the row (`load(key)`) or include an `applied_op_id` column on the entity row so a retried worker sees whether its write already landed before re-dispatching.
 
 ## Pattern 6: Schema Evolution and Rolling Deploys
@@ -559,6 +563,7 @@ interface WorkflowRunReceipt {
   stepId: string;
   version: number;
   effects: readonly WorkflowEffect[];
+  intentIds: readonly string[];
 }
 
 interface WorkflowRunRow {
@@ -605,7 +610,8 @@ export async function executeWorkflowSteps(
   leaseToken: number,
 ): Promise<void> {
   // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
-  // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects }`
+  // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects,
+  // intentIds: params.intents.map((intent) => intent.id) }`
   // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
   const runner = createRunner(workflowEntityMachine, {
     adapter,
@@ -633,13 +639,14 @@ export async function executeWorkflowSteps(
       stepId,
       version: transitioned.row.version,
       effects: transitioned.effects,
+      intentIds: transitioned.intents.map((intent) => intent.id),
     };
   });
 
-  for (const effect of receipt.effects) {
-    await step.run(`effect-${effect}-${receipt.version}`, async () => {
-      // Key downstream calls by (key.id, effect, version) for idempotency.
-      return `${key.id}:${effect}:${receipt.version}`;
+  for (const intentId of receipt.intentIds) {
+    await step.run(`effect-${intentId}-${receipt.version}`, async () => {
+      // Key downstream calls by (key.id, version, intent id): two effects with one tag stay apart.
+      return JSON.stringify([key.id, String(receipt.version), intentId]);
     });
   }
 }

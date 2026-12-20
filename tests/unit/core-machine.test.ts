@@ -71,6 +71,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       event: "CANCEL",
       to: "CANCELLED",
       rule: "RUNNING:CANCEL:0",
+      intents: [],
       effects: [],
     });
     expect(machine.can("DRAFT", "START", baseCtx)).toBe(true);
@@ -273,6 +274,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         event: "SYNTH_FAILED",
         to: "SYNTHESIZING",
         rule: "SYNTHESIZING:SYNTH_FAILED:0",
+        intents: [],
         effects: [],
       });
       expect(secondSpy).not.toHaveBeenCalled();
@@ -287,6 +289,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         event: "SYNTH_FAILED",
         to: "FAILED",
         rule: "SYNTHESIZING:SYNTH_FAILED:1",
+        intents: [{ type: "EMIT_FAILED", id: "SYNTHESIZING:SYNTH_FAILED:1#0" }],
         effects: ["EMIT_FAILED"],
       });
     });
@@ -343,6 +346,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         event: "ABORT",
         to: "FAILED",
         rule: "SYNTHESIZING:ABORT:0",
+        intents: [],
         effects: [],
       });
       expect(captured).toEqual(["timeout"]);
@@ -357,6 +361,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         event: "SYNTH_OK",
         to: "COMPLETED",
         rule: "SYNTHESIZING:SYNTH_OK:0",
+        intents: [],
         effects: [],
       });
     });
@@ -662,6 +667,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       from: "A",
       to: "B",
       rule: "A:GO:0",
+      intents: [{ type: "EFF_OK", id: "A:GO:0#0" }],
       event: "GO",
       effects: ["EFF_OK"],
     });
@@ -1309,6 +1315,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       from: "A",
       to: "B",
       rule: "A:GO:0",
+      intents: [],
       event: "GO",
       effects: [],
     });
@@ -1319,6 +1326,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       from: "A",
       to: "B",
       rule: "A:SUBMIT:0",
+      intents: [{ type: "SENT", id: "A:SUBMIT:0#0" }],
       event: "SUBMIT",
       effects: ["SENT"],
     });

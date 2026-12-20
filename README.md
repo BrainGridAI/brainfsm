@@ -17,7 +17,7 @@
 
 - **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
 - **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
-- **Small and fast.** `0` runtime dependencies. `2,765` B gzipped after tree-shaking, or `3,536` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
+- **Small and fast.** `0` runtime dependencies. `3,179` B gzipped after tree-shaking, or `3,929` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
 - **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
@@ -31,7 +31,9 @@
 5. [Persistence Adapters](#persistence-adapters)
 6. [Ecosystem Comparison Matrix](#ecosystem-comparison-matrix)
 7. [When Not to Use brainfsm](#when-not-to-use-brainfsm)
-8. [API Summary](#api-summary)
+8. [Results, Reasons, Rules, and Intents](#results-reasons-rules-and-intents)
+9. [Moving from 0.1.x](#moving-from-01x)
+10. [API Summary](#api-summary)
 
 ## What to Tell Your Agent
 
@@ -173,7 +175,7 @@ const result = await runRunner.dispatch(
 );
 
 if (!result.ok) {
-  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, or GUARD_BLOCKED
+  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, GUARD_BLOCKED, or GUARD_FAULT
   console.warn("run_42 did not move:", result.reason);
 }
 ```
@@ -206,7 +208,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.1` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`2,765`** | **`3,536`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.1` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,179`** | **`3,929`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -246,7 +248,7 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 - **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, and `@braingrid/brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), and `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter).
-- **Bundle budget**: the unbundled `dist/index.mjs` closure is `3,534` B gzipped. The build fails above `3,584` B.
+- **Bundle budget**: the unbundled `dist/index.mjs` closure is `3,934` B gzipped. The build fails above `4,096` B.
 
 ## Persistence Adapters
 
@@ -260,7 +262,7 @@ CI compiles every recipe under `tsc --strict`. The `node-postgres` recipe is bel
 - [SQLite (`node:sqlite`)](./docs/adapters.md#sqlite-nodesqlite)
 - [Durable workflow engines (Inngest and Temporal)](./docs/adapters.md#durable-workflow-engines-inngest-and-temporal)
 
-If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by `(entityId, toState, version)` so your own retries stay idempotent.
+If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by the entity key, the replaced token and the intent id (`JSON.stringify([key, token, intent.id])`) so your own retries stay idempotent. Two effects with one tag in one commit have different intent ids.
 
 ### `node-postgres` (`pg` with Next.js `after()`)
 
@@ -383,6 +385,34 @@ The full `14`-row matrix across `8` approaches, side-by-side code, and a CAS rac
 4. **General reactive client stores (`sidebarOpen`, filter drafts, optimistic form slices)**: use **`@xstate/store`** or **`zustand`**. They optimize React selector subscriptions rather than finite graph verification or database CAS.
 5. **One-off pure union data mapping with no persisted lifecycle and no graph invariants**: use **`ts-pattern`** or a TypeScript `switch` with `satisfies never`.
 6. **Guaranteed cross-process side-effect delivery across process crashes (`SIGKILL` after SQL commit)**: pair `brainfsm`'s `compareAndSet` (`input.effects`) with a transactional SQL outbox table drained by **`Inngest`**, **`Temporal`**, or a queue worker rather than relying solely on in-process post-commit callbacks.
+
+## Results, Reasons, Rules, and Intents
+
+`machine.transition` returns `{ ok: true, from, to, event, rule, effects, intents }` or `{ ok: false, from, event, reason }`. Each reason has one meaning:
+
+| `reason` | When | Extra fields | `assert` throws |
+| --- | --- | --- | --- |
+| `NO_TRANSITION` | The state declares no edge for the event. | none | `NoTransitionError` |
+| `GUARD_BLOCKED` | Every guard of the cell returned `false`. | `refused`: the rule ids, in order | `GuardBlockedError` |
+| `GUARD_FAULT` | A guard threw or returned a value that is not a boolean. Later branches do not run. | `rule`, `branch`, `cause` | `GuardFaultError` |
+| `MISSING_PAYLOAD` | The event is declared with `payload()` and the payload is `undefined`. No guard runs. | none | `MissingPayloadError` |
+| `UNKNOWN_STATE` | The machine does not declare the state. | none | `UnknownStateError` |
+| `UNKNOWN_EVENT` | The machine does not declare the event. | none | `UnknownEventError` |
+
+A rule id names the branch that decided: `<state>:<event>:<id>` for a branch with an `id`, else `<state>:<event>:<index>`. A `:` or `\` in a state or event name is escaped with `\`. Give a branch an `id` (letters, digits, `_`, `.` and `-`, at most 64) to keep its rule id when you reorder branches.
+
+A branch lists each effect as a tag (`"SEND_RECEIPT"`) or as `{ type, data }` with plain data. `effects` stays the list of tags, and `intents` holds `{ type, id, data? }` for each one, with the id `<rule>#<position>`. The data is copied and frozen when the machine is defined. `compareAndSet` gets the intents to write an outbox in the same transaction, and each `effects` handler gets its `intent` and the `token` that the write replaced. [docs/api.md](./docs/api.md#results-reasons-and-rules) has one worked example for each.
+
+## Moving from 0.1.x
+
+`0.2.0` changes these results. Each one can break a caller:
+
+1. A guard that throws or returns a value that is not a boolean gives `GUARD_FAULT`, not `GUARD_BLOCKED`. `assert` and `dispatchOrThrow` throw `GuardFaultError`, not `GuardBlockedError`.
+2. A payload event called with no payload, or with `undefined`, fails with `MISSING_PAYLOAD`. `dispatch` rejects with `MissingPayloadError`, not `InvalidRunnerConfigError`. Change a `payload<undefined>()` event to `payload<null>()` and send `null`.
+3. An unknown state or event gives `UNKNOWN_STATE` or `UNKNOWN_EVENT`, not `NO_TRANSITION`. `assert` throws `UnknownStateError` or `UnknownEventError`. A stored row with an undeclared state makes `dispatch` reject with `UnknownStateError`, not `TypeError`. `dispatch` with an undeclared event rejects with `UnknownEventError` before it reads the row.
+4. `TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have new members: add them to each exhaustive `switch`. Results and `inspectGraph` edges have new fields (`rule`, `intents`, `refused`): update fixtures that compare whole objects.
+5. `defineMachine` checks a branch `id`: it must be a unique string data property that matches the id format above.
+6. A `correlate` that returns `rule` or `branch` is refused by the scanner, and the runner drops those keys from its log records.
 
 ## API Summary
 

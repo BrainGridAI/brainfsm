@@ -720,8 +720,9 @@ against D4 (D4).
 
 ## Constraints
 
-- **K1 Core ceiling:** each gzip measurement of the core `<= 3,584` B (D3; it was `3,072` B, and
-  the baseline is `3,067` B). Source: D3, which replaces RB2's value in `CLAUDE.md`,
+- **K1 Core ceiling:** each gzip measurement of the core `<= 4,096` B (D5, which replaced D3's
+  `3,584` B; it was `3,072` B, and
+  the baseline is `3,067` B). Source: D5, which replaces RB2's value in `CLAUDE.md`,
   `K1_MAX_GZIP_BYTES` in `scripts/build.mjs` and `tests/unit/package-and-docs.test.ts`.
 - **K2 Runtime dependencies:** `0`. Source: CLAUDE.md, Isomorphic purity.
 - **K3 Host-domain words:** kit, factory, stage, review, round, finding, shard, check run,
@@ -769,6 +770,10 @@ against D4 (D4).
   The guard reads `src/`, `docs/`, `README.md`, `changelog/entries/` and the new test files, and
   leaves out repository tooling and the tests that exist at the baseline. Decided: Nico, passed on
   by the coordinator, "brainfsm stays a general-purpose FSM library with no kit domain knowledge."
+- **D5** (made): K1 becomes `4,096` B for all three gzip measurements, in place of D3's
+  `3,584` B: with L1, L2, L3 and L5 built the core was `3,534` B, and L6 adds `400` B (`3,934` B
+  measured). Decided: Nico, "yes, raise K1 to 4,096 B for all three measurements. Go on with C5
+  and finish FSM-10."
 - **Q1** (answered by D3): raise K1 from `3,072` B to `3,584` B for all three gzip measurements? The five
   changes add four reasons, two result fields, rule id encoding, intent compilation and four
   error classes to a core that has `5` B left. Recommendation: yes, `3,584` B, because the other

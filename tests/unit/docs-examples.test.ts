@@ -1,0 +1,202 @@
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const EXAMPLES_FILE = "docs/examples/order-workflow.ts";
+const DOCS_FILE = "docs/api.md";
+
+/** The 13 worked examples of FSM-10 R11, one per new public API. */
+const EXAMPLE_NAMES = [
+  "rule on success",
+  "refused",
+  "GUARD_FAULT",
+  "MISSING_PAYLOAD",
+  "UNKNOWN_STATE",
+  "UNKNOWN_EVENT",
+  "intents",
+  "handler intent and token",
+  "intents in compareAndSet",
+  "error classes",
+  "inspectGraph rule",
+  "dispatch rule and intents",
+  "dispatch refused",
+] as const;
+
+/** Each `// #region <name>` ... `// #endregion` of the source, or a problem line. */
+const readRegions = (source: string) => {
+  const regions = new Map<string, string[]>();
+  const problems: string[] = [];
+  let open: { name: string; lines: string[] } | null = null;
+  for (const line of source.split("\n")) {
+    const start = /^\/\/ #region (.+)$/.exec(line);
+    if (start) {
+      if (open) problems.push(`"${open.name}" is unpaired`);
+      open = { name: start[1] as string, lines: [] };
+      continue;
+    }
+    if (line === "// #endregion") {
+      if (!open) {
+        problems.push("an #endregion has no #region");
+        continue;
+      }
+      regions.set(open.name, [...(regions.get(open.name) ?? []), open.lines.join("\n")]);
+      open = null;
+      continue;
+    }
+    open?.lines.push(line);
+  }
+  if (open) problems.push(`"${open.name}" is unpaired`);
+  return { regions, problems };
+};
+
+/** Each `<!-- example: <name> -->` block of the docs: the fenced ts code that follows it. */
+const readDocBlocks = (docs: string) => {
+  const blocks = new Map<string, string[]>();
+  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```/g;
+  for (const m of docs.matchAll(re)) {
+    const name = m[1] as string;
+    blocks.set(name, [...(blocks.get(name) ?? []), m[2] as string]);
+  }
+  return blocks;
+};
+
+/** Problems where the docs and the example source disagree, by example name. */
+const compareExamples = (source: string, docs: string, names: readonly string[]): string[] => {
+  const { regions, problems } = readRegions(source);
+  const blocks = readDocBlocks(docs);
+  for (const name of names) {
+    const r = regions.get(name) ?? [];
+    const b = blocks.get(name) ?? [];
+    if (r.length === 0 || b.length === 0) problems.push(`"${name}" is missing`);
+    else if (r.length > 1 || b.length > 1) problems.push(`"${name}" is duplicated`);
+    else if (r[0] !== b[0]) problems.push(`"${name}" is different`);
+  }
+  return problems;
+};
+
+const source = readFileSync(join(ROOT, EXAMPLES_FILE), "utf8");
+const docs = readFileSync(join(ROOT, DOCS_FILE), "utf8");
+
+describe("FSM-10 R11: each docs code block of a new API equals its example source", () => {
+  it("FSM-10 AC24.1: each of the 13 names has one block equal to its one region", () => {
+    expect(compareExamples(source, docs, EXAMPLE_NAMES)).toEqual([]);
+  });
+
+  it('FSM-10 AC24.2: deleting both markers of "refused" fails, naming it as missing', () => {
+    const src = source
+      .replace("// #region refused\n", "")
+      .replace(/(\/\/ declined: .*\n)\/\/ #endregion\n/, "$1");
+    const doc = docs.replace("<!-- example: refused -->", "");
+    expect(compareExamples(src, doc, EXAMPLE_NAMES)).toContain('"refused" is missing');
+  });
+
+  it('FSM-10 AC24.3: a second region "intents" fails, naming it as duplicated', () => {
+    const src = `${source}\n// #region intents\nconst again = 1;\n// #endregion\n`;
+    expect(compareExamples(src, docs, EXAMPLE_NAMES)).toContain('"intents" is duplicated');
+  });
+
+  it('FSM-10 AC24.4: a region "rule on success" with no #endregion fails, naming it as unpaired', () => {
+    const src = source.replace(/(\/\/ paid: .*\n)\/\/ #endregion\n/, "$1");
+    expect(compareExamples(src, docs, EXAMPLE_NAMES)).toContain('"rule on success" is unpaired');
+  });
+
+  it('FSM-10 AC24.5: one changed line of the "GUARD_FAULT" block fails, naming it as different', () => {
+    const doc = docs.replace('authorization: "unavailable",', 'authorization: "down",');
+    expect(doc).not.toBe(docs);
+    expect(compareExamples(source, doc, EXAMPLE_NAMES)).toEqual(['"GUARD_FAULT" is different']);
+  });
+});
+
+describe("FSM-10 R11: each docs example runs and gives the result the docs state", async () => {
+  const ex = await import("../../docs/examples/order-workflow.js");
+
+  it('FSM-10 AC23.1: rule on success gives ok, to "PAID", rule "PLACED:PAY:card"', () => {
+    expect(ex.paid).toMatchObject({ ok: true, to: "PAID", rule: "PLACED:PAY:card" });
+  });
+
+  it("FSM-10 AC23.2: refused gives GUARD_BLOCKED with both rules", () => {
+    expect(ex.declined).toMatchObject({
+      ok: false,
+      reason: "GUARD_BLOCKED",
+      refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"],
+    });
+  });
+
+  it('FSM-10 AC23.3: GUARD_FAULT gives rule "PLACED:PAY:card", branch 0, cause "card service down"', () => {
+    expect(ex.fault).toMatchObject({
+      ok: false,
+      reason: "GUARD_FAULT",
+      rule: "PLACED:PAY:card",
+      branch: 0,
+    });
+    const cause =
+      ex.fault.ok === false && ex.fault.reason === "GUARD_FAULT" ? ex.fault.cause : null;
+    expect((cause as Error).message).toBe("card service down");
+  });
+
+  it("FSM-10 AC23.4: MISSING_PAYLOAD for PAY with no payment", () => {
+    expect(ex.missing).toMatchObject({ ok: false, reason: "MISSING_PAYLOAD", event: "PAY" });
+  });
+
+  it('FSM-10 AC23.5: UNKNOWN_STATE for the stored status "LOST"', () => {
+    expect(ex.unknownState).toMatchObject({ ok: false, reason: "UNKNOWN_STATE", from: "LOST" });
+  });
+
+  it('FSM-10 AC23.6: UNKNOWN_EVENT for "REFUND_ALL"', () => {
+    expect(ex.unknownEvent).toMatchObject({
+      ok: false,
+      reason: "UNKNOWN_EVENT",
+      event: "REFUND_ALL",
+    });
+  });
+
+  it("FSM-10 AC23.7: intents hold the receipt intent with its id and data", () => {
+    expect(ex.intents).toEqual([
+      { type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } },
+    ]);
+  });
+
+  it('FSM-10 AC23.8: the SEND_RECEIPT handler gets intent id "PLACED:PAY:card#0" and token "3"', () => {
+    expect(ex.receipts).toEqual([{ intentId: "PLACED:PAY:card#0", token: "3" }]);
+  });
+
+  it("FSM-10 AC23.9: the outbox row key is the JSON array of the tuple", () => {
+    expect(ex.outboxKeys).toEqual(['["order-17","3","PLACED:PAY:card#0"]']);
+  });
+
+  it("FSM-10 AC23.10: assert throws the four new error classes", () => {
+    expect(ex.assertErrors).toEqual([
+      "GuardFaultError",
+      "MissingPayloadError",
+      "UnknownStateError",
+      "UnknownEventError",
+    ]);
+  });
+
+  it('FSM-10 AC23.11: the edge PLACED to PAID on PAY carries rule "PLACED:PAY:card"', () => {
+    expect(ex.paidByCard).toMatchObject({
+      from: "PLACED",
+      to: "PAID",
+      event: "PAY",
+      rule: "PLACED:PAY:card",
+    });
+  });
+
+  it("FSM-10 AC23.12: dispatch of PAY on order-17 is ok with the rule and its intents", () => {
+    expect(ex.dispatched).toMatchObject({
+      ok: true,
+      to: "PAID",
+      rule: "PLACED:PAY:card",
+      intents: [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }],
+    });
+  });
+
+  it("FSM-10 AC23.13: dispatch of PAY with a declined card gives GUARD_BLOCKED with both rules", () => {
+    expect(ex.dispatchDeclined).toMatchObject({
+      ok: false,
+      reason: "GUARD_BLOCKED",
+      refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"],
+    });
+  });
+});

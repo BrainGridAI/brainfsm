@@ -16,6 +16,7 @@ import {
 import { q as silencePromise } from "../core/machine.js";
 import type {
   AnyMachine,
+  EffectIntent,
   EventPayload,
   EventPayloadTag,
   IntersectEventPayloads,
@@ -104,6 +105,11 @@ export interface BrainFsmAdapter<
     readonly token: Token | undefined;
     readonly event: E;
     readonly effects: readonly Effect[];
+    /**
+     * The effects as typed intents, to write to an outbox in the same transaction. Key each on
+     * the entity key, the replaced `token` and `intent.id`, with an injective encoding.
+     */
+    readonly intents: readonly EffectIntent<Effect>[];
     readonly ctx: Ctx;
     readonly payload: EventPayload<EventsMap, E>;
     readonly row: Row;
@@ -127,7 +133,7 @@ export type AdapterFor<
   MachineEventsMap<M>
 >;
 
-export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>> = [
+export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>, Token = unknown> = [
   MachineEffect<M>,
 ] extends [never]
   ? undefined
@@ -138,10 +144,17 @@ export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>> = [
         MachineCtx<M>,
         Key,
         Row,
-        MachineEventsMap<M>
+        MachineEventsMap<M>,
+        K,
+        Token
       >;
     };
 
+/**
+ * Runs once per intent of a committed transition, in order. `intent` is the typed effect with its
+ * stable id, and `token` is the token the write replaced: the same for each delivery of one
+ * commit, so `[key, token, intent.id]` keys an idempotent side effect.
+ */
 export type EffectHandler<
   State extends string,
   Event extends string,
@@ -149,6 +162,8 @@ export type EffectHandler<
   Key,
   Row,
   EventsMap,
+  Effect extends string = string,
+  Token = unknown,
 > = (input: {
   readonly key: Key;
   readonly from: State;
@@ -158,6 +173,8 @@ export type EffectHandler<
   readonly payload: EventPayload<EventsMap, Event>;
   readonly row: Row;
   readonly attempts: number;
+  readonly intent: EffectIntent<Effect>;
+  readonly token: Token | undefined;
 }) => PromiseLike<unknown> | unknown;
 
 export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
@@ -176,7 +193,7 @@ export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
 } & ([MachineEffect<M>] extends [never]
   ? { readonly effects?: undefined }
   : {
-      readonly effects: EffectsFor<M, NoInfer<Key>, NoInfer<Row>>;
+      readonly effects: EffectsFor<M, NoInfer<Key>, NoInfer<Row>, NoInfer<Token>>;
     });
 
 type DispatchPayloadField<EventsMap, E> = [EventPayloadTag<EventsMap, E>] extends ["none"]
@@ -229,6 +246,8 @@ export type DispatchSuccess<
   readonly effects: readonly Effect[];
   /** Rule id of the branch that was committed (see `TransitionSuccess.rule`). */
   readonly rule: string;
+  /** The committed effects as typed intents (see `TransitionSuccess.intents`). */
+  readonly intents: readonly EffectIntent<Effect>[];
   readonly row: Row;
   readonly attempts: number;
   readonly effectErrors: readonly EffectFailure<Effect>[];
@@ -722,6 +741,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly committedTo: State;
     readonly committedEffects: readonly Effect[];
     readonly committedRule: string;
+    readonly committedIntents: readonly EffectIntent<Effect>[];
+    readonly committedToken: Token | undefined;
     readonly committedAttempts: number;
     readonly deferEffects: ((runPostCommit: () => Promise<void>) => void) | undefined;
   }): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
@@ -735,6 +756,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       committedTo,
       committedEffects,
       committedRule,
+      committedIntents,
+      committedToken,
       committedAttempts,
       deferEffects,
     } = params;
@@ -760,14 +783,17 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
     const runHandlers = async (): Promise<EffectFailure<Effect>[]> => {
       const failures: EffectFailure<Effect>[] = [];
-      for (const effectTag of committedEffects) {
+      for (const intent of committedIntents) {
+        const effectTag = intent.type;
         const handler = handlerTable[effectTag] as EffectHandler<
           State,
           Event,
           Ctx,
           Key,
           Row,
-          EventsMap
+          EventsMap,
+          Effect,
+          Token
         >;
         try {
           await handler({
@@ -779,6 +805,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             payload: payloadVal as EventPayload<EventsMap, Event>,
             row: committedRow,
             attempts: committedAttempts,
+            intent,
+            token: committedToken,
           });
         } catch (err) {
           logWithCorrelation(
@@ -808,6 +836,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         event,
         effects: committedEffects,
         rule: committedRule,
+        intents: committedIntents,
         row: committedRow,
         attempts: committedAttempts,
         effectErrors: EMPTY_FAILURES,
@@ -948,6 +977,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       event,
       effects: committedEffects,
       rule: committedRule,
+      intents: committedIntents,
       row: committedRow,
       attempts: committedAttempts,
       effectErrors: failures.length > 0 ? freeze(failures) : EMPTY_FAILURES,
@@ -1098,6 +1128,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           token: snapshot.token,
           event,
           effects: evalRes.effects,
+          intents: evalRes.intents,
           ctx: snapshot.ctx,
           payload: payloadVal,
           row: snapshot.row,
@@ -1156,6 +1187,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           committedTo: evalRes.to,
           committedEffects: evalRes.effects,
           committedRule: evalRes.rule,
+          committedIntents: evalRes.intents,
+          committedToken: snapshot.token,
           committedAttempts: attempt,
           deferEffects,
         });

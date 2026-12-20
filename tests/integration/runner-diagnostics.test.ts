@@ -350,3 +350,144 @@ describe("FSM-10 R3: an unknown event and a corrupt stored state are typed error
     expect(err).not.toBeInstanceOf(UnknownStateError);
   });
 });
+
+interface SaveCall {
+  readonly key: string;
+  readonly id: string;
+  readonly token: unknown;
+  readonly data?: unknown;
+}
+
+const intentRunner = (
+  store: ReturnType<typeof createMemoryStore>,
+  effects: readonly ("SAVE" | { type: "SAVE"; data: { table: string } })[],
+  to: "A" | "B",
+  hooks: { beforeCas?: () => Promise<void>; maxAttempts?: number } = {},
+) => {
+  const saves: SaveCall[] = [];
+  const casIntents: unknown[] = [];
+  let casCalls = 0;
+  const machine = defineMachine({
+    name: "probe",
+    events: { GO: payload<Record<string, unknown>>() },
+    initial: "A",
+    transitions: { A: { GO: [{ to, effects: [...effects] }] }, B: {} },
+  });
+  const runner = createRunner(machine, {
+    adapter: {
+      load: store.adapter.load,
+      compareAndSet: async (input) => {
+        casCalls += 1;
+        if (casCalls === 1 && hooks.beforeCas) await hooks.beforeCas();
+        const res = await store.adapter.compareAndSet(input);
+        if (res.applied) casIntents.push(input.intents);
+        return res;
+      },
+    },
+    effects: {
+      SAVE: ({ key, intent, token }) => {
+        saves.push({ key, id: intent.id, token, ...(intent.data ? { data: intent.data } : {}) });
+      },
+    },
+    ...(hooks.maxAttempts ? { maxAttempts: hooks.maxAttempts } : {}),
+  });
+  return { runner, saves, casIntents };
+};
+
+describe("FSM-10 R5: the runner hands each handler its intent and token", () => {
+  it("FSM-10 AC14: one commit gives one key, and a lost write gives none", async () => {
+    const store = createMemoryStore([
+      { key: "kernos:row-1", state: "A", version: 7 },
+      { key: "rival:row-1", state: "A", version: 7 },
+    ]);
+    const entry = { type: "SAVE" as const, data: { table: "orders" } };
+    const winner = intentRunner(store, [entry], "B");
+    const loser = intentRunner(store, [entry], "B", {
+      maxAttempts: 1,
+      beforeCas: async () => {
+        await expect(
+          winner.runner.dispatch("kernos:row-1", "GO", { payload: {} }),
+        ).resolves.toMatchObject({
+          ok: true,
+        });
+      },
+    });
+
+    const result = await loser.runner.dispatch("kernos:row-1", "GO", { payload: {} });
+
+    expect(result).toMatchObject({ ok: false, reason: "CONFLICT" });
+    expect(loser.saves).toEqual([]);
+    expect(winner.casIntents).toEqual([
+      [{ type: "SAVE", id: "A:GO:0#0", data: { table: "orders" } }],
+    ]);
+    expect(winner.saves).toEqual([
+      { key: "kernos:row-1", id: "A:GO:0#0", token: 7, data: { table: "orders" } },
+    ]);
+    expect(store.table.get("rival:row-1")).toEqual({ key: "rival:row-1", state: "A", version: 7 });
+    // The idempotency key of the docs: the same tuple for each delivery of this commit.
+    const key = JSON.stringify([
+      "kernos:row-1",
+      String(winner.saves[0]?.token),
+      winner.saves[0]?.id,
+    ]);
+    expect(key).toBe('["kernos:row-1","7","A:GO:0#0"]');
+  });
+});
+
+describe("FSM-10 R5: deferred and retried commits hand over the right intent and token", () => {
+  const seed = () => createMemoryStore([{ key: "kernos:row-1", state: "A", version: 7 }]);
+
+  it("FSM-10 AC19.1: deferEffects and runPostCommit give 2 calls with token 7", async () => {
+    const { runner, saves } = intentRunner(seed(), ["SAVE", "SAVE"], "A");
+    let run: (() => Promise<void>) | undefined;
+    const result = await runner.dispatch("kernos:row-1", "GO", {
+      payload: {},
+      deferEffects: (r) => {
+        run = r;
+      },
+    });
+    expect(result).toMatchObject({ ok: true, intents: [{ id: "A:GO:0#0" }, { id: "A:GO:0#1" }] });
+    expect(saves).toEqual([]);
+    await run?.();
+    expect(saves).toEqual([
+      { key: "kernos:row-1", id: "A:GO:0#0", token: 7 },
+      { key: "kernos:row-1", id: "A:GO:0#1", token: 7 },
+    ]);
+  });
+
+  it("FSM-10 AC19.2: deferEffects with a host rollback gives 0 calls", async () => {
+    const { runner, saves } = intentRunner(seed(), ["SAVE", "SAVE"], "A");
+    await runner.dispatch("kernos:row-1", "GO", { payload: {}, deferEffects: () => {} });
+    expect(saves).toEqual([]);
+  });
+
+  it("FSM-10 AC19.3: a retry after a lost write uses the token the retry replaced", async () => {
+    const store = seed();
+    const competitor = intentRunner(store, ["SAVE", "SAVE"], "A");
+    const retrying = intentRunner(store, ["SAVE", "SAVE"], "A", {
+      maxAttempts: 2,
+      beforeCas: async () => {
+        await competitor.runner.dispatch("kernos:row-1", "GO", { payload: {} });
+      },
+    });
+    const result = await retrying.runner.dispatch("kernos:row-1", "GO", { payload: {} });
+    expect(result).toMatchObject({ ok: true, attempts: 2 });
+    expect(retrying.saves).toEqual([
+      { key: "kernos:row-1", id: "A:GO:0#0", token: 8 },
+      { key: "kernos:row-1", id: "A:GO:0#1", token: 8 },
+    ]);
+    expect(competitor.saves.map((s) => s.token)).toEqual([7, 7]);
+  });
+
+  it("FSM-10 AC19.4: two dispatches one after the other give 4 calls, two with token 7 and two with 8", async () => {
+    const { runner, saves } = intentRunner(seed(), ["SAVE", "SAVE"], "A");
+    await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+    await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+    expect(saves.map((s) => [s.id, s.token])).toEqual([
+      ["A:GO:0#0", 7],
+      ["A:GO:0#1", 7],
+      ["A:GO:0#0", 8],
+      ["A:GO:0#1", 8],
+    ]);
+  });
+});

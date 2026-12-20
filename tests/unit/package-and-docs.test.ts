@@ -219,12 +219,12 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(pingCount).toBe(1);
     expect(infoPayloads[0]?.entityId).toBe("ent-7");
 
-    // 4. Transitive .mjs closure of dist/index.mjs <= 3584 bytes (K1).
+    // 4. Transitive .mjs closure of dist/index.mjs <= 4096 bytes (K1).
     const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
     expect(closureFiles.length).toBeGreaterThanOrEqual(4);
     const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
-    expect(gzipBytes).toBeLessThanOrEqual(3584);
+    expect(gzipBytes).toBeLessThanOrEqual(4096);
 
     // 5. All 10 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
     const { buildSync } = await import("esbuild");
@@ -384,8 +384,8 @@ export const r = createRunner(m, {
     const brain = byId.get("brainfsm-transition");
     expect(brain).toBeDefined();
     if (!brain) return;
-    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(3584);
-    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(3584);
+    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(4096);
+    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(4096);
 
     const xstateStateless = byId.get("xstate-transition");
     expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(12_000);
@@ -944,6 +944,7 @@ export const r = createRunner(m, {
               token: number | undefined;
               row: { leaseToken: number };
               effects: readonly string[];
+              intents: readonly { readonly id: string }[];
             }) => Promise<unknown>;
           },
           key: { tenantId: string; id: string },
@@ -965,7 +966,12 @@ export const r = createRunner(m, {
       status: "QUEUED",
       version: 0,
       leaseToken: 7,
-      lastReceipt: null as null | { stepId: string; version: number; effects: readonly string[] },
+      lastReceipt: null as null | {
+        stepId: string;
+        version: number;
+        effects: readonly string[];
+        intentIds: readonly string[];
+      },
     };
     const wfAdapter = {
       load: async () => ({
@@ -980,6 +986,7 @@ export const r = createRunner(m, {
         token: number | undefined;
         row: { leaseToken: number };
         effects: readonly string[];
+        intents: readonly { readonly id: string }[];
       }) => {
         if (
           dbRow.status !== p.from ||
@@ -998,6 +1005,7 @@ export const r = createRunner(m, {
             stepId: "cas-queued-to-running",
             version: nextVersion,
             effects: p.effects,
+            intentIds: p.intents.map((intent) => intent.id),
           },
         };
         return { applied: true, row: dbRow };
@@ -1036,7 +1044,7 @@ export const r = createRunner(m, {
       7,
     );
     expect(casCommits).toBe(1);
-    expect(effectRuns).toEqual(["run-1:EMIT_STARTED:1"]);
+    expect(effectRuns).toEqual([JSON.stringify(["run-1", "1", "QUEUED:START:0#0"])]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {
@@ -1502,5 +1510,27 @@ describe("FSM-10 R12: no dependency exists for one host only", () => {
       "@acme/kit-runner",
       "@braingrid/x",
     ]);
+  });
+});
+
+describe("FSM-10 R8: the build stays inside the core ceiling", () => {
+  it("FSM-10 AC16: the dist closure is at or below K1, the README states it, and there are no dependencies", () => {
+    const K1 = 4096;
+    const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
+    const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+    const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
+    expect(gzipBytes).toBeLessThanOrEqual(K1);
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    expect(readme).toContain(
+      `the unbundled \`dist/index.mjs\` closure is \`${gzipBytes.toLocaleString("en-US")}\` B gzipped. The build fails above \`${K1.toLocaleString("en-US")}\` B.`,
+    );
+    expect(readFileSync(join(ROOT, "scripts", "build.mjs"), "utf8")).toContain(
+      `const K1_MAX_GZIP_BYTES = ${K1};`,
+    );
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies ?? {}).toEqual({});
+    // The tree-shaken and entry-bundle measurements are pinned against K1 by FSM-1 AC18 above.
   });
 });

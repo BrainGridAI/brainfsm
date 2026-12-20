@@ -6,15 +6,278 @@ The [README](../README.md#api-summary) lists the functions most apps call. This 
 
 | Subpath | Runtime Exports & Key Types |
 | --- | --- |
-| `@braingrid/brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
-| `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
+| `@braingrid/brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `EffectEntry`, `EffectIntent`, `PlainData`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
+| `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
 
 ## Usage Notes
 
 - **Error codes.** Every `BrainFsmError` subclass has a stable `err.code` string (`BrainFsmErrorCode`) next to `instanceof`. When a mixed ESM and CJS build loads two copies of the package, `instanceof` can fail, so check the code: `typeof err === "object" && err !== null && "code" in err`, then compare `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`.
-- **Events that need a payload.** `machine.validEvents(state, ctx)` runs context-only guards and keeps events declared with `payload<T>()` in the list, because their payload is not known yet. Once you have the payload, call `machine.can(state, event, ctx, eventPayload)`. To throw `NoTransitionError` or `GuardBlockedError` instead of getting a result object, call `machine.assert(state, event, ctx, eventPayload)`.
-- **Typing adapters and effects.** Type adapters with `AdapterFor<typeof machine, Key, Token, Row>` and effect handler maps with `EffectsFor<typeof machine, Key, Row>`. An `EffectHandler` gets `payload: undefined` for events declared as `null`. Use `CorrelationObject` to annotate a `correlate` return type.
+- **Events that need a payload.** `machine.validEvents(state, ctx)` runs context-only guards and keeps events declared with `payload<T>()` in the list, because their payload is not known yet. Once you have the payload, call `machine.can(state, event, ctx, eventPayload)`. To throw the error class of the reason (see [Results, Reasons, and Rules](#results-reasons-and-rules)) instead of getting a result object, call `machine.assert(state, event, ctx, eventPayload)`.
+- **Typing adapters and effects.** Type adapters with `AdapterFor<typeof machine, Key, Token, Row>` and effect handler maps with `EffectsFor<typeof machine, Key, Row, Token>`. An `EffectHandler` gets `payload: undefined` for events declared as `null`, and its own `intent` and the replaced `token`. Use `CorrelationObject` to annotate a `correlate` return type.
 - **Declaration files.** Every entrypoint ships `.d.mts` (ESM) and `.d.cts` (CJS) declarations for `moduleResolution` `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Old database states.** `verifyMachine(machine, { allowUnreachable })` accepts historical states that no transition reaches from `initial`. It still flags any reachable state that cannot finish.
+
+## Results, Reasons, and Rules
+
+Each call to `transition` returns one result. A success names the branch rule that decided it. A
+failure names one reason, so you can tell a refusal by your rules from a fault in your code or
+data.
+
+| `reason` | When | `assert` throws |
+| --- | --- | --- |
+| `UNKNOWN_STATE` | The state is not declared. Checked first. | `UnknownStateError` |
+| `UNKNOWN_EVENT` | The state is declared and the event is not. | `UnknownEventError` |
+| `NO_TRANSITION` | Both are declared and the cell has no edge. | `NoTransitionError` |
+| `MISSING_PAYLOAD` | The event is declared with `payload()` and the payload is `undefined`. No guard runs. | `MissingPayloadError` |
+| `GUARD_FAULT` | A guard threw, or returned a value that is not a boolean. No later branch runs. The result holds `cause`, `rule` and `branch`. | `GuardFaultError` |
+| `GUARD_BLOCKED` | Each branch has a guard and each guard returned `false`. The result lists the `refused` rules. | `GuardBlockedError` |
+
+The core checks in this order: state, event, edge, payload, guards. A success, an edge without a
+payload problem and a guard refusal return one frozen object per branch or cell on every call. An
+`UNKNOWN_STATE`, `UNKNOWN_EVENT` or `GUARD_FAULT` result is built per call and frozen at its top
+level; its `cause` is the thrown value itself.
+
+**Rule ids.** Each branch has the rule id `<from>:<event>:<id>` when it declares `id`, and
+`<from>:<event>:<index>` when it does not. A `\` or `:` inside a state or event name is written as
+`\\` or `\:`, so two branches never share a rule id. A branch `id` is 1 to 64 ASCII characters: a
+letter or `_` first, then letters, digits, `_`, `.` or `-`. Name a branch with `id` to keep its
+rule id when you reorder the branches. The same rule shows on successes, on `GUARD_FAULT`, in
+`refused`, on `inspectGraph` edges, on `dispatch` results and in the `Transition committed` log.
+
+**Effect intents.** List an effect as a tag, or as `{ type, data }` with plain data (strings,
+finite numbers, booleans, `null`, dense arrays and plain objects of these). `defineMachine` copies
+the data and freezes the copy. A success keeps `effects` as the list of tags and adds `intents`:
+one `{ type, id, data? }` per entry, where `id` is `<rule>#<position>`. The runner passes
+`intents` to `compareAndSet`, so the adapter can write an outbox in the same transaction, and
+calls each handler once per intent with its `intent` and the `token` that the write replaced.
+
+The examples below use one order and payment machine. They come from
+[`examples/order-workflow.ts`](./examples/order-workflow.ts), which the test suite runs. Apps
+import from `@braingrid/brainfsm` and `@braingrid/brainfsm/runner`.
+
+```ts
+export const orderMachine = defineMachine({
+  name: "order",
+  context: context<Order>(),
+  events: { PAY: payload<Payment>(), CANCEL: null },
+  initial: "PLACED",
+  terminal: ["CANCELLED"],
+  transitions: {
+    PLACED: {
+      PAY: [
+        {
+          id: "card",
+          to: "PAID",
+          guard: ({ payload: p }) => p.method === "card" && cardApproved(p),
+          effects: [{ type: "SEND_RECEIPT", data: { template: "receipt" } }],
+        },
+        {
+          id: "invoice",
+          to: "PAID",
+          guard: ({ ctx, payload: p }) => p.method === "invoice" && ctx.creditApproved,
+          effects: [{ type: "SEND_RECEIPT", data: { template: "invoice" } }],
+        },
+      ],
+      CANCEL: [{ to: "CANCELLED" }],
+    },
+    PAID: { CANCEL: [{ to: "CANCELLED", effects: ["REFUND"] }] },
+    CANCELLED: {},
+  },
+});
+```
+
+### A success names its rule (`rule`)
+
+<!-- example: rule on success -->
+
+```ts
+export const paid = orderMachine.transition("PLACED", "PAY", order, {
+  method: "card",
+  authorization: "approved",
+});
+// paid: { ok: true, to: "PAID", rule: "PLACED:PAY:card", ... }
+```
+
+### A refusal lists the rules it evaluated (`refused`)
+
+<!-- example: refused -->
+
+```ts
+export const declined = orderMachine.transition("PLACED", "PAY", order, {
+  method: "card",
+  authorization: "declined",
+});
+// declined: { ok: false, reason: "GUARD_BLOCKED", refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"] }
+```
+
+### A crashing guard is a fault, not a refusal (`GUARD_FAULT`)
+
+<!-- example: GUARD_FAULT -->
+
+```ts
+export const fault = orderMachine.transition("PLACED", "PAY", order, {
+  method: "card",
+  authorization: "unavailable",
+});
+// fault: { ok: false, reason: "GUARD_FAULT", rule: "PLACED:PAY:card", branch: 0, cause: Error("card service down") }
+// The invoice branch did not run: a fault is never a refusal.
+```
+
+### A payload event without its payload (`MISSING_PAYLOAD`)
+
+<!-- example: MISSING_PAYLOAD -->
+
+```ts
+const body: { payment?: Payment } = JSON.parse("{}");
+export const missing = orderMachine.transition("PLACED", "PAY", order, body.payment as Payment);
+// missing: { ok: false, reason: "MISSING_PAYLOAD" }, and no guard ran
+```
+
+### A stored state the machine does not declare (`UNKNOWN_STATE`)
+
+<!-- example: UNKNOWN_STATE -->
+
+```ts
+const storedRow = { status: "LOST" };
+export const unknownState = orderMachine.transition(
+  storedRow.status as OrderState,
+  "CANCEL",
+  order,
+);
+// unknownState: { ok: false, reason: "UNKNOWN_STATE", from: "LOST" }
+```
+
+### An event the machine does not declare (`UNKNOWN_EVENT`)
+
+<!-- example: UNKNOWN_EVENT -->
+
+```ts
+const requested = "REFUND_ALL";
+export const unknownEvent = orderMachine.transition("PLACED", requested as "CANCEL", order);
+// unknownEvent: { ok: false, reason: "UNKNOWN_EVENT", event: "REFUND_ALL" }
+```
+
+### Effects as typed intents (`intents`)
+
+<!-- example: intents -->
+
+```ts
+export const intents = paid.ok ? paid.intents : [];
+// intents: [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }]
+```
+
+### The error classes of `assert` and `dispatchOrThrow`
+
+<!-- example: error classes -->
+
+```ts
+const errorName = (call: () => unknown): string => {
+  try {
+    call();
+    return "none";
+  } catch (err) {
+    return err instanceof Error ? err.name : "unknown";
+  }
+};
+export const assertErrors = [
+  errorName(() =>
+    orderMachine.assert("PLACED", "PAY", order, { method: "card", authorization: "unavailable" }),
+  ),
+  errorName(() => orderMachine.assert("PLACED", "PAY", order, body.payment as Payment)),
+  errorName(() => orderMachine.assert(storedRow.status as OrderState, "CANCEL", order)),
+  errorName(() => orderMachine.assert("PLACED", requested as "CANCEL", order)),
+];
+// assertErrors: ["GuardFaultError", "MissingPayloadError", "UnknownStateError", "UnknownEventError"]
+```
+
+### The graph names the same rules (`inspectGraph`)
+
+<!-- example: inspectGraph rule -->
+
+```ts
+export const paidByCard = inspectGraph(orderMachine).edges.find(
+  (edge) => edge.from === "PLACED" && edge.to === "PAID" && edge.event === "PAY",
+);
+// paidByCard: { from: "PLACED", to: "PAID", event: "PAY", rule: "PLACED:PAY:card", ... }
+```
+
+### An outbox in the same write (`intents` in `compareAndSet`)
+
+Key each outbox row on the entity key, the replaced token and the intent id. Encode the tuple
+injectively, for example `JSON.stringify([key, token, intent.id])` where the key and the token are
+strings. The key is the same for each delivery of one commit and differs between commits, as long
+as the adapter never reuses a token for an entity.
+
+<!-- example: intents in compareAndSet -->
+
+```ts
+const adapter = {
+  async load(orderId: string) {
+    const row = db.orders.get(orderId);
+    return row ? { state: row.status, ctx: row.order, token: String(row.version), row } : null;
+  },
+  async compareAndSet(input: {
+    key: string;
+    from: OrderState;
+    to: OrderState;
+    token: string | undefined;
+    intents: readonly { type: string; id: string; data?: unknown }[];
+  }) {
+    // One transaction: the status write and the outbox rows commit together, or neither does.
+    const row = db.orders.get(input.key);
+    if (!row || row.status !== input.from || String(row.version) !== input.token) {
+      return { applied: false as const };
+    }
+    const next = { ...row, status: input.to, version: row.version + 1 };
+    db.orders.set(input.key, next);
+    for (const intent of input.intents) {
+      // The same key for each delivery of one commit: an injective encoding of the tuple.
+      db.outbox.set(JSON.stringify([input.key, input.token, intent.id]), intent);
+    }
+    return { applied: true as const, row: next };
+  },
+};
+// outbox key: ["order-17","3","PLACED:PAY:card#0"]
+```
+
+### Each handler gets its intent and the token (`intent`, `token`)
+
+<!-- example: handler intent and token -->
+
+```ts
+export const receipts: { intentId: string; token: string | undefined }[] = [];
+const runner = createRunner(orderMachine, {
+  adapter,
+  effects: {
+    SEND_RECEIPT: ({ intent, token }) => {
+      receipts.push({ intentId: intent.id, token });
+    },
+    REFUND: () => {},
+  },
+});
+// After the dispatch below: receipts [{ intentId: "PLACED:PAY:card#0", token: "3" }]
+```
+
+### `dispatch` returns the rule and the intents
+
+<!-- example: dispatch rule and intents -->
+
+```ts
+export const dispatched = await runner.dispatch("order-17", "PAY", {
+  payload: { method: "card", authorization: "approved" },
+});
+// dispatched: { ok: true, to: "PAID", rule: "PLACED:PAY:card", intents: [{ type: "SEND_RECEIPT", ... }] }
+```
+
+### `dispatch` returns the refused rules
+
+<!-- example: dispatch refused -->
+
+```ts
+export const dispatchDeclined = await runner.dispatch("order-18", "PAY", {
+  payload: { method: "card", authorization: "declined" },
+});
+// dispatchDeclined: { ok: false, reason: "GUARD_BLOCKED", refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"] }
+```

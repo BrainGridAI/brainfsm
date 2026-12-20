@@ -3447,6 +3447,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         from: "__proto__",
         to: "DONE",
         rule: "__proto__:__proto__:0",
+        intents: [],
         event: "__proto__",
         effects: [],
       });

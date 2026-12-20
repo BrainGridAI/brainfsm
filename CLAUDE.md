@@ -72,6 +72,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 | Guard | What it refuses |
 |---|---|
 | no-test-retry | `retry` in `vitest.config.ts` |
+| general-purpose | a host-domain word (`kit`, `factory`, `stage`, `review`, `round`, `finding`, `shard`, `check run`, `approval`, `consent`, `merge`, `release`, `sandbox`, `task`, `braingrid`) in code, types, docs, examples, tests or changelog entries, outside its reasoned allow list (`tests/unit/general-purpose-words.test.ts`) |
 | console-in-server | `console.*` inside `src/` (telemetry routes through `FsmLogger` only) |
 | changelog-index | a hand edit of `CHANGELOG.md` or `docs/changelog.md`, a tracked `changelog/index.generated.ts` or other hand-kept changelog, and a malformed entry or release (`pnpm changelog check`, `tests/unit/changelog-index.test.ts`) |
 
@@ -86,7 +87,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 ## Review bar
 
 - RB1: every `BrainFsmAdapter` reference pattern and runner retry path preserves tenant key isolation (`kernos` vs `rival`)
-- RB2: `package.json` declares zero runtime `dependencies` and gzipped `dist/index.mjs` stays `<= 3,584` bytes
+- RB2: `package.json` declares zero runtime `dependencies` and gzipped `dist/index.mjs` stays `<= 4,096` bytes
 - RB3: `effects` and `Transition committed` logs fire 0 times on lost CAS writes, missing rows, or rolled-back `deferEffects` transactions
 - RB4: `safeCorrelate` never invokes `JSON.stringify`, caps output at 32 shallow primitive keys, strips all 21 `PROTECTED_KEYS`, and isolates throwing getters
 

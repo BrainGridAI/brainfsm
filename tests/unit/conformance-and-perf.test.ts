@@ -44,6 +44,7 @@ describe("20-machine production conformance and K5 steady-state latency + heap b
       event: "DEPLOY_READY",
       to: "BUILDING",
       rule: "PUBLISHING:DEPLOY_READY:0",
+      intents: [{ type: "TRIGGER_EDGE_BUILD", id: "PUBLISHING:DEPLOY_READY:0#0" }],
       effects: ["TRIGGER_EDGE_BUILD"],
     });
 

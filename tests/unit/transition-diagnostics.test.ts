@@ -546,3 +546,216 @@ describe("FSM-10 R3: each bad input has its own reason", () => {
     });
   });
 });
+
+describe("FSM-10 R5: effects become typed intents", () => {
+  it("FSM-10 AC12: an object effect becomes a typed intent, frozen, and the caller's data stays its own", () => {
+    const data = { table: "orders" };
+    const m = defineMachine({
+      name: "probe",
+      events: GO_EVENTS,
+      initial: "A",
+      transitions: {
+        A: { GO: [{ to: "B", effects: ["AUDIT", { type: "SAVE", data }, "AUDIT"] }] },
+        B: {},
+      },
+    });
+    const result = m.transition("A", "GO", {}, {});
+    expect(result).toMatchObject({ ok: true, effects: ["AUDIT", "SAVE", "AUDIT"] });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.intents).toEqual([
+      { type: "AUDIT", id: "A:GO:0#0" },
+      { type: "SAVE", id: "A:GO:0#1", data: { table: "orders" } },
+      { type: "AUDIT", id: "A:GO:0#2" },
+    ]);
+    expect("data" in (result.intents[0] ?? {})).toBe(false);
+    expect(Object.isFrozen(result.intents)).toBe(true);
+    for (const intent of result.intents) expect(Object.isFrozen(intent)).toBe(true);
+    expect(Object.isFrozen(result.intents[1]?.data)).toBe(true);
+    expect(result.intents[1]?.data).not.toBe(data);
+    expect(Object.isFrozen(result.effects)).toBe(true);
+    expect(Object.isFrozen(data)).toBe(false);
+  });
+
+  it("FSM-10 AC12: a shared branch gets intent ids from the rule of each source state", () => {
+    const m = defineMachine({
+      name: "probe",
+      events: { STOP: null },
+      initial: "A",
+      transitions: { A: {}, B: {}, C: {} },
+      shared: [{ from: ["A", "B"], on: { STOP: [{ to: "C", effects: [{ type: "LOG" }] }] } }],
+    });
+    expect(m.transition("B", "STOP", {})).toMatchObject({
+      intents: [{ type: "LOG", id: "B:STOP:0#0" }],
+    });
+  });
+});
+
+describe("FSM-10 R5: an effect entry is checked at definition", () => {
+  const define = (entry: unknown) =>
+    defineMachine({
+      name: "probe",
+      events: GO_EVENTS,
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B", effects: [entry as "SAVE"] }] }, B: {} },
+    });
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+  const getterData = Object.defineProperty({}, "x", { enumerable: true, get: () => 1 });
+  const symbolData = { [Symbol("k")]: 1 };
+  const getterArray = [0];
+  Object.defineProperty(getterArray, 0, { get: () => 1, enumerable: true });
+  const extraArray = Object.assign([1, 2], { extra: 3 });
+  let reads = 0;
+  const typeGetter = Object.defineProperty({}, "type", {
+    enumerable: true,
+    get: () => {
+      reads += 1;
+      return "SAVE";
+    },
+  });
+  const dataGetter = Object.defineProperty({ type: "SAVE" }, "data", {
+    enumerable: true,
+    get: () => {
+      reads += 1;
+      return {};
+    },
+  });
+  const inheritedType = Object.create({ type: "SAVE" });
+  const inheritedData = Object.assign(Object.create(Object.create(null, { data: { value: {} } })), {
+    type: "SAVE",
+  });
+  class Entry {
+    readonly type = "SAVE";
+  }
+
+  const refused: Array<[string, unknown]> = [
+    ["{ data: {} }", { data: {} }],
+    ["{ type: 7 }", { type: 7 }],
+    ['{ type: "SAVE", data: () => 1 }', { type: "SAVE", data: () => 1 }],
+    ['{ type: "SAVE", data: new Date() }', { type: "SAVE", data: new Date() }],
+    ['{ type: "SAVE", data: a cycle }', { type: "SAVE", data: cycle }],
+    ['{ type: "SAVE", data: { n: NaN } }', { type: "SAVE", data: { n: Number.NaN } }],
+    // biome-ignore lint/suspicious/noSparseArray: the hole is the case under test
+    ['{ type: "SAVE", data: [1, , 3] }', { type: "SAVE", data: [1, , 3] }],
+    ['{ type: "SAVE", data: an object with a getter }', { type: "SAVE", data: getterData }],
+    ['{ type: "SAVE", data: an object with a symbol key }', { type: "SAVE", data: symbolData }],
+    ['{ type: "SAVE", data: an array with a getter at 0 }', { type: "SAVE", data: getterArray }],
+    ['{ type: "SAVE", data: an array with an extra key }', { type: "SAVE", data: extraArray }],
+    ["an entry whose type is inherited, not own", inheritedType],
+    ["an entry whose type is a getter", typeGetter],
+    ["an entry whose data is a getter", dataGetter],
+    ["an entry whose data is inherited, not own", inheritedData],
+    ["a class instance", new Entry()],
+    ["an array", ["SAVE"]],
+    ["a function", () => "SAVE"],
+    ['{ type: "SAVE", data: Infinity }', { type: "SAVE", data: Number.POSITIVE_INFINITY }],
+    ['{ type: "SAVE", data: undefined inside }', { type: "SAVE", data: { a: undefined } }],
+  ];
+  for (const [label, entry] of refused) {
+    it(`FSM-10 AC13: ${label} gives InvalidMachineDefinitionError`, () => {
+      expect(() => define(entry)).toThrowError(InvalidMachineDefinitionError);
+    });
+  }
+
+  it("FSM-10 AC13: an accessor type or data is refused without a call", () => {
+    expect(reads).toBe(0);
+  });
+
+  it("FSM-10 AC13: a shared value that is no cycle is accepted, as two frozen copies", () => {
+    const shared = { n: 1 };
+    const m = define({
+      type: "SAVE",
+      data: { a: shared, b: shared, list: [shared, null, "x", true] },
+    });
+    const result = m.transition("A", "GO", {}, {});
+    expect(result).toMatchObject({
+      intents: [
+        { type: "SAVE", data: { a: { n: 1 }, b: { n: 1 }, list: [{ n: 1 }, null, "x", true] } },
+      ],
+    });
+    expect(Object.isFrozen(shared)).toBe(false);
+  });
+
+  it("FSM-10 AC13: a null-prototype data object is accepted, and its __proto__ key stays data", () => {
+    const data = Object.create(null) as Record<string, unknown>;
+    data.__proto__ = { x: 1 };
+    const result = define({ type: "SAVE", data }).transition("A", "GO", {}, {});
+    if (!result.ok) throw new Error("expected ok");
+    const copy = result.intents[0]?.data as Record<string, unknown>;
+    expect(Object.getOwnPropertyNames(copy)).toEqual(["__proto__"]);
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+  });
+
+  it("FSM-10 AC13: data undefined gives an intent with no data, and a string entry stays a tag", () => {
+    expect(define({ type: "SAVE", data: undefined }).transition("A", "GO", {}, {})).toMatchObject({
+      intents: [{ type: "SAVE", id: "A:GO:0#0" }],
+    });
+    const result = define("SAVE").transition("A", "GO", {}, {});
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.intents).toEqual([{ type: "SAVE", id: "A:GO:0#0" }]);
+    expect(result.effects).toEqual(["SAVE"]);
+  });
+});
+
+describe("FSM-10 R7: shared results are frozen and reused", () => {
+  const probe = (guard: () => boolean) =>
+    defineMachine({
+      name: "probe",
+      events: GO_EVENTS,
+      initial: "A",
+      transitions: {
+        A: { GO: [{ to: "B", guard, effects: [{ type: "SAVE", data: { n: 1 } }] }] },
+        B: {},
+      },
+      correlate: () => {
+        throw new Error("correlate must not run");
+      },
+    });
+  const call = (m: ReturnType<typeof probe>, ...args: unknown[]) =>
+    (m.transition as (...a: unknown[]) => unknown)(...args);
+
+  for (const [label, guard, args, same] of [
+    ['AC15.1: a true guard and ("A", "GO", {}, {})', () => true, ["A", "GO", {}, {}], true],
+    ['AC15.2: a false guard and ("A", "GO", {}, {})', () => false, ["A", "GO", {}, {}], true],
+    ['AC15.3: a true guard and ("A", "GO", {})', () => true, ["A", "GO", {}], true],
+    ['AC15.4: a true guard and ("B", "GO", {}, {})', () => true, ["B", "GO", {}, {}], true],
+    ['AC15.5: a true guard and ("Z", "GO", {}, {})', () => true, ["Z", "GO", {}, {}], false],
+  ] as const) {
+    it(`FSM-10 ${label} ${same ? "returns the same frozen object" : "returns two frozen objects"}`, () => {
+      const consoleCalls: string[] = [];
+      const methods = ["log", "info", "warn", "error", "debug"] as const;
+      const saved = methods.map((n) => [n, console[n]] as const);
+      for (const n of methods) console[n] = () => consoleCalls.push(n);
+      try {
+        const m = probe(guard);
+        const first = call(m, ...args);
+        const second = call(m, ...args);
+        if (same) expect(second).toBe(first);
+        else {
+          expect(second).not.toBe(first);
+          expect(second).toEqual(first);
+        }
+        expect(Object.isFrozen(first)).toBe(true);
+        const r = first as { intents?: readonly { data?: unknown }[] };
+        if (r.intents) {
+          expect(Object.isFrozen(r.intents)).toBe(true);
+          expect(Object.isFrozen(r.intents[0]?.data)).toBe(true);
+        }
+      } finally {
+        for (const [n, fn] of saved) console[n] = fn;
+      }
+      expect(consoleCalls).toEqual([]);
+    });
+  }
+
+  it("FSM-10 AC15.6: a guard that throws a mutable object keeps it as the cause, not frozen", () => {
+    const e = { code: "E_DOWN" };
+    const m = probe(() => {
+      throw e;
+    });
+    const result = m.transition("A", "GO", {}, {});
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(result.ok === false && result.reason === "GUARD_FAULT" && result.cause).toBe(e);
+    expect(Object.isFrozen(e)).toBe(false);
+  });
+});

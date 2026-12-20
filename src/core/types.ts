@@ -53,6 +53,31 @@ export interface GuardInput<Event extends string, Ctx, Payload> {
   readonly payload: Payload;
 }
 
+/**
+ * Data an effect intent may carry: a string, a finite number, a boolean, `null`, a dense array of
+ * plain data, or a plain object of plain data. `defineMachine` copies it and freezes the copy.
+ */
+export type PlainData =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PlainData[]
+  | { readonly [key: string]: PlainData };
+
+/** An effect of a branch: its tag, or an object with the tag as `type` and optional `data`. */
+export type EffectEntry<Effect extends string> =
+  | Effect
+  | { readonly type: Effect; readonly data?: PlainData | undefined };
+
+/** One effect of a committed transition, with a stable id per rule and position. */
+export interface EffectIntent<Effect extends string = string> {
+  readonly type: Effect;
+  /** `<rule>#<position>`: the rule id of the branch and the position of the entry in its list. */
+  readonly id: string;
+  readonly data?: PlainData | undefined;
+}
+
 export interface TransitionBranch<
   State extends string,
   Event extends string,
@@ -68,7 +93,7 @@ export interface TransitionBranch<
    */
   readonly id?: string | undefined;
   readonly guard?: ((input: GuardInput<Event, Ctx, Payload>) => boolean) | undefined;
-  readonly effects?: readonly Effect[] | undefined;
+  readonly effects?: readonly EffectEntry<Effect>[] | undefined;
 }
 
 export interface SharedTransitionBlock<
@@ -135,6 +160,8 @@ export type TransitionSuccess<State extends string, Event extends string, Effect
   readonly effects: readonly Effect[];
   /** Rule id of the branch taken: `<from>:<event>:<id|index>`, with `\\` and `:` in names escaped. */
   readonly rule: string;
+  /** One intent per entry of `effects`, in order, each frozen with its data. */
+  readonly intents: readonly EffectIntent<Effect>[];
 };
 
 export type TransitionFailureReason =

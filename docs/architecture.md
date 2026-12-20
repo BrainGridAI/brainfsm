@@ -17,18 +17,20 @@ At `defineMachine` boot time, `brainfsm` compiles the state graph once into flat
 
 1. States in `Object.keys(config.transitions)` map to contiguous indices `0 .. S - 1` via a private null-prototype dictionary (`Object.create(null)`).
 2. Events in `Object.keys(config.events)` map to contiguous indices `0 .. E - 1` via a private null-prototype dictionary (`Object.create(null)`).
-3. Three flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits, `cells` for guarded branch lists, and `failCells` for pre-allocated failure singletons) store compiled dispatch entries for cell `(sIdx * E + eIdx)`, installing state-local `transitions[state][event]` rules and expanding `shared` rules while throwing `InvalidMachineDefinitionError` on any duplicate `(state, event)` overlap.
-4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, effects }` at boot.
-5. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons in `failCells` at boot, empty cells pre-allocate frozen `NO_TRANSITION` `TransitionFailure` singletons in `failCells` at boot, and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
+3. Four flat arrays of length `S * E` (`unconditionalCells` for direct single-branch hits, `cells` for guarded branch lists, `failCells` for pre-allocated failure singletons, and `missCells` for the pre-allocated `MISSING_PAYLOAD` result of each payload event) store compiled dispatch entries for cell `(sIdx * E + eIdx)`, installing state-local `transitions[state][event]` rules and expanding `shared` rules while throwing `InvalidMachineDefinitionError` on any duplicate `(state, event)` overlap.
+4. Every `(state, event, branchIndex)` triple pre-allocates one deeply frozen `TransitionSuccess` singleton `{ ok: true, from, to, event, rule, effects, intents }` at boot. The rule id is `<state>:<event>:<id or index>`, with `\` and `:` in a state or event name escaped by `\`, so two different branches never share a rule id. `defineMachine` reads a branch `id` through `Object.getOwnPropertyDescriptor`, refuses an accessor, and refuses an id that does not match `^[A-Za-z_][A-Za-z0-9_.-]{0,63}$` or that repeats in one cell.
+5. Each effect entry becomes one frozen intent `{ type, id, data? }` with the id `<rule>#<position>`. The data is deep-copied into frozen plain objects and arrays; `defineMachine` refuses a cycle, a number that is not finite, an array hole, a symbol, an accessor, a property that is not enumerable and an object that is not plain.
+6. Guarded cells pre-allocate frozen `GUARD_BLOCKED` `TransitionFailure` singletons (with the `refused` rule ids) in `failCells` at boot, empty cells pre-allocate frozen `NO_TRANSITION` `TransitionFailure` singletons in `failCells` at boot, and every state `0 .. S - 1` pre-allocates a frozen `validEvents` tuple.
 
 At runtime, an unguarded `machine.transition(state, event, ctx, payload)` call performs:
 
-1. `stateLookup[state]` (`O(1)` null-prototype dictionary read).
-2. `eventLookup[event]` (`O(1)` null-prototype dictionary read).
-3. `unconditionalCells[sIdx * E + eIdx]` (`O(1)` dense array read).
-4. Return `direct` (pre-frozen singleton, `0` heap allocations on the hot path).
+1. `stateLookup[state]` (`O(1)` null-prototype dictionary read). A miss returns a new frozen `UNKNOWN_STATE` result.
+2. `eventLookup[event]` (`O(1)` null-prototype dictionary read). A miss returns a new frozen `UNKNOWN_EVENT` result.
+3. When `payload` is `undefined`, `missCells[sIdx * E + eIdx]` (`O(1)` dense array read). A hit returns the frozen `MISSING_PAYLOAD` result, before any guard runs.
+4. `unconditionalCells[sIdx * E + eIdx]` (`O(1)` dense array read).
+5. Return `direct` (pre-frozen singleton, `0` heap allocations on the hot path).
 
-When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ ctx, event, payload })` in declaration order and picks the first branch returning `true`. If a guard throws an exception, evaluation stops at once without running later fallback guards and returns `{ ok: false, reason: "GUARD_BLOCKED", from, event }`, surfacing the raw error through `evaluate` on `Symbol.for("brainfsm.internal")` for `assert` and `runner` diagnostics.
+When a cell has multiple guarded branches, `brainfsm` evaluates `branch.guard({ ctx, event, payload })` in declaration order and picks the first branch returning `true`. If a guard throws an exception or returns a value that is not a boolean, evaluation stops at once without running later fallback guards and returns a new frozen `{ ok: false, reason: "GUARD_FAULT", from, event, rule, branch, cause }`. A returned promise is marked handled so it never raises an unhandled rejection. When every guard returns `false`, the cell returns its frozen `GUARD_BLOCKED` singleton. `assert` maps each reason to its error class, and the runner logs a fault as `Transition guard fault` at `error` level.
 
 The compiled layout:
 
@@ -39,7 +41,7 @@ State index s in [0..S-1]      Event index e in [0..E-1]
                         |
                         v
         cells[cell]: Frozen Branch[]
-          [0] { guard?: fn, result: Frozen<{ ok: true, from, to, event, effects }> }
+          [0] { guard?: fn, result: Frozen<{ ok: true, from, to, event, rule, effects, intents }> }
           [1] { guard?: undefined, result: Frozen<{ ok: true, ... }> }
 ```
 

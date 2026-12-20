@@ -31,6 +31,7 @@ const GUARDED_FILES = [
   "README.md",
   "tests/unit/transition-diagnostics.test.ts",
   "tests/integration/runner-diagnostics.test.ts",
+  "tests/unit/docs-examples.test.ts",
 ];
 const TEXT_FILE = /\.(md|ts|mts|cts|js|mjs|cjs|json|svg)$/;
 
