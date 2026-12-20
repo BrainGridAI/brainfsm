@@ -1064,7 +1064,8 @@ export const r = createRunner(m, {
     // The key holds the token that the commit replaced (version 0), as each effect handler gets.
     expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
 
-    // A receipt that the 0.1.x recipe stored has no intent ids: the replay keys on the effect tag.
+    // A receipt that the 0.1.x recipe stored replays with the 0.1.x key, so a delivery made before
+    // the upgrade is deduplicated downstream.
     checkpoints.clear();
     effectRuns.length = 0;
     dbRow = {
@@ -1078,7 +1079,7 @@ export const r = createRunner(m, {
       7,
     );
     expect(casCommits).toBe(1);
-    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "1", "EMIT_STARTED"])]);
+    expect(effectRuns).toEqual(["run-1:EMIT_STARTED:1"]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {

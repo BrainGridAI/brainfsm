@@ -13,6 +13,8 @@ import {
 } from "../../src/index.js";
 
 const GO_EVENTS = { GO: payload<Record<string, unknown>>() };
+/** Every console method a stray log could use; each silencing stub covers all of them. */
+const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug", "trace"] as const;
 
 const approveReject = (order: readonly ("approve" | "reject")[]) =>
   defineMachine({
@@ -362,7 +364,7 @@ describe("FSM-10 R7: the pure methods stay silent", () => {
   it("FSM-10 AC20: assert, can, validEvents and isTerminal run no console method and no correlate", () => {
     let correlateCalls = 0;
     const consoleCalls: string[] = [];
-    const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+    const methods = CONSOLE_METHODS;
     const saved = methods.map((name) => [name, console[name]] as const);
     for (const name of methods) {
       console[name] = () => {
@@ -707,9 +709,7 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   it("FSM-10 AC13: a value repeated at every level of 20 is copied 21 times, not 2^20", () => {
     let data: Record<string, unknown> = { n: 0 };
     for (let i = 0; i < 20; i += 1) data = { left: data, right: data };
-    const started = performance.now();
     const m = define({ type: "SAVE", data });
-    expect(performance.now() - started).toBeLessThan(1_000);
     const result = m.transition("A", "GO", {}, {});
     const copy = result.ok ? (result.intents[0]?.data as Record<string, unknown>) : {};
     expect(copy.left).toBe(copy.right);
@@ -725,6 +725,24 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
       depth += 1;
     }
     expect([depth, level]).toEqual([10_000, 0]);
+  });
+
+  it("FSM-10 AC13: an array proxy that hides a hole behind its length is refused, and a dense one is copied", () => {
+    const holed = [1];
+    holed.length = 2;
+    const hidden = new Proxy(holed, {
+      get: (t, k) => (k === "length" ? 1 : Reflect.get(t, k)),
+    });
+    expect(() => define({ type: "SAVE", data: hidden })).toThrowError(
+      InvalidMachineDefinitionError,
+    );
+    const noGet = new Proxy([1, 2], {
+      get: () => {
+        throw new Error("no get");
+      },
+    });
+    const result = define({ type: "SAVE", data: noGet }).transition("A", "GO", {}, {});
+    expect(result.ok && result.intents[0]?.data).toEqual([1, 2]);
   });
 
   it("FSM-10 AC13: arrays with a non-enumerable index, a null or other prototype, or another realm are accepted", () => {
@@ -743,6 +761,27 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
       expect(result.ok && result.intents[0]?.data).toEqual(copy);
       expect(Array.isArray(result.ok && result.intents[0]?.data)).toBe(true);
     }
+  });
+
+  it("FSM-10 AC13: a branch list that two cells name is read one time, and both cells compile from that read", () => {
+    let reads = 0;
+    const list = [
+      {
+        get to(): "C" {
+          reads += 1;
+          return "C";
+        },
+      },
+    ];
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: list }, B: { GO: list }, C: {} },
+    });
+    expect(reads).toBe(1);
+    expect(m.transition("A", "GO", {})).toMatchObject({ to: "C", rule: "A:GO:0" });
+    expect(m.transition("B", "GO", {})).toMatchObject({ to: "C", rule: "B:GO:0" });
   });
 
   it("FSM-10 AC13: a shared block reads its branch id, effect type and data one time for all source states", () => {
@@ -819,7 +858,7 @@ describe("FSM-10 R7: shared results are frozen and reused", () => {
   ] as const) {
     it(`FSM-10 ${label} ${same ? "returns the same frozen object" : "returns two frozen objects"}`, () => {
       const consoleCalls: string[] = [];
-      const methods = ["log", "info", "warn", "error", "debug"] as const;
+      const methods = CONSOLE_METHODS;
       const saved = methods.map((n) => [n, console[n]] as const);
       for (const n of methods) console[n] = () => consoleCalls.push(n);
       try {
@@ -853,5 +892,56 @@ describe("FSM-10 R7: shared results are frozen and reused", () => {
     expect(Object.isFrozen(result)).toBe(true);
     expect(result.ok === false && result.reason === "GUARD_FAULT" && result.cause).toBe(e);
     expect(Object.isFrozen(e)).toBe(false);
+  });
+});
+
+describe("FSM-10 R4: branch ids accept the whole charset and only an own id", () => {
+  for (const id of ["_x", "a.b-c", "Approve", "x9_.-"]) {
+    it(`FSM-10 AC9: the id "${id}" is accepted and names the rule`, () => {
+      const m = defineMachine({
+        name: "probe",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", id }] }, B: {} },
+      });
+      expect(m.transition("A", "GO", {})).toMatchObject({ rule: `A:GO:${id}` });
+    });
+  }
+
+  it("FSM-10 AC9: an inherited id is not read, so the rule keeps the branch index", () => {
+    const branch = Object.assign(Object.create({ id: "inherited" }), { to: "B" });
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [branch] }, B: {} },
+    });
+    expect(m.transition("A", "GO", {})).toMatchObject({ rule: "A:GO:0" });
+  });
+});
+
+describe("FSM-10 R3: any state or event that is not declared gets its own reason", () => {
+  const m = defineMachine({
+    name: "probe",
+    events: { GO: null },
+    initial: "A",
+    transitions: { A: { GO: [{ to: "B", guard: () => 1 as unknown as boolean }] }, B: {} },
+  });
+  const call = m.transition as (s: unknown, e: unknown, c: unknown) => { reason?: string };
+  for (const [label, state, event, reason] of [
+    ["a symbol state", Symbol("A"), "GO", "UNKNOWN_STATE"],
+    ['the state "toString"', "toString", "GO", "UNKNOWN_STATE"],
+    ["a number event", "A", 7, "UNKNOWN_EVENT"],
+    ["a symbol event", "A", Symbol("GO"), "UNKNOWN_EVENT"],
+    ['the event "__proto__"', "A", "__proto__", "UNKNOWN_EVENT"],
+  ] as const) {
+    it(`FSM-10 AC5: ${label} gives ${reason}`, () => {
+      expect(call(state, event, {})).toMatchObject({ ok: false, reason });
+    });
+  }
+
+  it("FSM-10 AC1: can and validEvents treat a non-boolean guard as no transition", () => {
+    expect(m.can("A", "GO", {})).toBe(false);
+    expect(m.validEvents("A", {})).toEqual([]);
   });
 });

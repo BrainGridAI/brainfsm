@@ -209,8 +209,9 @@ export const paidByCard = inspectGraph(orderMachine).edges.find(
 ### An outbox in the same write (`intents` in `compareAndSet`)
 
 Key each outbox row on the entity key, the replaced token and the intent id. Encode the tuple
-injectively, for example `JSON.stringify([key, token, intent.id])` where the key and the token are
-strings. The key is the same for each delivery of one commit and differs between commits, as long
+injectively: for a key of several parts, put each part in the array, as
+`JSON.stringify([tenantId, orderId, token, intent.id])` does below. Each handler gets the same
+`key`, `token` and `intent`, so it builds the same key. The key is the same for each delivery of one commit and differs between commits, as long
 as the adapter never reuses a token for an entity.
 
 <!-- example: intents in compareAndSet -->

@@ -17,7 +17,7 @@
 
 - **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
 - **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
-- **Small and fast.** `0` runtime dependencies. `3,283` B gzipped after tree-shaking, or `4,082` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
+- **Small and fast.** `0` runtime dependencies. `3,275` B gzipped after tree-shaking, or `4,077` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
 - **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
@@ -208,7 +208,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.1` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,283`** | **`4,082`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.1.1` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,275`** | **`4,077`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -249,7 +249,7 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 - **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, and `@braingrid/brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), and `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter).
-- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,095` B gzipped. The build fails above `4,096` B.
+- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,092` B gzipped. The build fails above `4,096` B.
 
 ## Persistence Adapters
 
@@ -385,7 +385,7 @@ The full `14`-row matrix across `8` approaches, side-by-side code, and a CAS rac
 3. **Multi-hour sleeps, cron schedules, human-in-the-loop waits, and crash-resumed workflow orchestration**: use **`Inngest`**, **`Temporal`**, **`Trigger.dev`**, or **`DBOS`**, and call `brainfsm` inside `step.run(...)` to validate and CAS-commit entity status changes.
 4. **General reactive client stores (`sidebarOpen`, filter drafts, optimistic form slices)**: use **`@xstate/store`** or **`zustand`**. They optimize React selector subscriptions rather than finite graph verification or database CAS.
 5. **One-off pure union data mapping with no persisted lifecycle and no graph invariants**: use **`ts-pattern`** or a TypeScript `switch` with `satisfies never`.
-6. **Guaranteed cross-process side-effect delivery across process crashes (`SIGKILL` after SQL commit)**: pair `brainfsm`'s `compareAndSet` (`input.effects`) with a transactional SQL outbox table drained by **`Inngest`**, **`Temporal`**, or a queue worker rather than relying solely on in-process post-commit callbacks.
+6. **Guaranteed cross-process side-effect delivery across process crashes (`SIGKILL` after SQL commit)**: pair `brainfsm`'s `compareAndSet` (`input.intents`, with their ids and data) with a transactional SQL outbox table drained by **`Inngest`**, **`Temporal`**, or a queue worker rather than relying solely on in-process post-commit callbacks.
 
 ## Results, Reasons, Rules, and Intents
 
@@ -409,7 +409,7 @@ A branch lists each effect as a tag (`"SEND_RECEIPT"`) or as `{ type, data }` wi
 `0.2.0` changes these results. Each one can break a caller:
 
 1. A guard that throws or returns a value that is not a boolean gives `GUARD_FAULT`, not `GUARD_BLOCKED`. `assert` and `dispatchOrThrow` throw `GuardFaultError`, not `GuardBlockedError`.
-2. A payload event called with no payload, or with `undefined`, fails with `MISSING_PAYLOAD`. `dispatch` rejects with `MissingPayloadError`, not `InvalidRunnerConfigError`. Change a `payload<undefined>()` event to `payload<null>()` and send `null`.
+2. A payload event called with no payload, or with `undefined`, fails with `MISSING_PAYLOAD`. In `0.1.x`, `transition` could succeed, and `dispatch` threw `InvalidRunnerConfigError` for a missing `payload` option but accepted `undefined`; now `dispatch` rejects with `MissingPayloadError` in both cases. Change a `payload<undefined>()` event to `payload<null>()` and send `null`.
 3. An unknown state or event gives `UNKNOWN_STATE` or `UNKNOWN_EVENT`, not `NO_TRANSITION`. `assert` throws `UnknownStateError` or `UnknownEventError`. A stored row with an undeclared state makes `dispatch` reject with `UnknownStateError`, not `TypeError`. `dispatch` with an undeclared event rejects with `UnknownEventError` before it reads the row.
 4. `TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have new members: add them to each exhaustive `switch`. Results and `inspectGraph` edges have new fields (`rule`, `intents`, `refused`): update fixtures that compare whole objects.
 5. `defineMachine` checks a branch `id`: it must be a unique string data property that matches the id format above.

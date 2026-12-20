@@ -6494,6 +6494,9 @@ describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the 
     ["rule", "rule", "rule"],
     ["branch", "branch", "branch"],
     ["runId2", "runId2", null],
+    ['the string key "rule"', '"rule"', "rule"],
+    ['the string key "branch"', '"branch"', "branch"],
+    ["the shorthand rule", "runId3: run.x, rule", "rule"],
     // A computed key is refused whatever its name, so `["rule"]` cannot reach the log either.
     ['the computed key ["rule"]', '["rule"]', "computed property key refused"],
   ] as const) {

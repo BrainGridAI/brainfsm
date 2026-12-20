@@ -50,7 +50,7 @@ const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? [..
 const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
-const ID_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+const ID_RE = /^[A-Za-z_][\w.-]{0,63}$/;
 const OBJ_PROTO = Object.prototype;
 
 /**
@@ -78,7 +78,10 @@ const plainCopy = (root: unknown, bad: () => Error): unknown => {
     const isArr = Array.isArray(v);
     const names = Reflect.ownKeys(v);
     const p = proto(v);
-    if (isArr ? names.length !== v.length + 1 : p !== OBJ_PROTO && p !== null) throw bad();
+    // The own length descriptor, not a `length` read that a proxy can change.
+    if (isArr ? names.length !== gpd(v, "length")?.value + 1 : p !== OBJ_PROTO && p !== null) {
+      throw bad();
+    }
     const fields = (isArr ? names.slice(0, -1) : names).map((k, i): [PropertyKey, unknown] => {
       const d = gpd(v, isArr ? i : k);
       if (typeof k === "symbol" || !d || !("value" in d) || (!isArr && !d.enumerable)) throw bad();
@@ -280,7 +283,8 @@ export function defineMachine<
       if (terminalSet.has(fromState)) {
         throw fail(`terminal "${fromState}" has "${eventName}"`);
       }
-      // A declaration is read one time: a shared block reuses it for each source state.
+      // A declaration is read one time: a shared block, or a branch list that two cells name,
+      // compiles from that one read.
       let parsed = parsedLists.get(rawBranches);
       if (!parsed) {
         parsed = parseBranches(rawBranches, fromState, eventName);

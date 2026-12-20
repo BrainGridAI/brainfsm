@@ -39,3 +39,51 @@ describe("FSM-10 R1: a guard promise", () => {
     }
   });
 });
+
+describe("FSM-10 R1: the limit of marking a promise handled", () => {
+  it("FSM-10 AC1: no built-in attaches a handler to a promise whose own constructor getter throws", async () => {
+    const tries: string[] = [];
+    const makeHostile = () => {
+      const p = Promise.reject(new Error("guard"));
+      Object.defineProperty(p, "constructor", {
+        configurable: true,
+        get: () => {
+          throw new Error("oops");
+        },
+      });
+      return p;
+    };
+    for (const [name, attach] of [
+      [
+        "Promise.prototype.then",
+        (p: Promise<unknown>) =>
+          Promise.prototype.then.call(
+            p,
+            () => {},
+            () => {},
+          ),
+      ],
+      [
+        "Promise.prototype.catch",
+        (p: Promise<unknown>) => Promise.prototype.catch.call(p, () => {}),
+      ],
+      ["Promise.resolve", (p: Promise<unknown>) => Promise.resolve(p)],
+    ] as const) {
+      const p = makeHostile();
+      try {
+        attach(p);
+        tries.push(`${name}: attached`);
+      } catch {
+        tries.push(`${name}: threw before attaching`);
+      }
+      // Clean up: the test, not the library, drops the getter and handles the promise.
+      Object.defineProperty(p, "constructor", { value: Promise });
+      p.catch(() => {});
+    }
+    expect(tries).toEqual([
+      "Promise.prototype.then: threw before attaching",
+      "Promise.prototype.catch: threw before attaching",
+      "Promise.resolve: threw before attaching",
+    ]);
+  });
+});

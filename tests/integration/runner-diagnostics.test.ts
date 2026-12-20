@@ -296,6 +296,17 @@ describe("FSM-10 R2: the runner refuses a missing payload before it reads the ro
     );
     expect(calls.load).toBe(0);
   });
+
+  it("FSM-10 AC4: the checks run in order: options, then the event, then the payload", async () => {
+    const { runner, calls } = spyRunner([{ key: "kernos:row-1", state: "A", version: 0 }]);
+    const dispatch = runner.dispatch as (k: string, e: string, o?: unknown) => Promise<unknown>;
+    await expect(dispatch("kernos:row-1", "NOPE", 5)).rejects.toBeInstanceOf(
+      InvalidRunnerConfigError,
+    );
+    await expect(dispatch("kernos:row-1", "NOPE")).rejects.toBeInstanceOf(UnknownEventError);
+    await expect(dispatch("kernos:row-1", "GO")).rejects.toBeInstanceOf(MissingPayloadError);
+    expect(calls.load).toBe(0);
+  });
 });
 
 describe("FSM-10 R3: an unknown event and a corrupt stored state are typed errors", () => {

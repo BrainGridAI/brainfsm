@@ -644,14 +644,16 @@ export async function executeWorkflowSteps(
     return stored;
   });
 
-  // A receipt stored by the 0.1.x recipe has no token and no intent ids: its committed version
-  // and its effect tags take their place.
-  const token = receipt.token ?? String(receipt.version);
-  for (const intentId of receipt.intentIds ?? receipt.effects) {
+  // A receipt stored by the 0.1.x recipe has no token and no intent ids. It replays with the
+  // 0.1.x step ids and keys, so a delivery made before the upgrade is not made again.
+  const { token, intentIds } = receipt;
+  for (const intentId of intentIds ?? receipt.effects) {
     await step.run(`effect-${intentId}-${receipt.version}`, async () => {
       // Key downstream calls as each effect handler does: the whole entity key, the replaced
       // token and the intent id. Two effects with one tag stay apart, and so do two tenants.
-      return JSON.stringify([key.tenantId, key.id, token, intentId]);
+      return intentIds && token !== undefined
+        ? JSON.stringify([key.tenantId, key.id, token, intentId])
+        : `${key.id}:${intentId}:${receipt.version}`;
     });
   }
 }

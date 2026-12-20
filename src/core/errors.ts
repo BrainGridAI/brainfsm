@@ -161,8 +161,7 @@ class CallError<
 
 /** A payload event was called without its payload (`undefined`, or no `payload` option). */
 export class MissingPayloadError extends CallError<"MISSING_PAYLOAD"> {
-  /** The state, when known: the runner refuses before it reads the row. */
-  declare readonly from: string | undefined;
+  /** `from` is the state when known: the runner refuses before it reads the row. */
   constructor(machineName: string, event: string, from?: string) {
     super("MISSING_PAYLOAD", machineName, event, from);
   }
@@ -173,7 +172,7 @@ export class UnknownStateError extends CallError<"UNKNOWN_STATE"> {
   /** The undeclared state, as a string. */
   declare readonly from: string;
   constructor(machineName: string, state: unknown, event: unknown) {
-    super("UNKNOWN_STATE", machineName, event, state === undefined ? "undefined" : state);
+    super("UNKNOWN_STATE", machineName, event, s(state));
   }
 }
 
