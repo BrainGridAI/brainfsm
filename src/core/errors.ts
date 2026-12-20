@@ -3,6 +3,7 @@ export type BrainFsmErrorCode =
   | "INVALID_RUNNER_CONFIG"
   | "NO_TRANSITION"
   | "GUARD_BLOCKED"
+  | "GUARD_FAULT"
   | "ENTITY_NOT_FOUND"
   | "TRANSITION_CONFLICT"
   | "OWNERSHIP_LOST"
@@ -109,6 +110,32 @@ export class GuardBlockedError extends BrainFsmError<"GUARD_BLOCKED"> {
     super("GUARD_BLOCKED", `Guard blocked "${ev}" from "${f}"`, machineName, cause);
     this.from = f;
     this.event = ev;
+  }
+}
+
+export class GuardFaultError extends BrainFsmError<"GUARD_FAULT"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
+  declare readonly machineName: string;
+  declare readonly from: string;
+  declare readonly event: string;
+  declare readonly rule: string;
+  declare readonly branch: number;
+  constructor(
+    machineName: string,
+    from: string,
+    event: string,
+    rule: string,
+    branch: number,
+    cause: unknown,
+  ) {
+    const f = s(from);
+    const ev = s(event);
+    const r = s(rule);
+    super("GUARD_FAULT", `Guard fault in rule "${r}" on "${ev}" from "${f}"`, machineName, cause);
+    this.from = f;
+    this.event = ev;
+    this.rule = r;
+    this.branch = branch;
   }
 }
 

@@ -1,6 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { context, defineMachine, GuardBlockedError, payload } from "../../src/index.js";
+import {
+  context,
+  defineMachine,
+  GuardBlockedError,
+  GuardFaultError,
+  payload,
+} from "../../src/index.js";
 import {
   type BrainFsmAdapter,
   createRunner,
@@ -1234,10 +1240,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     const boomRes = await runner.dispatch({ tenantId: "kernos", id: "s-1" }, "BOOM");
     expect(boomRes).toEqual({
       ok: false,
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
       from: "ACTIVE",
       event: "BOOM",
       attempts: 1,
+      rule: "ACTIVE:BOOM:0",
+      branch: 0,
+      cause: new Error("bad state"),
     });
 
     // 4. Attempt-1 NO_TRANSITION (from STREAMING)
@@ -1259,17 +1268,25 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       to: "STREAMING",
     });
 
-    expect(logger.warns).toHaveLength(5);
+    expect(logger.warns).toHaveLength(4);
     expect(logger.warns.filter((w) => w.message.includes("Retryable CAS contention"))).toHaveLength(
       2,
     );
     expect(
       logger.warns.filter((w) => w.message.includes("Transition conflict exhausted")),
     ).toHaveLength(1);
-    expect(logger.warns.filter((w) => w.message.includes("Guard blocked"))).toHaveLength(1);
+    expect(logger.warns.filter((w) => w.message.includes("Guard blocked"))).toHaveLength(0);
     expect(logger.warns.filter((w) => w.message.includes("NoTransition"))).toHaveLength(1);
-    expect(logger.warns.some((w) => w.meta?.guardError === "bad state")).toBe(true);
-    expect(logger.errors).toHaveLength(0);
+    expect(logger.errors).toHaveLength(1);
+    expect(logger.errors[0]?.message).toContain("Transition guard fault");
+    expect(logger.errors[0]?.meta).toMatchObject({
+      from: "ACTIVE",
+      event: "BOOM",
+      rule: "ACTIVE:BOOM:0",
+      branch: 0,
+      attempts: 1,
+      error: "bad state",
+    });
   });
 
   it("handles multi-attempt isOwned branches, deferred effect failures, null-prototype throws, throwing loggers, and prototype effect tags", async () => {
@@ -1442,11 +1459,12 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
     // Adapter rethrows exact null-prototype object unchanged
     await expect(resilientRunner.dispatch("1", "ADAPTER_NULL")).rejects.toBe(nullProtoBoom);
 
-    // Guard throwing null-prototype object returns GUARD_BLOCKED cleanly
-    expect(await resilientRunner.dispatch("1", "GUARD_NULL")).toMatchObject({
-      ok: false,
-      reason: "GUARD_BLOCKED",
-    });
+    // Guard throwing null-prototype object returns GUARD_FAULT cleanly, with the object as cause
+    const guardNullRes = await resilientRunner.dispatch("1", "GUARD_NULL");
+    expect(guardNullRes).toMatchObject({ ok: false, reason: "GUARD_FAULT", branch: 0 });
+    expect(guardNullRes.ok === false && "cause" in guardNullRes && guardNullRes.cause).toBe(
+      nullProtoBoom,
+    );
 
     // Committed write with throwing logger still executes E1 and E2
     const inlineRes = await resilientRunner.dispatch("1", "GO");
@@ -1843,7 +1861,7 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       ).toHaveLength(0);
     });
 
-    it("FSM-1 AC13.2: isolates hostile Error.message getters in effects and adapters, fails closed on async isOwned, and preserves GuardBlockedError.cause", async () => {
+    it("FSM-1 AC13.2: isolates hostile Error.message getters in effects and adapters, fails closed on async isOwned, and preserves GuardFaultError.cause", async () => {
       const { guardRootErr, logger, fired, runner, getBadAdapterErr, setThrowHostileAdapter } =
         createHostileRunnerHarness();
 
@@ -1897,13 +1915,13 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
       expect(lazyOwnedRes.ok).toBe(false);
       expect(lazyThenTouched).toBe(false);
 
-      // 4. dispatchOrThrow GuardBlockedError preserves thrown guard error on .cause
+      // 4. dispatchOrThrow GuardFaultError preserves thrown guard error on .cause
       try {
         await runner.dispatchOrThrow({ tenantId: "kernos", id: "1" }, "GUARD_THROW");
-        expect.unreachable("Expected GuardBlockedError");
+        expect.unreachable("Expected GuardFaultError");
       } catch (err) {
-        expect(err).toBeInstanceOf(GuardBlockedError);
-        expect((err as GuardBlockedError).cause).toBe(guardRootErr);
+        expect(err).toBeInstanceOf(GuardFaultError);
+        expect((err as GuardFaultError).cause).toBe(guardRootErr);
       }
     });
 

@@ -3455,6 +3455,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         reason: "GUARD_BLOCKED",
         from: "__proto__",
         event: "GO",
+        refused: ["__proto__:GO:0"],
       });
 
       // - Mermaid escapes backticks and braces in state labels and inline transition segments

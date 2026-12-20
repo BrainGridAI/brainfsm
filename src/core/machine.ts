@@ -1,9 +1,13 @@
-import { GuardBlockedError, InvalidMachineDefinitionError, NoTransitionError } from "./errors.js";
+import {
+  GuardBlockedError,
+  GuardFaultError,
+  InvalidMachineDefinitionError,
+  NoTransitionError,
+} from "./errors.js";
 import type {
   ContextMarker,
   EventsRecord,
   InternalEdgeDescriptor,
-  InternalEvaluation,
   Machine,
   MachineConfig,
   MachineInternal,
@@ -141,11 +145,8 @@ export function defineMachine<
     const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
     const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
     const failCells: Array<TransitionFailure<State, Event> | undefined> = [];
-    const failSingle = <Ev extends Event>(
-      from: State,
-      event: Ev,
-      reason: "NO_TRANSITION" | "GUARD_BLOCKED",
-    ): TransitionFailure<State, Ev> => freeze({ ok: false as const, from, event, reason });
+    const failSingle = <Ev extends Event>(from: State, event: Ev): TransitionFailure<State, Ev> =>
+      freeze({ ok: false as const, from, event, reason: "NO_TRANSITION" as const });
     const rawEdges: InternalEdgeDescriptor[] = [];
 
     const install = (
@@ -227,7 +228,13 @@ export function defineMachine<
         compiledBranches.length === 1 && firstBranch?.guard === null
           ? firstBranch.result
           : undefined;
-      failCells[cellIdx] = failSingle(fromState as State, eventName as Event, "GUARD_BLOCKED");
+      failCells[cellIdx] = freeze({
+        ok: false as const,
+        from: fromState as State,
+        event: eventName as Event,
+        reason: "GUARD_BLOCKED" as const,
+        refused: freeze(compiledBranches.map((b) => b.result.rule)),
+      });
       cells[cellIdx] = freeze(compiledBranches);
     };
 
@@ -252,7 +259,7 @@ export function defineMachine<
         eventList.filter((evName, e) => {
           const idx = s * E + e;
           if (cells[idx] !== undefined) return true;
-          failCells[idx] = failSingle(sName, evName, "NO_TRANSITION");
+          failCells[idx] = failSingle(sName, evName);
           return false;
         }),
       ),
@@ -263,12 +270,11 @@ export function defineMachine<
       event: Ev,
       ctx: Ctx,
       payloadVal: unknown,
-      onGuardErr?: (err: unknown) => void,
     ): TransitionResult<State, Ev, Effect> => {
       const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
       const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
       if (sIdx === undefined || eIdx === undefined) {
-        return failSingle(state, event, "NO_TRANSITION");
+        return failSingle(state, event);
       }
       const cellIdx = sIdx * E + eIdx;
       const direct = unconditionalCells[cellIdx];
@@ -276,7 +282,8 @@ export function defineMachine<
       const branches = cells[cellIdx];
       if (branches) {
         let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
-        for (const b of branches) {
+        for (let branch = 0; branch < branches.length; branch++) {
+          const b = branches[branch] as CompiledBranch<State, Event, Ctx, Effect>;
           const guardFn = b.guard;
           if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
           try {
@@ -287,28 +294,21 @@ export function defineMachine<
               q(ok);
               throw new TypeError("non-boolean guard");
             }
-          } catch (err) {
-            onGuardErr?.(err);
-            break;
+          } catch (cause) {
+            // Stop at the first fault: a later branch, guarded or not, never runs.
+            return freeze({
+              ok: false as const,
+              from: state,
+              event,
+              reason: "GUARD_FAULT" as const,
+              rule: b.result.rule,
+              branch,
+              cause,
+            });
           }
         }
       }
       return failCells[cellIdx] as TransitionFailure<State, Ev>;
-    };
-
-    const evaluateDetailed = <Ev extends Event>(
-      state: State,
-      event: Ev,
-      ctx: Ctx,
-      payloadVal: unknown,
-    ): InternalEvaluation<State, Ev, Effect> => {
-      let errBox: { guardError: unknown } | undefined;
-      return {
-        result: transitionFast(state, event, ctx, payloadVal, (guardError) => {
-          errBox = { guardError };
-        }),
-        ...errBox,
-      };
     };
 
     const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {
@@ -329,7 +329,7 @@ export function defineMachine<
       edges: freeze(rawEdges),
       hasPayload: (ev: Event) =>
         typeof ev === "string" && Boolean(eventRequiresPayload[eventLookup[ev] as number]),
-      evaluate: evaluateDetailed,
+      evaluate: transitionFast,
     });
 
     const machine: Machine<State, Event, Ctx, Effect, Terminal, EventsMap> = {
@@ -348,11 +348,13 @@ export function defineMachine<
         EventsMap
       >["transition"],
       assert: ((s: State, e: Event, ctx: Ctx, p?: unknown) => {
-        const { result, guardError } = evaluateDetailed(s, e, ctx, p);
+        const result = transitionFast(s, e, ctx, p);
         if (result.ok) return result;
         throw result.reason === "NO_TRANSITION"
           ? new NoTransitionError(name, s, e, validEvents(s))
-          : new GuardBlockedError(name, s, e, guardError);
+          : result.reason === "GUARD_FAULT"
+            ? new GuardFaultError(name, s, e, result.rule, result.branch, result.cause)
+            : new GuardBlockedError(name, s, e);
       }) as Machine<State, Event, Ctx, Effect, Terminal, EventsMap>["assert"],
       can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
         transitionFast(s, e, ctx, p).ok) as Machine<

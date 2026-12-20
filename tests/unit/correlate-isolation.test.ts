@@ -331,7 +331,7 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     });
     expect(guardTrapMachine.transition("A", "GO", {})).toMatchObject({
       ok: false,
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
     });
     expect(protoGetterCalls).toBe(0);
 
@@ -361,7 +361,7 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       });
       expect(ownDataGuardMachine.transition("A", "GO", {})).toMatchObject({
         ok: false,
-        reason: "GUARD_BLOCKED",
+        reason: "GUARD_FAULT",
       });
 
       const ownDataOwnedRej = Promise.reject(new Error("own-data-ctor-owned"));
@@ -414,7 +414,7 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     });
     expect(cyclicGuardMachine.transition("A", "GO", {})).toMatchObject({
       ok: false,
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
     });
     expect(safeCorrelate(() => cyclicTarget, {})).toEqual({});
     const cyclicOwnedRunner = createRunner(reservedProbeMachine, {

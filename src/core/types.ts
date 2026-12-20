@@ -137,14 +137,37 @@ export type TransitionSuccess<State extends string, Event extends string, Effect
   readonly rule: string;
 };
 
-export type TransitionFailureReason = "NO_TRANSITION" | "GUARD_BLOCKED";
+export type TransitionFailureReason = "NO_TRANSITION" | "GUARD_BLOCKED" | "GUARD_FAULT";
 
-export type TransitionFailure<State extends string, Event extends string> = {
-  readonly ok: false;
-  readonly from: State;
-  readonly event: Event;
-  readonly reason: TransitionFailureReason;
-};
+export type TransitionFailure<State extends string, Event extends string> =
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      readonly reason: "NO_TRANSITION";
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** Each branch has a guard, and each guard returned `false`. */
+      readonly reason: "GUARD_BLOCKED";
+      /** Rule ids of the branches evaluated, in order. */
+      readonly refused: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** A guard threw, or returned a value that is not a boolean. No later branch ran. */
+      readonly reason: "GUARD_FAULT";
+      /** Rule id of the faulting branch. */
+      readonly rule: string;
+      /** Index of the faulting branch in its cell. */
+      readonly branch: number;
+      /** The thrown value, or a `TypeError` for a non-boolean result. Not copied and not frozen. */
+      readonly cause: unknown;
+    };
 
 export type TransitionResult<State extends string, Event extends string, Effect extends string> =
   | TransitionSuccess<State, Event, Effect>
@@ -247,15 +270,6 @@ export interface InternalEdgeDescriptor {
   readonly shared: boolean;
 }
 
-export interface InternalEvaluation<
-  State extends string,
-  Event extends string,
-  Effect extends string,
-> {
-  readonly result: TransitionResult<State, Event, Effect>;
-  readonly guardError?: unknown;
-}
-
 export interface MachineInternal<
   State extends string,
   Event extends string,
@@ -270,5 +284,5 @@ export interface MachineInternal<
     event: E,
     ctx: Ctx,
     payload: unknown,
-  ): InternalEvaluation<State, E, Effect>;
+  ): TransitionResult<State, E, Effect>;
 }

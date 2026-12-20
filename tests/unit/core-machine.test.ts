@@ -8,6 +8,7 @@ import {
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
+  GuardFaultError,
   InvalidMachineDefinitionError,
   InvalidRunnerConfigError,
   MachineCorrelationError,
@@ -288,14 +289,17 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       });
     });
 
-    it("FSM-1 AC2.3: aborts immediately as GUARD_BLOCKED when a guard throws without taking unguarded fallback", () => {
+    it("FSM-1 AC2.3: aborts immediately as GUARD_FAULT when a guard throws without taking unguarded fallback", () => {
       const machine = buildSynthesisMachine();
       const res = machine.transition("SYNTHESIZING", "EXPLODE_FIRST", { attempts: 1 });
       expect(res).toEqual({
         ok: false,
         from: "SYNTHESIZING",
         event: "EXPLODE_FIRST",
-        reason: "GUARD_BLOCKED",
+        reason: "GUARD_FAULT",
+        rule: "SYNTHESIZING:EXPLODE_FIRST:0",
+        branch: 0,
+        cause: new Error("boom"),
       });
     });
 
@@ -695,7 +699,10 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: "A",
       event: "GO",
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
+      rule: "A:GO:0",
+      branch: 0,
+      cause: new TypeError("non-boolean guard"),
     });
 
     expect(() =>
@@ -870,7 +877,10 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: "A",
       event: "LAZY_GUARD",
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
+      rule: "A:LAZY_GUARD:0",
+      branch: 0,
+      cause: new TypeError("non-boolean guard"),
     });
     expect(safeCorrelate(() => lazyQueryBuilder as object, 1)).toEqual({});
     expect(thenGetterRead).toBe(0);
@@ -946,7 +956,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       });
       expect(crossRealmMachine.transition("A", "GO", {})).toMatchObject({
         ok: false,
-        reason: "GUARD_BLOCKED",
+        reason: "GUARD_FAULT",
       });
       await new Promise((r) => setImmediate(r));
       expect(unhandled).toEqual([]);
@@ -1048,13 +1058,11 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     });
     try {
       evilTagMachine.assert("A", "GO", {});
-      expect.unreachable("Expected GuardBlockedError");
+      expect.unreachable("Expected GuardFaultError");
     } catch (err) {
-      expect(err).toBeInstanceOf(GuardBlockedError);
-      expect((err as GuardBlockedError).cause).toBeInstanceOf(TypeError);
-      expect(((err as GuardBlockedError).cause as TypeError).message).toContain(
-        "non-boolean guard",
-      );
+      expect(err).toBeInstanceOf(GuardFaultError);
+      expect((err as GuardFaultError).cause).toBeInstanceOf(TypeError);
+      expect(((err as GuardFaultError).cause as TypeError).message).toContain("non-boolean guard");
     }
 
     // Empty events (`events: {}`) and undeclared state in `shared[i].from` throw InvalidMachineDefinitionError

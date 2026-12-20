@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { defineMachine, InvalidMachineDefinitionError, payload } from "../../src/index.js";
+import {
+  defineMachine,
+  GuardBlockedError,
+  GuardFaultError,
+  InvalidMachineDefinitionError,
+  payload,
+} from "../../src/index.js";
 
 const GO_EVENTS = { GO: payload<Record<string, unknown>>() };
 
@@ -145,5 +151,252 @@ describe("FSM-10 R4: a bad branch id is refused at definition", () => {
     expect(defineWithIds({ value: id }, "y").transition("A", "GO", {}, {})).toMatchObject({
       rule: "A:GO:y",
     });
+  });
+});
+
+describe("FSM-10 R1: a guard fault is reported apart from a refusal", () => {
+  const withGuard = (guard: () => unknown) => {
+    let fallbackTaken = 0;
+    const machine = defineMachine({
+      name: "probe",
+      events: GO_EVENTS,
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            { to: "B", guard: guard as () => boolean, effects: ["SAVE"] },
+            {
+              to: "A",
+              guard: () => {
+                fallbackTaken += 1;
+                return true;
+              },
+            },
+          ],
+        },
+        B: {},
+      },
+    });
+    return { machine, fallbackTaken: () => fallbackTaken };
+  };
+
+  it("FSM-10 AC1.1: a guard that throws an Error gives GUARD_FAULT with that Error, and no fallback", () => {
+    const boom = new Error("boom");
+    const { machine, fallbackTaken } = withGuard(() => {
+      throw boom;
+    });
+    const result = machine.transition("A", "GO", {}, {});
+    expect(result).toEqual({
+      ok: false,
+      from: "A",
+      event: "GO",
+      reason: "GUARD_FAULT",
+      rule: "A:GO:0",
+      branch: 0,
+      cause: boom,
+    });
+    expect(result.ok === false && result.reason === "GUARD_FAULT" && result.cause).toBe(boom);
+    expect(fallbackTaken()).toBe(0);
+  });
+
+  it('FSM-10 AC1.2: a guard that throws the string "x" gives GUARD_FAULT with cause "x"', () => {
+    const { machine, fallbackTaken } = withGuard(() => {
+      throw "x";
+    });
+    expect(machine.transition("A", "GO", {}, {})).toMatchObject({
+      reason: "GUARD_FAULT",
+      rule: "A:GO:0",
+      branch: 0,
+      cause: "x",
+    });
+    expect(fallbackTaken()).toBe(0);
+  });
+
+  for (const [label, value] of [
+    ["42", 42],
+    ["undefined", undefined],
+    ["a Promise", Promise.resolve(true)],
+    ["null", null],
+    ["a string", "true"],
+    ["an object", {}],
+  ] as const) {
+    it(`FSM-10 AC1: a guard that returns ${label} gives GUARD_FAULT with a TypeError`, () => {
+      const { machine, fallbackTaken } = withGuard(() => value);
+      const result = machine.transition("A", "GO", {}, {});
+      expect(result).toMatchObject({ reason: "GUARD_FAULT", rule: "A:GO:0", branch: 0 });
+      const cause = result.ok === false && result.reason === "GUARD_FAULT" ? result.cause : null;
+      expect(cause).toBeInstanceOf(TypeError);
+      expect((cause as TypeError).message).toBe("non-boolean guard");
+      expect(fallbackTaken()).toBe(0);
+    });
+  }
+
+  it("FSM-10 AC1: a rejected promise from a guard is never an unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { machine } = withGuard(() => Promise.reject(new Error("late")));
+      expect(machine.transition("A", "GO", {}, {})).toMatchObject({ reason: "GUARD_FAULT" });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("FSM-10 AC1.6: a guard that returns false lets the next branch run", () => {
+    const { machine, fallbackTaken } = withGuard(() => false);
+    expect(machine.transition("A", "GO", {}, {})).toMatchObject({
+      ok: true,
+      to: "A",
+      rule: "A:GO:1",
+    });
+    expect(fallbackTaken()).toBe(1);
+  });
+
+  it("FSM-10 AC1.7: a guard that returns true takes its branch with its effects", () => {
+    const { machine, fallbackTaken } = withGuard(() => true);
+    expect(machine.transition("A", "GO", {}, {})).toMatchObject({
+      ok: true,
+      to: "B",
+      rule: "A:GO:0",
+      effects: ["SAVE"],
+    });
+    expect(fallbackTaken()).toBe(0);
+  });
+
+  it("FSM-10 AC1: assert throws GuardFaultError with the same cause, and GuardBlockedError for a refusal", () => {
+    const boom = new Error("boom");
+    const faulting = withGuard(() => {
+      throw boom;
+    }).machine;
+    let thrown: unknown;
+    try {
+      faulting.assert("A", "GO", {}, {});
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(GuardFaultError);
+    expect(thrown).toMatchObject({ code: "GUARD_FAULT", rule: "A:GO:0", branch: 0, cause: boom });
+    const refusing = defineMachine({
+      name: "probe",
+      events: GO_EVENTS,
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B", guard: () => false }] }, B: {} },
+    });
+    expect(() => refusing.assert("A", "GO", {}, {})).toThrow(GuardBlockedError);
+  });
+});
+
+describe("FSM-10 R4: each result names its rule", () => {
+  const twoBranches = (g0: () => unknown, g1: () => unknown) =>
+    defineMachine({
+      name: "probe",
+      events: GO_EVENTS,
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            { to: "B", id: "approve", guard: g0 as () => boolean },
+            { to: "C", guard: g1 as () => boolean },
+          ],
+        },
+        B: {},
+        C: {},
+      },
+    });
+  const yes = () => true;
+  const no = () => false;
+  const boom = () => {
+    throw new Error("boom");
+  };
+
+  it('FSM-10 AC7.1: guards true and true give ok with rule "A:GO:approve"', () => {
+    expect(twoBranches(yes, yes).transition("A", "GO", {}, {})).toMatchObject({
+      ok: true,
+      rule: "A:GO:approve",
+    });
+  });
+
+  it('FSM-10 AC7.2: guards false and true give ok with rule "A:GO:1"', () => {
+    expect(twoBranches(no, yes).transition("A", "GO", {}, {})).toMatchObject({
+      ok: true,
+      rule: "A:GO:1",
+    });
+  });
+
+  it("FSM-10 AC7.3: guards false and false give GUARD_BLOCKED with every rule refused, in order", () => {
+    const m = twoBranches(no, no);
+    const result = m.transition("A", "GO", {}, {});
+    expect(result).toEqual({
+      ok: false,
+      from: "A",
+      event: "GO",
+      reason: "GUARD_BLOCKED",
+      refused: ["A:GO:approve", "A:GO:1"],
+    });
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(
+      result.ok === false && result.reason === "GUARD_BLOCKED" && Object.isFrozen(result.refused),
+    ).toBe(true);
+    expect(m.transition("A", "GO", {}, {})).toBe(result);
+  });
+
+  it('FSM-10 AC7.4: guards false and a throw give GUARD_FAULT with rule "A:GO:1" and branch 1', () => {
+    expect(twoBranches(no, boom).transition("A", "GO", {}, {})).toMatchObject({
+      ok: false,
+      reason: "GUARD_FAULT",
+      rule: "A:GO:1",
+      branch: 1,
+    });
+  });
+});
+
+describe("FSM-10 R7: the pure methods stay silent", () => {
+  it("FSM-10 AC20: assert, can, validEvents and isTerminal run no console method and no correlate", () => {
+    let correlateCalls = 0;
+    const consoleCalls: string[] = [];
+    const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
+    const saved = methods.map((name) => [name, console[name]] as const);
+    for (const name of methods) {
+      console[name] = () => {
+        consoleCalls.push(name);
+      };
+    }
+    try {
+      const machine = defineMachine({
+        name: "probe",
+        events: GO_EVENTS,
+        initial: "A",
+        transitions: {
+          A: {
+            GO: [
+              {
+                to: "B",
+                guard: () => {
+                  throw new Error("boom");
+                },
+              },
+            ],
+          },
+          B: {},
+        },
+        correlate: () => {
+          correlateCalls += 1;
+          return { runId: "r1" };
+        },
+      });
+      expect(() => machine.assert("A", "GO", {}, {})).toThrow(GuardFaultError);
+      expect(machine.can("A", "GO", {}, {})).toBe(false);
+      expect(machine.validEvents("A", {})).toEqual(["GO"]);
+      expect(machine.validEvents("A")).toEqual(["GO"]);
+      expect(machine.isTerminal("A")).toBe(false);
+      expect(machine.transition("A", "GO", {}, {})).toMatchObject({ reason: "GUARD_FAULT" });
+    } finally {
+      for (const [name, fn] of saved) console[name] = fn;
+    }
+    expect(consoleCalls).toEqual([]);
+    expect(correlateCalls).toBe(0);
   });
 });

@@ -111,6 +111,7 @@ export const SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS: ReadonlySet<string> = new S
   "InvalidRunnerConfigError",
   "NoTransitionError",
   "GuardBlockedError",
+  "GuardFaultError",
   "RunnerAttemptError",
   "EntityNotFoundError",
   "TransitionConflictError",

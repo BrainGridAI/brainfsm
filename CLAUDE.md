@@ -63,8 +63,9 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
   `FsmLogger` interface after stripping `PROTECTED_KEYS`.
 
 ### Guard failure safety
-- In multi-branch transitions, a guard that throws an exception aborts immediately as
-  `GUARD_BLOCKED` and never falls through to a subsequent unguarded fallback branch.
+- In multi-branch transitions, a guard that throws or returns a non-boolean aborts immediately as
+  `GUARD_FAULT` (with `cause`, `rule` and `branch`) and never falls through to a subsequent
+  unguarded fallback branch. `GUARD_BLOCKED` means every guard returned `false`.
 
 ## The guards: a rule and the test that pins it
 

@@ -4,6 +4,7 @@ import {
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
+  GuardFaultError,
   InvalidRunnerConfigError,
   NoTransitionError,
   OwnershipLostError,
@@ -30,6 +31,7 @@ export {
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
+  GuardFaultError,
   InvalidRunnerConfigError,
   NoTransitionError,
   OwnershipLostError,
@@ -231,7 +233,8 @@ export type DispatchFailureReason =
   | "CONFLICT"
   | "OWNERSHIP_LOST"
   | "NO_TRANSITION"
-  | "GUARD_BLOCKED";
+  | "GUARD_BLOCKED"
+  | "GUARD_FAULT";
 
 export type DispatchFailure<State extends string, Event extends string> =
   | {
@@ -242,10 +245,31 @@ export type DispatchFailure<State extends string, Event extends string> =
     }
   | {
       readonly ok: false;
-      readonly reason: "NO_TRANSITION" | "GUARD_BLOCKED";
+      readonly reason: "NO_TRANSITION";
       readonly from: State;
       readonly event: Event;
       readonly attempts: number;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "GUARD_BLOCKED";
+      readonly from: State;
+      readonly event: Event;
+      readonly attempts: number;
+      /** Rule ids of the branches evaluated, in order. */
+      readonly refused: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "GUARD_FAULT";
+      readonly from: State;
+      readonly event: Event;
+      readonly attempts: number;
+      /** Rule id of the faulting branch. */
+      readonly rule: string;
+      readonly branch: number;
+      /** The thrown value, or a `TypeError` for a non-boolean guard result. */
+      readonly cause: unknown;
     };
 
 export type DispatchResult<State extends string, Event extends string, Effect extends string, Row> =
@@ -929,7 +953,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   ): Promise<{
     readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
     readonly hasDeferEffects: boolean;
-    readonly guardError?: unknown;
   }> => {
     const opts = optionArgs[0];
     if (opts !== undefined && (opts === null || typeof opts !== "object" || Array.isArray(opts))) {
@@ -998,11 +1021,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       alreadyCheckedOwned = false;
 
-      const evalOutcome = internal.evaluate(snapshot.state, event, snapshot.ctx, payloadVal);
-      const evalRes = evalOutcome.result;
+      const evalRes = internal.evaluate(snapshot.state, event, snapshot.ctx, payloadVal);
 
       if (!evalRes.ok) {
-        const threwInGuard = "guardError" in evalOutcome;
+        const base = { ok: false as const, from: snapshot.state, event, attempts: attempt };
         if (evalRes.reason === "NO_TRANSITION") {
           logCorrelated(
             attempt > 1 ? "info" : "warn",
@@ -1010,29 +1032,32 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             snapshot.ctx,
             { from: snapshot.state, event, attempts: attempt },
           );
-        } else {
-          logCorrelated(
-            "warn",
-            `[${machineName}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
-            snapshot.ctx,
-            {
-              from: snapshot.state,
-              event,
-              attempts: attempt,
-              ...(threwInGuard ? { guardError: formatErr(evalOutcome.guardError) } : {}),
-            },
-          );
+          return { outcome: freeze({ ...base, reason: evalRes.reason }), hasDeferEffects };
         }
-        return {
-          outcome: freeze({
-            ok: false as const,
-            reason: evalRes.reason,
+        if (evalRes.reason === "GUARD_FAULT") {
+          const { rule, branch, cause } = evalRes;
+          logCorrelated("error", `[${machineName}] Transition guard fault`, snapshot.ctx, {
             from: snapshot.state,
             event,
+            rule,
+            branch,
             attempts: attempt,
-          }),
+            error: formatErr(cause),
+          });
+          return {
+            outcome: freeze({ ...base, reason: evalRes.reason, rule, branch, cause }),
+            hasDeferEffects,
+          };
+        }
+        logCorrelated(
+          "warn",
+          `[${machineName}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
+          snapshot.ctx,
+          { from: snapshot.state, event, attempts: attempt },
+        );
+        return {
+          outcome: freeze({ ...base, reason: evalRes.reason, refused: evalRes.refused }),
           hasDeferEffects,
-          ...(threwInGuard ? { guardError: evalOutcome.guardError } : {}),
         };
       }
 
@@ -1216,8 +1241,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
-    const coreRes = await dispatchCore(key, event, optionArgs);
-    const { outcome: res, hasDeferEffects } = coreRes;
+    const { outcome: res, hasDeferEffects } = await dispatchCore(key, event, optionArgs);
     if (res.ok) {
       if (!hasDeferEffects && res.effectErrors.length > 0) {
         throw new EffectsFailedError(machineName, res, res.effectErrors);
@@ -1235,12 +1259,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       case "NO_TRANSITION":
         throw new NoTransitionError(machineName, res.from, event, machine.validEvents(res.from));
       case "GUARD_BLOCKED":
-        throw new GuardBlockedError(
-          machineName,
-          res.from,
-          event,
-          "guardError" in coreRes ? coreRes.guardError : undefined,
-        );
+        throw new GuardBlockedError(machineName, res.from, event);
+      case "GUARD_FAULT":
+        throw new GuardFaultError(machineName, res.from, event, res.rule, res.branch, res.cause);
       default:
         throw new InvalidRunnerConfigError("machine must be created with defineMachine");
     }
