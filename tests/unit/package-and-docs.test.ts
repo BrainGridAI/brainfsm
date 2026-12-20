@@ -1568,3 +1568,26 @@ describe("FSM-10 R8: the build stays inside the core ceiling", () => {
     // The tree-shaken and entry-bundle measurements are pinned against K1 by FSM-1 AC18 above.
   });
 });
+
+describe("FSM-10 R2: the docs name each log record the runner writes", () => {
+  it("FSM-10 AC18: the architecture doc lists the guard fault as an error record, and a guard refusal carries no error", () => {
+    const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
+    const errorLine = doc.split("\n").find((l) => l.startsWith("- **`error` (")) ?? "";
+    expect(errorLine).toContain("`[<name>] Transition guard fault`");
+    expect(errorLine).toContain("`rule`, `branch`, `attempts` and `error`");
+    expect(doc).toContain(
+      "`Guard blocked` means every guard returned `false`; it carries no error.",
+    );
+    expect(doc).not.toMatch(/guardError` is attached/);
+  });
+
+  it("FSM-10 AC21: the changelog entry says the runner drops rule and branch from its log records", () => {
+    const entry = readFileSync(
+      join(ROOT, "changelog", "entries", "2026-12-20-01-transition-diagnostics-and-intents.ts"),
+      "utf8",
+    );
+    expect(entry).toContain(
+      "the runner drops those two keys from the correlation fields of its log records",
+    );
+  });
+});
