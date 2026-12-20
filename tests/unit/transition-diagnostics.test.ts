@@ -763,6 +763,34 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     }
   });
 
+  it("FSM-10 AC13: a shared block reads its on map one time, so every source state gets the same branch", () => {
+    let onReads = 0;
+    let toReads = 0;
+    const on = {
+      get GO() {
+        onReads += 1;
+        return [
+          {
+            get to(): "C" | "D" {
+              toReads += 1;
+              return toReads === 1 ? "C" : "D";
+            },
+          },
+        ];
+      },
+    };
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: {}, B: {}, C: {}, D: {} },
+      shared: [{ from: ["A", "B"], on: on as never }],
+    });
+    expect([onReads, toReads]).toEqual([1, 1]);
+    expect(m.transition("A", "GO", {})).toMatchObject({ to: "C" });
+    expect(m.transition("B", "GO", {})).toMatchObject({ to: "C" });
+  });
+
   it("FSM-10 AC13: a list that two events of one shared block name is read for each event, as in 0.1.x", () => {
     let reads = 0;
     const list = [

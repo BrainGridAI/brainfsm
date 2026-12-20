@@ -287,7 +287,7 @@ export function defineMachine<
       sIdx: number,
       eventName: string,
       rawBranches: unknown,
-      cache?: Map<string, readonly [unknown, readonly ParsedBranch[]]>,
+      cache?: Map<string, readonly ParsedBranch[]>,
     ) => {
       const eIdx = eventLookup[eventName];
       if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
@@ -297,11 +297,10 @@ export function defineMachine<
       }
       // A shared block reads each event's branch list one time for all its source states.
       // An own cell reads its list itself, in the 0.1.x order.
-      const hit = cache?.get(eventName);
-      let parsed = hit && hit[0] === rawBranches ? hit[1] : undefined;
+      let parsed = cache?.get(eventName);
       if (!parsed) {
         parsed = parseBranches(rawBranches, fromState, eventName);
-        cache?.set(eventName, [rawBranches, parsed]);
+        cache?.set(eventName, parsed);
       }
       const cellIdx = sIdx * E + eIdx;
       if (cells[cellIdx] !== undefined) {
@@ -358,7 +357,7 @@ export function defineMachine<
     const installMap = (
       sName: string,
       rawMap: unknown,
-      cache?: Map<string, readonly [unknown, readonly ParsedBranch[]]>,
+      cache?: Map<string, readonly ParsedBranch[]>,
     ) => {
       if (!isObj(rawMap)) throw inv(cache ? "shared" : `state "${sName}"`);
       const sIdx = stateLookup[sName] as number;
@@ -372,8 +371,10 @@ export function defineMachine<
       const fromSnap = snapArr(own(block, "from"));
       const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      const cache = new Map<string, readonly [unknown, readonly ParsedBranch[]]>();
-      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, cache);
+      // The block's `on` map is read one time, so each source state gets the same lists.
+      const onSnap = Object.fromEntries(Object.keys(rawOn).map((ev) => [ev, own(rawOn, ev)]));
+      const cache = new Map<string, readonly ParsedBranch[]>();
+      for (const f of fromSnap) installMap(reqState(f, "shared"), onSnap, cache);
     }
 
     const staticValidEvents = stateList.map((sName, s) =>
