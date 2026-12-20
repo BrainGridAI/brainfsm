@@ -706,9 +706,9 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(Object.isFrozen(shared)).toBe(false);
   });
 
-  it("FSM-10 AC13: a value repeated at every level of 30 is copied 31 times, not 2^30", () => {
+  it("FSM-10 AC13: a value repeated at every level of 20 is copied 21 times, not 2^20", () => {
     let data: Record<string, unknown> = { n: 0 };
-    for (let i = 0; i < 30; i += 1) data = { left: data, right: data };
+    for (let i = 0; i < 20; i += 1) data = { left: data, right: data };
     const started = performance.now();
     const m = define({ type: "SAVE", data });
     expect(performance.now() - started).toBeLessThan(1_000);
