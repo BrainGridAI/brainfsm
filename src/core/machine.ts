@@ -210,7 +210,6 @@ export function defineMachine<
       guard: CompiledBranch<State, Event, Ctx, Effect>["guard"],
       entries: readonly (readonly [type: Effect, data: unknown])[],
     ];
-    const parsedLists = new Map<unknown, readonly ParsedBranch[]>();
     const parseBranches = (
       rawBranches: unknown,
       fromState: string,
@@ -275,7 +274,7 @@ export function defineMachine<
       sIdx: number,
       eventName: string,
       rawBranches: unknown,
-      shared: boolean,
+      cache?: Map<unknown, readonly ParsedBranch[]>,
     ) => {
       const eIdx = eventLookup[eventName];
       if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
@@ -283,12 +282,12 @@ export function defineMachine<
       if (terminalSet.has(fromState)) {
         throw fail(`terminal "${fromState}" has "${eventName}"`);
       }
-      // A shared block is read one time for all its source states. An own cell reads its list
-      // itself, as 0.1.x did, so a list that two cells name is read for each cell.
-      let parsed = shared && parsedLists.get(rawBranches);
+      // A shared block reads each branch list one time for all its source states (its cache).
+      // An own cell reads its list itself, in the 0.1.x order.
+      let parsed = cache?.get(rawBranches);
       if (!parsed) {
         parsed = parseBranches(rawBranches, fromState, eventName);
-        parsedLists.set(rawBranches, parsed);
+        cache?.set(rawBranches, parsed);
       }
       const cellIdx = sIdx * E + eIdx;
       if (cells[cellIdx] !== undefined) {
@@ -322,7 +321,7 @@ export function defineMachine<
             rule,
             guard,
             effects,
-            shared,
+            shared: !!cache,
           }),
         );
         return freeze({ guard, result });
@@ -342,30 +341,25 @@ export function defineMachine<
       cells[cellIdx] = freeze(compiledBranches);
     };
 
-    const readMap = (rawMap: unknown, at: string) => {
-      if (!isObj(rawMap)) throw inv(at);
-      return Object.keys(rawMap).map((evName) => [evName, own(rawMap, evName)] as const);
-    };
     const installMap = (
       sName: string,
-      entries: (readonly [string, unknown])[],
-      shared: boolean,
+      rawMap: unknown,
+      cache?: Map<unknown, readonly ParsedBranch[]>,
     ) => {
+      if (!isObj(rawMap)) throw inv(cache ? "shared" : `state "${sName}"`);
       const sIdx = stateLookup[sName] as number;
-      for (const [evName, rawBranches] of entries)
-        install(sName, sIdx, evName, rawBranches, shared);
+      for (const evName of Object.keys(rawMap))
+        install(sName, sIdx, evName, own(rawMap, evName), cache);
     };
 
-    for (const sName of stateList) {
-      installMap(sName, readMap(own(rawTransitions, sName), `state "${sName}"`), false);
-    }
+    for (const sName of stateList) installMap(sName, own(rawTransitions, sName));
 
     for (const block of optArr("shared")) {
       const fromSnap = snapArr(own(block, "from"));
       const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      const onEntries = readMap(rawOn, "shared");
-      for (const f of fromSnap) installMap(reqState(f, "shared"), onEntries, true);
+      const cache = new Map<unknown, readonly ParsedBranch[]>();
+      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, cache);
     }
 
     const staticValidEvents = stateList.map((sName, s) =>
@@ -411,6 +405,12 @@ export function defineMachine<
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
               // R1: a returned promise is always marked handled, even when that runs a getter.
+              // An own `constructor` of Promise first, so no constructor or species lookup of the
+              // caller's can stop `then`. Only a frozen promise with a hostile lookup stays out.
+              try {
+                ok instanceof Promise &&
+                  Object.defineProperty(ok, "constructor", { value: Promise });
+              } catch {}
               try {
                 pThen.call(ok, 0 as never, () => {});
               } catch {}

@@ -763,6 +763,58 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     }
   });
 
+  it("FSM-10 AC13: a list that an own cell and a shared block both name is read by each, as in 0.1.x", () => {
+    let reads = 0;
+    const list = [
+      {
+        get to(): "C" | "D" {
+          reads += 1;
+          return reads === 1 ? "C" : "D";
+        },
+      },
+    ];
+    const m = defineMachine({
+      name: "probe",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: list }, B: {}, C: {}, D: {} },
+      shared: [{ from: ["B", "C"], on: { GO: list } }],
+    });
+    expect(reads).toBe(2);
+    expect(m.transition("A", "GO", {})).toMatchObject({ to: "C" });
+    expect(m.transition("B", "GO", {})).toMatchObject({ to: "D" });
+    expect(m.transition("C", "GO", {})).toMatchObject({ to: "D" });
+  });
+
+  it("FSM-10 AC13: own cells are read in the 0.1.x order, each list right after its event", () => {
+    const log: string[] = [];
+    const branch = (ev: string) => [
+      {
+        get to(): "B" {
+          log.push(`${ev}.to`);
+          return "B";
+        },
+      },
+    ];
+    const on = {
+      get GO() {
+        log.push("GO");
+        return branch("GO");
+      },
+      get STOP() {
+        log.push("STOP");
+        return branch("STOP");
+      },
+    };
+    defineMachine({
+      name: "probe",
+      events: { GO: null, STOP: null },
+      initial: "A",
+      transitions: { A: on, B: {} },
+    });
+    expect(log).toEqual(["GO", "GO.to", "STOP", "STOP.to"]);
+  });
+
   it("FSM-10 AC13: a branch list that two own cells name is read for each cell, as in 0.1.x", () => {
     let reads = 0;
     const list = [

@@ -3,40 +3,100 @@ import { defineMachine } from "../../src/index.js";
 
 /** FSM-10 R1: a guard that returns a promise is a fault, and its rejection is always handled. */
 describe("FSM-10 R1: a guard promise", () => {
-  it("FSM-10 AC1: a rejected guard promise with its own constructor getter gives GUARD_FAULT and no unhandled rejection", async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => unhandled.push(reason);
-    process.on("unhandledRejection", onUnhandled);
-    try {
-      let getterCalls = 0;
-      const rejected = Promise.reject(new Error("guard"));
-      Object.defineProperty(rejected, "constructor", {
-        configurable: true,
-        get: () => {
-          getterCalls += 1;
-          return Promise;
-        },
-      });
-      const machine = defineMachine({
-        name: "probe",
-        events: { GO: null },
-        initial: "A",
-        transitions: {
-          A: { GO: [{ to: "B", guard: () => rejected as unknown as boolean }] },
-          B: {},
-        },
-      });
-      expect(machine.transition("A", "GO", {})).toMatchObject({
-        ok: false,
-        reason: "GUARD_FAULT",
-      });
-      // Marking the promise handled reads its constructor one time: R1 puts the handler first.
-      expect(getterCalls).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
+  const guardOn = (value: unknown) =>
+    defineMachine({
+      name: "probe",
+      events: { GO: null },
+      initial: "A",
+      transitions: {
+        A: { GO: [{ to: "B", guard: () => value as boolean }] },
+        B: {},
+      },
+    });
+
+  class NeedsTwo<T> extends Promise<T> {
+    constructor(run: ConstructorParameters<typeof Promise<T>>[0], two?: number) {
+      if (two === undefined && NeedsTwo.strict) throw new Error("needs two");
+      super(run);
     }
+    static strict = false;
+  }
+  class BadSpecies<T> extends Promise<T> {
+    static override get [Symbol.species](): PromiseConstructor {
+      throw new Error("oops");
+    }
+  }
+  const cases: [string, () => { promise: Promise<unknown>; calls: () => number }][] = [
+    [
+      "an own constructor getter that returns Promise",
+      () => {
+        let calls = 0;
+        const promise = Promise.reject(new Error("guard"));
+        Object.defineProperty(promise, "constructor", {
+          configurable: true,
+          get: () => {
+            calls += 1;
+            return Promise;
+          },
+        });
+        return { promise, calls: () => calls };
+      },
+    ],
+    [
+      "an own constructor getter that throws",
+      () => {
+        let calls = 0;
+        const promise = Promise.reject(new Error("guard"));
+        Object.defineProperty(promise, "constructor", {
+          configurable: true,
+          get: () => {
+            calls += 1;
+            throw new Error("oops");
+          },
+        });
+        return { promise, calls: () => calls };
+      },
+    ],
+    [
+      "a subclass whose species getter throws",
+      () => ({ promise: BadSpecies.reject(new Error("guard")), calls: () => 0 }),
+    ],
+    [
+      "a subclass whose constructor throws",
+      () => {
+        const promise = NeedsTwo.reject(new Error("guard"));
+        NeedsTwo.strict = true;
+        return { promise, calls: () => 0 };
+      },
+    ],
+  ];
+
+  for (const [label, make] of cases) {
+    it(`FSM-10 AC1: a rejected guard promise with ${label} gives GUARD_FAULT and no unhandled rejection`, async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const { promise, calls } = make();
+        expect(guardOn(promise).transition("A", "GO", {})).toMatchObject({
+          ok: false,
+          reason: "GUARD_FAULT",
+        });
+        // The core puts an own constructor of Promise first, so it runs no getter of the caller's.
+        expect(calls()).toBe(0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(unhandled).toEqual([]);
+      } finally {
+        NeedsTwo.strict = false;
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+  }
+
+  it("FSM-10 AC1: a guard that returns a plain object gives GUARD_FAULT and the object is not changed", () => {
+    const value = { ok: 1 };
+    expect(guardOn(value).transition("A", "GO", {})).toMatchObject({ reason: "GUARD_FAULT" });
+    expect(Object.getOwnPropertyNames(value)).toEqual(["ok"]);
   });
 });
 

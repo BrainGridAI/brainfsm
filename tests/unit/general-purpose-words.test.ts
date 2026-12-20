@@ -36,8 +36,14 @@ const GUARDED_FILES = [
   "tests/unit/docs-examples.test.ts",
   "tests/fixtures/legacy-transitions-0.1.1.json",
 ];
-/** A file with a NUL character is binary (an image, a font) and holds no prose. */
-const isBinary = (content: string) => content.includes("\u0000");
+/** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
+const textOf = (bytes: Uint8Array): string | null => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+};
 
 /** The guarded files that hold the npm package name. */
 const PACKAGE_NAME_FILES = [
@@ -239,8 +245,8 @@ const walk = (dir: string): string[] =>
 const readGuardedTree = (): Map<string, string> => {
   const files = new Map<string, string>();
   for (const rel of [...GUARDED_DIRS.flatMap(walk), ...GUARDED_FILES]) {
-    const content = readFileSync(join(ROOT, rel), "utf8");
-    if (!isBinary(content)) files.set(rel, content);
+    const content = textOf(readFileSync(join(ROOT, rel)));
+    if (content !== null) files.set(rel, content);
   }
   return files;
 };
@@ -314,9 +320,11 @@ describe("FSM-10 R10: the library stays general purpose", () => {
     expect(findHostWords(unlisted, ALLOW)).toEqual(['docs/new-page.md:1: "braingrid"']);
   });
 
-  it("FSM-10 AC22.6c: a guarded file is read whatever its extension, and a binary file is skipped", () => {
-    expect(isBinary("kit stage")).toBe(false);
-    expect(isBinary("\u0000PNG")).toBe(true);
+  it("FSM-10 AC22.6c: a guarded file is read whatever its extension or NUL, and only a file that is not UTF-8 is skipped", () => {
+    const utf8 = (text: string) => new TextEncoder().encode(text);
+    expect(textOf(utf8("\u0000 the kit stage"))).toBe("\u0000 the kit stage");
+    expect(textOf(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff]))).toBeNull();
+    expect(textOf(readFileSync(join(ROOT, "docs", "assets", "logo.png")))).toBeNull();
     const files = new Map([["docs/example.mdx", "the kit stage\n"]]);
     expect(findHostWords(files, ALLOW)).toEqual([
       'docs/example.mdx:1: "kit"',
