@@ -239,6 +239,8 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
         error: "forged-err",
         effect: "forged-eff",
         organizationId: "forged-org",
+        rule: "forged-rule",
+        branch: "forged-branch",
         safeId: "entity-7",
       }),
     });
@@ -265,6 +267,9 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     expect(loggedMeta[0]?.error).toBeUndefined();
     expect(loggedMeta[0]?.effect).toBeUndefined();
     expect(loggedMeta[0]?.organizationId).toBeUndefined();
+    // FSM-10 R6: the commit record has no runner `branch`, so only the filter keeps it out.
+    expect(loggedMeta[0]?.branch).toBeUndefined();
+    expect(loggedMeta[0]?.rule).toBe("A:GO:0");
 
     // Prototype-mutated Array and Proxy-wrapped Array returned from correlate() are rejected as non-record returns
     const protoArray = Object.setPrototypeOf(["r-1", "tok"], Object.prototype);
@@ -274,7 +279,8 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     });
     expect(safeCorrelate(() => proxyArray as unknown as Record<string, string>, {})).toEqual({});
 
-    // Custom-prototype rejection never invokes Symbol.toStringTag, catch, then, or constructor getters (K4)
+    // Custom-prototype rejection never invokes Symbol.toStringTag, catch, then, or constructor getters
+    // in safeCorrelate (K4) or for a guard's promise (FSM-10 R1)
     let protoGetterCalls = 0;
     const hostileProto: Record<PropertyKey, unknown> = {
       get [Symbol.toStringTag]() {
@@ -329,10 +335,13 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
         B: {},
       },
     });
+    // safeCorrelate never runs a getter of the value it gets.
+    expect(protoGetterCalls).toBe(0);
     expect(guardTrapMachine.transition("A", "GO", {})).toMatchObject({
       ok: false,
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
     });
+    // FSM-10 R1: a guard's promise is marked handled, and no getter of the caller's runs.
     expect(protoGetterCalls).toBe(0);
 
     // Rejected Promises with own data constructor or chained Promise prototype are silenced across safeCorrelate, guard, and isOwned
@@ -361,7 +370,7 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       });
       expect(ownDataGuardMachine.transition("A", "GO", {})).toMatchObject({
         ok: false,
-        reason: "GUARD_BLOCKED",
+        reason: "GUARD_FAULT",
       });
 
       const ownDataOwnedRej = Promise.reject(new Error("own-data-ctor-owned"));
@@ -414,7 +423,7 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
     });
     expect(cyclicGuardMachine.transition("A", "GO", {})).toMatchObject({
       ok: false,
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
     });
     expect(safeCorrelate(() => cyclicTarget, {})).toEqual({});
     const cyclicOwnedRunner = createRunner(reservedProbeMachine, {
@@ -435,5 +444,21 @@ describe("safeCorrelate runtime fault isolation and K3/K4 sanitization", () => {
       ok: false,
       reason: "OWNERSHIP_LOST",
     });
+  });
+});
+
+describe("FSM-10 R1: a promise that cannot take a stand-in constructor runs no getter", () => {
+  it("FSM-10 AC1: a non-extensible subclass promise with an inherited constructor getter is left alone by safeCorrelate", () => {
+    let calls = 0;
+    class Counted<T> extends Promise<T> {}
+    Object.defineProperty(Counted.prototype, "constructor", {
+      get() {
+        calls += 1;
+        return Promise;
+      },
+    });
+    const sealed = Object.preventExtensions(Counted.resolve(1));
+    expect(safeCorrelate(() => sealed as unknown as Record<string, string>, {})).toEqual({});
+    expect(calls).toBe(0);
   });
 });

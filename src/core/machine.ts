@@ -1,9 +1,17 @@
-import { GuardBlockedError, InvalidMachineDefinitionError, NoTransitionError } from "./errors.js";
+import {
+  GuardBlockedError,
+  GuardFaultError,
+  InvalidMachineDefinitionError,
+  MissingPayloadError,
+  NoTransitionError,
+  UnknownEventError,
+  UnknownStateError,
+} from "./errors.js";
 import type {
   ContextMarker,
+  EffectIntent,
   EventsRecord,
   InternalEdgeDescriptor,
-  InternalEvaluation,
   Machine,
   MachineConfig,
   MachineInternal,
@@ -14,6 +22,8 @@ import type {
 } from "./types.js";
 
 const freeze = Object.freeze;
+const gpd = Object.getOwnPropertyDescriptor;
+const proto = Object.getPrototypeOf;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const defSym = <T extends object>(o: T, value: unknown): T =>
   Object.defineProperty(o, INTERNAL_SYMBOL, { value });
@@ -27,7 +37,7 @@ try {
   const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
   REGISTRY = gDesc && !(gDesc.writable || gDesc.configurable) ? gDesc.value : 0;
 } catch {}
-if (!(REGISTRY instanceof WeakSet) || Object.getPrototypeOf(REGISTRY) !== WeakSet.prototype) {
+if (!(REGISTRY instanceof WeakSet) || proto(REGISTRY) !== WeakSet.prototype) {
   REGISTRY = new WeakSet();
   try {
     defSym(globalThis, REGISTRY);
@@ -40,17 +50,96 @@ const snapArr = <T = unknown>(v: unknown): T[] | null => (Array.isArray(v) ? [..
 const own = <T = unknown>(o: unknown, k: string): T | undefined =>
   isObj(o) && Object.hasOwn(o, k) ? (o[k] as T) : undefined;
 
-export const q = (v: unknown): void => {
+const ID_RE = /^[A-Za-z_][\w.-]{0,63}$/;
+/** A plain object has the prototype Object.prototype or null. */
+const plainProto = (o: object) => [Object.prototype, null].includes(proto(o));
+
+/**
+ * Returns a deep-frozen copy of plain data, or throws `bad`. Each property is read one time, as
+ * an own data property; an accessor, a symbol key, a hole, an extra array key, a cycle, a value
+ * that is not finite, a non-enumerable object property, or an object that is not plain is
+ * refused. An array may have any prototype: its copy is a plain array. A value may repeat (no
+ * cycle): it is copied one time. The walk keeps its own stack, so any depth of data is copied.
+ */
+const plainCopy = (root: unknown, bad: () => Error): unknown => {
+  // 0 marks an object on the open path (seen again, it is a cycle); a frozen copy marks a done one.
+  const seen = new Map<unknown, unknown>();
+  // A frame with entries closes its object; a frame of one value opens it.
+  const stack: [unknown, [PropertyKey, unknown][]?][] = [[root]];
+  while (stack.length) {
+    const [v, entries] = stack.pop() as [unknown, [PropertyKey, unknown][]?];
+    if (entries) {
+      const copied = entries.map(([k, x]) => [k, seen.get(x) ?? x] as const);
+      seen.set(v, freeze(Array.isArray(v) ? copied.map((e) => e[1]) : Object.fromEntries(copied)));
+      continue;
+    }
+    const done = v === null || typeof v === "string" || typeof v === "boolean";
+    if (done || Number.isFinite(v) || seen.get(v)) continue;
+    if (typeof v !== "object" || seen.has(v)) throw bad();
+    const isArr = Array.isArray(v);
+    const names = Reflect.ownKeys(v);
+    // An array's keys must be exactly its indices, then `length`, checked against the own
+    // length descriptor and not a `length` read that a proxy can change. An array may have any
+    // prototype, so only an object's prototype is read.
+    if (
+      isArr
+        ? names.length !== gpd(v, "length")?.value + 1 || names.pop() !== "length"
+        : !plainProto(v)
+    ) {
+      throw bad();
+    }
+    const fields = names.map((k, i): [PropertyKey, unknown] => {
+      const d = gpd(v, k);
+      if (
+        typeof k === "symbol" ||
+        !d ||
+        !("value" in d) ||
+        (isArr ? k !== `${i}` : !d.enumerable)
+      ) {
+        throw bad();
+      }
+      return [k, d.value];
+    });
+    seen.set(v, 0);
+    stack.push([v, fields]);
+    for (const [, x] of fields) stack.push([x]);
+  }
+  return seen.get(root) ?? root;
+};
+const esc = (n: string) => n.replace(/[\\:]/g, "\\$&");
+
+/**
+ * Marks a promise handled. `then` reads `constructor` and its species first, so an own
+ * `constructor` of Promise stands in while `then` attaches, and the old property comes back at
+ * once. A value that is no promise only gets its property back. If the stand-in cannot be set,
+ * `then` runs on the value as it is when its `constructor` is data, or when `getters` allows a
+ * getter (a guard's promise, R1); correlate and isOwned run no getter of the caller's.
+ */
+export const q = (v: unknown, getters?: 1): void => {
   try {
-    for (let o = v as object | null, n = 16; o; o = Object.getPrototypeOf(o)) {
-      if (!n--) return;
-      const d = Object.getOwnPropertyDescriptor(o, "constructor");
-      if (d) {
-        if (d.get) return;
-        break;
+    const d = gpd(v as object, "constructor");
+    let set: unknown;
+    try {
+      set = Object.defineProperty(v, "constructor", {
+        value: Promise,
+        configurable: !d || !!d.configurable,
+      });
+    } catch {
+      // `then` reads the first `constructor` on the prototype chain: skip it when that is a getter.
+      for (let o = v as object | null, n = 16; !getters && o; o = proto(o)) {
+        const c = gpd(o, "constructor");
+        if (!n-- || c?.get) return;
+        if (c) break;
       }
     }
-    pThen.call(v, 0 as never, () => {});
+    try {
+      pThen.call(v, 0 as never, () => {});
+    } finally {
+      set &&
+        (d
+          ? Object.defineProperty(v, "constructor", d)
+          : delete (v as { constructor?: unknown }).constructor);
+    }
   } catch {}
 };
 
@@ -138,38 +227,45 @@ export function defineMachine<
     const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
     const unconditionalCells: Array<TransitionSuccess<State, Event, Effect> | undefined> = [];
     const failCells: Array<TransitionFailure<State, Event> | undefined> = [];
-    const failSingle = <Ev extends Event>(
-      from: State,
-      event: Ev,
-      reason: "NO_TRANSITION" | "GUARD_BLOCKED",
-    ): TransitionFailure<State, Ev> => freeze({ ok: false as const, from, event, reason });
+    const missCells: Array<TransitionFailure<State, Event> | undefined> = [];
+    /** A frozen failure result; each call site's result type names its exact shape. */
+    const failure = (
+      from: unknown,
+      event: unknown,
+      reason: TransitionFailure<State, Event>["reason"],
+      more?: object,
+    ): never => freeze({ ok: false, from, event, reason, ...more }) as never;
     const rawEdges: InternalEdgeDescriptor[] = [];
 
-    const install = (
-      fromState: string,
-      sIdx: number,
-      eventName: string,
+    /** A branch read one time: its target, its id, its guard, and each effect as [type, data]. */
+    type ParsedBranch = readonly [
+      toState: State,
+      id: string | undefined,
+      guard: CompiledBranch<State, Event, Ctx, Effect>["guard"],
+      entries: readonly (readonly [type: Effect, data: unknown])[],
+    ];
+    const parseBranches = (
       rawBranches: unknown,
-      shared: boolean,
-    ) => {
-      const eIdx = eventLookup[eventName];
-      if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
-      if (rawBranches === undefined) return;
-      if (terminalSet.has(fromState)) {
-        throw fail(`terminal "${fromState}" has "${eventName}"`);
-      }
+      fromState: string,
+      eventName: string,
+    ): readonly ParsedBranch[] => {
       const branchSnap = snapArr(rawBranches);
       if (!branchSnap?.length) {
         throw fail(`empty "${fromState}"."${eventName}"`);
       }
-      const cellIdx = sIdx * E + eIdx;
-      if (cells[cellIdx] !== undefined) {
-        throw fail(`duplicate "${fromState}"."${eventName}"`);
-      }
-
-      const compiledBranches = branchSnap.map((rawBranch, branchIndex) => {
+      const ids = new Set<string>();
+      return branchSnap.map((rawBranch, branchIndex) => {
         const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
         const toState = reqState(own(rawBranch, "to"), loc);
+        const idDesc = gpd(rawBranch, "id");
+        const id: unknown = idDesc?.value;
+        if (
+          (idDesc && !("value" in idDesc)) ||
+          (id !== undefined && (typeof id !== "string" || !ID_RE.test(id) || ids.has(id)))
+        ) {
+          throw inv(`id on ${loc}`);
+        }
+        if (id) ids.add(id);
         const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
           rawBranch,
           "guard",
@@ -178,29 +274,87 @@ export function defineMachine<
           throw inv(`guard on ${loc}`);
         }
         const rawEffects = own(rawBranch, "effects");
-        const snap = rawEffects === undefined ? [] : snapArr<Effect>(rawEffects);
-        if (!snap?.every((ef) => typeof ef === "string")) {
-          throw inv(`effects on ${loc}`);
-        }
+        const snap = rawEffects === undefined ? [] : snapArr(rawEffects);
+        const badEffect = () => inv(`effects on ${loc}`);
+        if (!snap) throw badEffect();
+        // A string entry is `{ type }`. An object entry is read through its own data properties
+        // `type` and `data`, one time each, and its data is copied and deeply frozen.
+        const entries = snap.map((entry) => {
+          let type = entry;
+          let data: unknown;
+          if (typeof entry !== "string") {
+            if (!isObj(entry) || !plainProto(entry)) throw badEffect();
+            const t = gpd(entry, "type");
+            const d = gpd(entry, "data");
+            if (
+              typeof t?.value !== "string" ||
+              (d && !("value" in d)) ||
+              (!d && "data" in (entry as object))
+            ) {
+              throw badEffect();
+            }
+            type = t.value;
+            data = d?.value === undefined ? undefined : plainCopy(d.value, badEffect);
+          }
+          return [type as Effect, data] as const;
+        });
+        return [toState, id as string | undefined, rawGuard ?? null, entries] as const;
+      });
+    };
 
-        const effects = freeze(snap);
+    const install = (
+      fromState: string,
+      sIdx: number,
+      eventName: string,
+      rawBranches: unknown,
+      cache?: Map<string, readonly ParsedBranch[]>,
+    ) => {
+      const eIdx = eventLookup[eventName];
+      if (eIdx === undefined) throw fail(`unknown event "${eventName}"`);
+      if (rawBranches === undefined) return;
+      if (terminalSet.has(fromState)) {
+        throw fail(`terminal "${fromState}" has "${eventName}"`);
+      }
+      // A shared block reads each event's branch list one time for all its source states.
+      // An own cell reads its list itself, in the 0.1.x order.
+      let parsed = cache?.get(eventName);
+      if (!parsed) {
+        parsed = parseBranches(rawBranches, fromState, eventName);
+        cache?.set(eventName, parsed);
+      }
+      const cellIdx = sIdx * E + eIdx;
+      if (cells[cellIdx] !== undefined) {
+        throw fail(`duplicate "${fromState}"."${eventName}"`);
+      }
+
+      const compiledBranches = parsed.map(([toState, id, guard, entries], branchIndex) => {
+        const rule = `${esc(fromState)}:${esc(eventName)}:${id ?? branchIndex}`;
+        const intents = entries.map(([type, data], pos) => {
+          const intentId = `${rule}#${pos}`;
+          return freeze(
+            data === undefined ? { type, id: intentId } : { type, id: intentId, data },
+          ) as EffectIntent<Effect>;
+        });
+        const effects = freeze(intents.map((i) => i.type));
         const result: TransitionSuccess<State, Event, Effect> = freeze({
           ok: true as const,
           from: fromState as State,
           event: eventName as Event,
           to: toState,
           effects,
+          rule,
+          intents: freeze(intents),
         });
-        const guard = rawGuard ?? null;
         rawEdges.push(
           freeze({
             from: fromState,
             to: toState,
             event: eventName,
             branchIndex,
+            rule,
             guard,
             effects,
-            shared,
+            shared: !!cache,
           }),
         );
         return freeze({ guard, result });
@@ -211,24 +365,36 @@ export function defineMachine<
         compiledBranches.length === 1 && firstBranch?.guard === null
           ? firstBranch.result
           : undefined;
-      failCells[cellIdx] = failSingle(fromState as State, eventName as Event, "GUARD_BLOCKED");
+      failCells[cellIdx] = failure(fromState, eventName, "GUARD_BLOCKED", {
+        refused: freeze(compiledBranches.map((b) => b.result.rule)),
+      });
+      if (eventRequiresPayload[eIdx]) {
+        missCells[cellIdx] = failure(fromState, eventName, "MISSING_PAYLOAD");
+      }
       cells[cellIdx] = freeze(compiledBranches);
     };
 
-    const installMap = (sName: string, rawMap: unknown, shared: boolean) => {
-      if (!isObj(rawMap)) throw inv(shared ? "shared" : `state "${sName}"`);
+    const installMap = (
+      sName: string,
+      rawMap: unknown,
+      cache?: Map<string, readonly ParsedBranch[]>,
+    ) => {
+      if (!isObj(rawMap)) throw inv(cache ? "shared" : `state "${sName}"`);
       const sIdx = stateLookup[sName] as number;
+      // A shared block reads an event's list for its first source state, in the 0.1.x order,
+      // and every later source state reuses that parse.
       for (const evName of Object.keys(rawMap))
-        install(sName, sIdx, evName, own(rawMap, evName), shared);
+        install(sName, sIdx, evName, cache?.has(evName) ? 0 : own(rawMap, evName), cache);
     };
 
-    for (const sName of stateList) installMap(sName, own(rawTransitions, sName), false);
+    for (const sName of stateList) installMap(sName, own(rawTransitions, sName));
 
     for (const block of optArr("shared")) {
       const fromSnap = snapArr(own(block, "from"));
       const rawOn = own(block, "on");
       if (!fromSnap?.length || !isObj(rawOn)) throw inv("shared");
-      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, true);
+      const cache = new Map<string, readonly ParsedBranch[]>();
+      for (const f of fromSnap) installMap(reqState(f, "shared"), rawOn, cache);
     }
 
     const staticValidEvents = stateList.map((sName, s) =>
@@ -236,7 +402,7 @@ export function defineMachine<
         eventList.filter((evName, e) => {
           const idx = s * E + e;
           if (cells[idx] !== undefined) return true;
-          failCells[idx] = failSingle(sName, evName, "NO_TRANSITION");
+          failCells[idx] = failure(sName, evName, "NO_TRANSITION");
           return false;
         }),
       ),
@@ -247,20 +413,25 @@ export function defineMachine<
       event: Ev,
       ctx: Ctx,
       payloadVal: unknown,
-      onGuardErr?: (err: unknown) => void,
     ): TransitionResult<State, Ev, Effect> => {
       const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
       const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
       if (sIdx === undefined || eIdx === undefined) {
-        return failSingle(state, event, "NO_TRANSITION");
+        // State first, then event. Built per call: the bad value is in it.
+        return failure(state, event, sIdx === undefined ? "UNKNOWN_STATE" : "UNKNOWN_EVENT");
       }
       const cellIdx = sIdx * E + eIdx;
+      // A payload event called without its payload stops before any guard (edge, payload, guards).
+      if (payloadVal === undefined && missCells[cellIdx]) {
+        return missCells[cellIdx] as TransitionFailure<State, Ev>;
+      }
       const direct = unconditionalCells[cellIdx];
       if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
       const branches = cells[cellIdx];
       if (branches) {
         let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
-        for (const b of branches) {
+        for (let branch = 0; branch < branches.length; branch++) {
+          const b = branches[branch] as CompiledBranch<State, Event, Ctx, Effect>;
           const guardFn = b.guard;
           if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
           try {
@@ -268,31 +439,17 @@ export function defineMachine<
             const ok: unknown = guardFn(input);
             if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
             if (ok !== false) {
-              q(ok);
+              // R1: a returned promise is always marked handled, even when that runs a getter.
+              q(ok, 1);
               throw new TypeError("non-boolean guard");
             }
-          } catch (err) {
-            onGuardErr?.(err);
-            break;
+          } catch (cause) {
+            // Stop at the first fault: a later branch, guarded or not, never runs.
+            return failure(state, event, "GUARD_FAULT", { rule: b.result.rule, branch, cause });
           }
         }
       }
       return failCells[cellIdx] as TransitionFailure<State, Ev>;
-    };
-
-    const evaluateDetailed = <Ev extends Event>(
-      state: State,
-      event: Ev,
-      ctx: Ctx,
-      payloadVal: unknown,
-    ): InternalEvaluation<State, Ev, Effect> => {
-      let errBox: { guardError: unknown } | undefined;
-      return {
-        result: transitionFast(state, event, ctx, payloadVal, (guardError) => {
-          errBox = { guardError };
-        }),
-        ...errBox,
-      };
     };
 
     const validEvents = (state: State, ctx?: Ctx): readonly Event[] => {
@@ -313,7 +470,7 @@ export function defineMachine<
       edges: freeze(rawEdges),
       hasPayload: (ev: Event) =>
         typeof ev === "string" && Boolean(eventRequiresPayload[eventLookup[ev] as number]),
-      evaluate: evaluateDetailed,
+      evaluate: transitionFast,
     });
 
     const machine: Machine<State, Event, Ctx, Effect, Terminal, EventsMap> = {
@@ -332,11 +489,20 @@ export function defineMachine<
         EventsMap
       >["transition"],
       assert: ((s: State, e: Event, ctx: Ctx, p?: unknown) => {
-        const { result, guardError } = evaluateDetailed(s, e, ctx, p);
+        const result = transitionFast(s, e, ctx, p);
         if (result.ok) return result;
-        throw result.reason === "NO_TRANSITION"
+        const r = result.reason;
+        throw r === "NO_TRANSITION"
           ? new NoTransitionError(name, s, e, validEvents(s))
-          : new GuardBlockedError(name, s, e, guardError);
+          : r === "UNKNOWN_STATE"
+            ? new UnknownStateError(name, s, e)
+            : r === "UNKNOWN_EVENT"
+              ? new UnknownEventError(name, e, s)
+              : r === "MISSING_PAYLOAD"
+                ? new MissingPayloadError(name, e, s)
+                : r === "GUARD_FAULT"
+                  ? new GuardFaultError(name, s, e, result.rule, result.branch, result.cause)
+                  : new GuardBlockedError(name, s, e);
       }) as Machine<State, Event, Ctx, Effect, Terminal, EventsMap>["assert"],
       can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
         transitionFast(s, e, ctx, p).ok) as Machine<

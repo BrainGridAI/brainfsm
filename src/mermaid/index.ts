@@ -9,6 +9,8 @@ export interface GraphEdge<State extends string, Event extends string, Effect ex
   readonly to: State;
   readonly event: Event;
   readonly branchIndex: number;
+  /** Rule id of this branch, equal to `rule` on the success result it produces. */
+  readonly rule: string;
   readonly guardName: string | null;
   readonly effects: readonly Effect[];
   readonly shared: boolean;
@@ -147,6 +149,7 @@ export function inspectGraph<M extends AnyMachine>(
       to: edge.to as State,
       event: edge.event as Event,
       branchIndex: edge.branchIndex,
+      rule: edge.rule,
       guardName: sanitizeGuardLabel(edge.guard),
       effects: freeze([...(edge.effects as readonly Effect[])]),
       shared: edge.shared,

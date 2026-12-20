@@ -6,6 +6,8 @@ export const PROTECTED_SET: ReadonlySet<string> = new Set<string>(PROTECTED_KEYS
 export const RUNNER_RESERVED_KEY_SET: ReadonlySet<string> = new Set<string>([
   "error",
   "effect",
+  "rule",
+  "branch",
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
@@ -109,6 +111,10 @@ export const SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS: ReadonlySet<string> = new S
   "InvalidRunnerConfigError",
   "NoTransitionError",
   "GuardBlockedError",
+  "GuardFaultError",
+  "MissingPayloadError",
+  "UnknownStateError",
+  "UnknownEventError",
   "RunnerAttemptError",
   "EntityNotFoundError",
   "TransitionConflictError",

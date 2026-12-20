@@ -8,6 +8,7 @@ import {
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
+  GuardFaultError,
   InvalidMachineDefinitionError,
   InvalidRunnerConfigError,
   MachineCorrelationError,
@@ -17,6 +18,8 @@ import {
   payload,
   safeCorrelate,
   TransitionConflictError,
+  UnknownEventError,
+  UnknownStateError,
 } from "../../src/index.js";
 
 describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and metadata", () => {
@@ -67,6 +70,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       from: "RUNNING",
       event: "CANCEL",
       to: "CANCELLED",
+      rule: "RUNNING:CANCEL:0",
+      intents: [],
       effects: [],
     });
     expect(machine.can("DRAFT", "START", baseCtx)).toBe(true);
@@ -100,7 +105,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: "__proto__",
       event: "toString",
-      reason: "NO_TRANSITION",
+      reason: "UNKNOWN_STATE",
     });
     expect(machine.isTerminal("constructor" as never)).toBe(false);
     expect(machine.validEvents("__proto__" as never)).toEqual([]);
@@ -268,6 +273,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "SYNTH_FAILED",
         to: "SYNTHESIZING",
+        rule: "SYNTHESIZING:SYNTH_FAILED:0",
+        intents: [],
         effects: [],
       });
       expect(secondSpy).not.toHaveBeenCalled();
@@ -281,18 +288,23 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "SYNTH_FAILED",
         to: "FAILED",
+        rule: "SYNTHESIZING:SYNTH_FAILED:1",
+        intents: [{ type: "EMIT_FAILED", id: "SYNTHESIZING:SYNTH_FAILED:1#0" }],
         effects: ["EMIT_FAILED"],
       });
     });
 
-    it("FSM-1 AC2.3: aborts immediately as GUARD_BLOCKED when a guard throws without taking unguarded fallback", () => {
+    it("FSM-1 AC2.3: aborts immediately as GUARD_FAULT when a guard throws without taking unguarded fallback", () => {
       const machine = buildSynthesisMachine();
       const res = machine.transition("SYNTHESIZING", "EXPLODE_FIRST", { attempts: 1 });
       expect(res).toEqual({
         ok: false,
         from: "SYNTHESIZING",
         event: "EXPLODE_FIRST",
-        reason: "GUARD_BLOCKED",
+        reason: "GUARD_FAULT",
+        rule: "SYNTHESIZING:EXPLODE_FIRST:0",
+        branch: 0,
+        cause: new Error("boom"),
       });
     });
 
@@ -333,6 +345,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "ABORT",
         to: "FAILED",
+        rule: "SYNTHESIZING:ABORT:0",
+        intents: [],
         effects: [],
       });
       expect(captured).toEqual(["timeout"]);
@@ -346,6 +360,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
         from: "SYNTHESIZING",
         event: "SYNTH_OK",
         to: "COMPLETED",
+        rule: "SYNTHESIZING:SYNTH_OK:0",
+        intents: [],
         effects: [],
       });
     });
@@ -650,6 +666,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: true,
       from: "A",
       to: "B",
+      rule: "A:GO:0",
+      intents: [{ type: "EFF_OK", id: "A:GO:0#0" }],
       event: "GO",
       effects: ["EFF_OK"],
     });
@@ -667,7 +685,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       }),
     ).toThrowError(InvalidMachineDefinitionError);
 
-    // Non-boolean / async Promise-returning guard passed via cast fails closed as GUARD_BLOCKED
+    // Non-boolean / async Promise-returning guard passed via cast fails closed as GUARD_FAULT
     const asyncGuardMachine = defineMachine({
       name: "asyncGuard",
       events: { GO: null },
@@ -689,7 +707,10 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: "A",
       event: "GO",
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
+      rule: "A:GO:0",
+      branch: 0,
+      cause: new TypeError("non-boolean guard"),
     });
 
     expect(() =>
@@ -805,10 +826,17 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     const sym = Symbol("untrusted");
     expect(
       unionMachine.transition(sym as unknown as "IDLE", sym as unknown as "PING", { count: 0 }),
-    ).toMatchObject({ ok: false, reason: "NO_TRANSITION" });
+    ).toMatchObject({ ok: false, reason: "UNKNOWN_STATE" });
     expect(() =>
       unionMachine.assert(sym as unknown as "IDLE", sym as unknown as "PING", { count: 0 }),
-    ).toThrowError(NoTransitionError);
+    ).toThrowError(UnknownStateError);
+    expect(unionMachine.transition("IDLE", sym as unknown as "PING", { count: 0 })).toMatchObject({
+      ok: false,
+      reason: "UNKNOWN_EVENT",
+    });
+    expect(() => unionMachine.assert("IDLE", sym as unknown as "PING", { count: 0 })).toThrowError(
+      UnknownEventError,
+    );
 
     const symGuardErr = new GuardBlockedError(
       "m",
@@ -864,7 +892,10 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: "A",
       event: "LAZY_GUARD",
-      reason: "GUARD_BLOCKED",
+      reason: "GUARD_FAULT",
+      rule: "A:LAZY_GUARD:0",
+      branch: 0,
+      cause: new TypeError("non-boolean guard"),
     });
     expect(safeCorrelate(() => lazyQueryBuilder as object, 1)).toEqual({});
     expect(thenGetterRead).toBe(0);
@@ -885,14 +916,17 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: false,
       from: nullProto,
       event: nullProto as unknown as "START",
-      reason: "NO_TRANSITION",
+      reason: "UNKNOWN_STATE",
     });
     expect(lifecycleMachine.can(nullProto, "START", baseCtx)).toBe(false);
     expect(lifecycleMachine.validEvents(nullProto)).toEqual([]);
     expect(lifecycleMachine.isTerminal(nullProto)).toBe(false);
     expect(() =>
       lifecycleMachine.assert(nullProto, nullProto as unknown as "START", baseCtx),
-    ).toThrowError(NoTransitionError);
+    ).toThrowError(UnknownStateError);
+    expect(new UnknownStateError(nullProto, nullProto, nullProto).message).toBe(
+      '[[object]] UNKNOWN_STATE "[object]"',
+    );
     expect(new NoTransitionError(nullProto, nullProto, nullProto, [nullProto]).message).toBe(
       '[[object]] No transition from "[object]" on "[object]" (valid: [object])',
     );
@@ -940,7 +974,7 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       });
       expect(crossRealmMachine.transition("A", "GO", {})).toMatchObject({
         ok: false,
-        reason: "GUARD_BLOCKED",
+        reason: "GUARD_FAULT",
       });
       await new Promise((r) => setImmediate(r));
       expect(unhandled).toEqual([]);
@@ -1042,13 +1076,11 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     });
     try {
       evilTagMachine.assert("A", "GO", {});
-      expect.unreachable("Expected GuardBlockedError");
+      expect.unreachable("Expected GuardFaultError");
     } catch (err) {
-      expect(err).toBeInstanceOf(GuardBlockedError);
-      expect((err as GuardBlockedError).cause).toBeInstanceOf(TypeError);
-      expect(((err as GuardBlockedError).cause as TypeError).message).toContain(
-        "non-boolean guard",
-      );
+      expect(err).toBeInstanceOf(GuardFaultError);
+      expect((err as GuardFaultError).cause).toBeInstanceOf(TypeError);
+      expect(((err as GuardFaultError).cause as TypeError).message).toContain("non-boolean guard");
     }
 
     // Empty events (`events: {}`) and undeclared state in `shared[i].from` throw InvalidMachineDefinitionError
@@ -1282,6 +1314,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: true,
       from: "A",
       to: "B",
+      rule: "A:GO:0",
+      intents: [],
       event: "GO",
       effects: [],
     });
@@ -1291,6 +1325,8 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
       ok: true,
       from: "A",
       to: "B",
+      rule: "A:SUBMIT:0",
+      intents: [{ type: "SENT", id: "A:SUBMIT:0#0" }],
       event: "SUBMIT",
       effects: ["SENT"],
     });
