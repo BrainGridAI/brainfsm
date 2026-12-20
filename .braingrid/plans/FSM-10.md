@@ -4,12 +4,15 @@
 
 ## Goal
 
-A developer who runs a workflow on `brainfsm` gets one exact answer from every transition: which
-rule decided it, or the one reason it did not happen. Today a guard that crashes, a missing
+A developer who runs a workflow on `brainfsm`, such as an order that moves from placed to paid to
+shipped, gets one exact answer from every transition: which rule decided it, or the one reason it
+did not happen. Today a guard that crashes, a missing
 payload and a corrupt state all look like an ordinary refusal, and a missing payload can even
 succeed. The developer also gets typed effect intents with an id that a handler or an outbox can
 dedupe on. These five changes (gaps L1, L2, L3, L5 and L6 of the kit FSM audit, SKL-949) ship
-together in one release, `0.2.0`, which the kit pins. Gaps L4, L7, L8 and L9 are separate issues
+together in one release, `0.2.0`. The audit names where each request came from; each
+requirement below stands on a general use case (orders, payments, documents), and `brainfsm`
+stays a general-purpose library with no knowledge of any one host (D4). Gaps L4, L7, L8 and L9 are separate issues
 for a later minor release (D1).
 
 **Fails if:**
@@ -110,7 +113,8 @@ return `false`, `assert` must throw `MissingPayloadError`, and `dispatch` and `d
 must reject with `MissingPayloadError` before they read the row.
 When the caller sends a payload, `null` included, the app must evaluate the cell as before.
 If the `dispatch` options are not an object, or hold an invalid `isOwned` or `deferEffects`, then
-the runner must keep its `InvalidRunnerConfigError`, checked before the payload. The runner
+the runner must keep its `InvalidRunnerConfigError`. The runner must check in this order: the
+options, then the event (R3), then the payload. The runner
 must read `payload` from the options one time, as today (an inherited `payload` counts), and use
 that one value for the check and the transition.
 
@@ -329,8 +333,9 @@ commit, and different for two commits, when the adapter never reuses a token for
 The app must read `type` and `data` only as own data properties of the entry, one time each; an
 inherited or accessor `type` or `data` must make `defineMachine` throw
 `InvalidMachineDefinitionError`.
-If an entry has no string `type`, or `data` holds a value outside plain data, then
-`defineMachine` must throw `InvalidMachineDefinitionError`.
+If an entry is neither a string nor a plain object (prototype `Object.prototype` or `null`; an
+array, a function or a class instance is not), has no string `type`, or `data` holds a value
+outside plain data, then `defineMachine` must throw `InvalidMachineDefinitionError`.
 
 ```gherkin
 @AC12 @unit @core
@@ -459,12 +464,12 @@ Scenario Outline: The scanner refuses a correlation key the runner owns
     | rule   | a MachineCorrelationError naming "rule"    |
     | branch | a MachineCorrelationError naming "branch"  |
     | runId2 | no error                                   |
-    | the computed key ["rule"] | a MachineCorrelationError naming "rule" |
+    | the computed key ["rule"] | a MachineCorrelationError (the existing computed-key refusal) |
 ```
 
 **Scope:** a configured logger, whatever it returns or throws (a throwing sink is isolated as
-today), every thrown value form of R1, and each correlate form the scanner reads today (it
-recognizes `rule` and `branch` in the same forms as `error` and `effect`), and a namespace
+today), every thrown value form of R1, and each correlate form the scanner reads today: its
+recognition forms do not change, only its reserved names gain `rule` and `branch`, and a namespace
 import that reads a new error class. Out: a runner with no logger, which logs nothing (R7).
 
 ## Always
@@ -472,7 +477,7 @@ import that reads a new error class. Out: a runner with no logger, which logs no
 #### R7 Pure calls stay silent and the shared results stay frozen
 
 The app must keep `transition`, `assert`, `can`, `validEvents` and `isTerminal` free of logs and
-free of `correlate` calls. Each success result must be one frozen object per branch, and each `NO_TRANSITION`,
+free of `correlate` calls. In the core, each success result must be one frozen object per branch, and each `NO_TRANSITION`,
 `GUARD_BLOCKED` and `MISSING_PAYLOAD` result one frozen object per cell, returned on every call, with frozen
 `effects`, `intents`, `refused` and intent data. An `UNKNOWN_STATE`, `UNKNOWN_EVENT` or
 `GUARD_FAULT` result is built per call and frozen at its top level; its `cause` and the caller's
@@ -507,7 +512,7 @@ Scenario: The other pure methods stay silent
 ```
 
 **Scope:** the pure methods `transition`, `assert`, `can`, `validEvents` and `isTerminal`, each
-result kind of R1 to R5, and the runner's log path. Out: the records the runner logs on purpose
+core result kind of R1 to R5 (runner results are built per dispatch), and the runner's log path. Out: the records the runner logs on purpose
 (R6).
 
 #### R8 Stay inside the bundle ceiling
@@ -528,7 +533,7 @@ Scenario: The build stays inside the ceiling
 
 **Scope:** the three gzip measurements that `tests/unit/package-and-docs.test.ts` takes, and the
 runtime dependencies of `package.json`. Out: the size of `brainfsm/runner`, `brainfsm/testing`
-and `brainfsm/mermaid`, which have no ceiling today (Q1).
+and `brainfsm/mermaid`, which have no ceiling today (D3).
 
 #### R9 A 0.1.x machine with valid input keeps its results
 
@@ -540,7 +545,7 @@ same `ok`, `from`, `event`, `to`, `effects` and `reason` as `0.1.1`.
 @AC17 @unit @core
 Scenario: The 0.1.1 conformance machines keep their legacy fields
   Given the 20 machines of tests/unit/conformance-and-perf.test.ts and the machines of tests/unit/core-machine.test.ts and tests/unit/testing-and-mermaid.test.ts
-  And a table of transitions on them, recorded on the baseline build, that covers each success, NO_TRANSITION and GUARD_BLOCKED cell
+  And a table of transitions on them, recorded on the baseline build, that takes each branch of each cell with a true guard at least one time, and covers each NO_TRANSITION and GUARD_BLOCKED cell
   When the developer runs the same transitions on this build
   Then each result has the same ok, from, event, to, effects and reason as the recorded one
 ```
@@ -549,7 +554,113 @@ Scenario: The 0.1.1 conformance machines keep their legacy fields
 accepts (it changes only `rule`), and calls with the inputs named above. Out: a branch with an own `id` that R4 refuses (R4) · a
 `payload<undefined>()` event called with `undefined` (R2) · a guard that throws or returns a
 value that is not a boolean (R1) · tests that compare whole result objects, which see the new
-fields (Q2).
+fields (D3).
+
+#### R10 The library stays general purpose
+
+The app must hold no host-domain word (K3) in `src/`, `docs/`, `README.md`,
+`changelog/entries/` or the test files this plan creates, except where an allow-list entry of the
+guard test names the file, the word and the general meaning that makes it fit.
+If a host-domain word appears in one of those places with no allow-list entry, or an allow-list
+entry has no reason, then the check run must fail and name the file, the line and the word.
+
+```gherkin
+@AC22 @unit
+Scenario Outline: The general-purpose guard refuses host-domain words
+  Given the repository tree of this plan <change>
+  When the maintainer runs the general-purpose guard test
+  Then the test <result>
+
+  Examples:
+    | change                                                                   | result                                                  |
+    | with no change                                                           | passes                                                  |
+    | with "// run the next kit stage" added to src/core/machine.ts            | fails, naming src/core/machine.ts, the line and "kit"    |
+    | with "a sandbox for each check run" added to docs/api.md                 | fails, naming docs/api.md, "sandbox" and "check run"     |
+    | with "Approval and consent flow" added to README.md                      | fails, naming README.md, "approval" and "consent"        |
+    | with an allow-list entry that has an empty reason                        | fails, naming the entry                                  |
+    | with "import { defineMachine } from \"@braingrid/brainfsm\"" in docs/api.md | passes (the package name is on the allow list)     |
+```
+
+**Scope:** the K3 words in any letter case, where a word counts when no letter or digit touches it
+on either side (so `kit_stage`, `kit-stage` and `Kit.` count, and `kitchen` does not), and "check
+run" with any white space, a line break included, between the two words; in `src/`, `docs/`
+(generated `docs/changelog.md` included), `README.md`, `changelog/entries/` and the test files
+this plan creates, which the guard names in a fixed list. An allow-list entry names a file, a
+word, the exact text of the allowed occurrence (for example `@braingrid/brainfsm`) and a
+reason, and it allows only that text, so another use of the word in the same file still fails. Out: `CLAUDE.md`, `AGENTS.md`, `.kit/`, `.braingrid/`, the
+repository's own tooling (`vitest.config.ts`, `tests/unit/kit-test-workers.test.ts`, `scripts/`)
+test files that exist at the baseline, and the guard test file itself, which must hold the words
+to test them (D4).
+
+#### R11 Every new API has a general worked example and a test that runs it
+
+Where this plan adds a public API (the `rule`, `refused` and `intents` fields, the branch `id`, the
+`{ type, data }` effect entry, the four reasons `GUARD_FAULT`, `MISSING_PAYLOAD`,
+`UNKNOWN_STATE` and `UNKNOWN_EVENT`, the four error classes, the handler `intent` and `token`, and
+`intents` in `compareAndSet`), `docs/api.md` must show it in a worked example on an order or a
+payment machine, and a test must run that same example code and check the result the docs state.
+
+```gherkin
+@AC23 @unit
+Scenario Outline: Each docs example runs and gives the result the docs state
+  Given the worked example for <api> in docs/api.md, taken from docs/examples/order-workflow.ts
+  When the maintainer runs the docs example test
+  Then the example runs, and its result equals <result>, the value the docs print
+
+  Examples:
+    | api                       | result                                                                   |
+    | rule on success           | ok, to "PAID", rule "PLACED:PAY:card"                                     |
+    | refused                   | GUARD_BLOCKED, refused ["PLACED:PAY:card", "PLACED:PAY:invoice"]          |
+    | GUARD_FAULT               | GUARD_FAULT, rule "PLACED:PAY:card", branch 0, cause "card service down"  |
+    | MISSING_PAYLOAD           | MISSING_PAYLOAD for PAY with no payment                                   |
+    | UNKNOWN_STATE             | UNKNOWN_STATE for the stored status "LOST"                                |
+    | UNKNOWN_EVENT             | UNKNOWN_EVENT for "REFUND_ALL"                                            |
+    | intents                   | intents [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }] |
+    | handler intent and token  | the SEND_RECEIPT handler gets intent id "PLACED:PAY:card#0" and token 3   |
+    | intents in compareAndSet  | the outbox row key "order-17:3:PLACED:PAY:card#0"                         |
+    | error classes             | assert throws GuardFaultError, MissingPayloadError, UnknownStateError and UnknownEventError |
+    | inspectGraph rule         | the edge PLACED to PAID on PAY carries rule "PLACED:PAY:card"           |
+    | dispatch rule and intents | dispatch of PAY on order-17 is ok with rule "PLACED:PAY:card" and its intents |
+    | dispatch refused          | dispatch of PAY with a declined card gives GUARD_BLOCKED with refused ["PLACED:PAY:card", "PLACED:PAY:invoice"] |
+```
+
+```gherkin
+@AC24 @unit
+Scenario Outline: Each docs code block of a new API equals its example source
+  Given docs/api.md marks a code block with `<!-- example: <name> -->` and docs/examples/order-workflow.ts marks a region with `// #region <name>` and `// #endregion`
+  When <change> and the maintainer runs the docs example test
+  Then the test <result>
+
+  Examples:
+    | change                                                  | result                                        |
+    | nothing changes                                         | passes: each of the 13 names of AC23 has one block equal to its one region |
+    | both markers of "refused" are deleted                   | fails, naming "refused" as missing            |
+    | a second region "intents" is added                      | fails, naming "intents" as duplicated         |
+    | a region "rule on success" has no `// #endregion`       | fails, naming "rule on success" as unpaired   |
+    | one line of the "GUARD_FAULT" block in docs/api.md changes | fails, naming "GUARD_FAULT" as different   |
+```
+
+**Scope:** each public API in the list above. Out: none.
+
+#### R12 No dependency or option exists for one host only
+
+The app must keep `dependencies` empty (K2), must keep `devDependencies` free of any package of
+one host's workflow tooling, and must add no option, hook or default that only one host uses:
+each new option and field of this plan must serve the general use cases of R11.
+
+```gherkin
+@AC25 @unit
+Scenario: The package depends on no host tooling
+  Given package.json of this plan
+  When the maintainer runs the package checks
+  Then dependencies is empty
+  And no name and no npm alias target in dependencies, devDependencies, peerDependencies or optionalDependencies contains "kit", "skills" or "braingrid"
+```
+
+**Scope:** `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies` of
+`package.json` with their npm alias targets, and each public option and field this plan adds.
+Out: a host-only behaviour inside existing code with no new option, which the review checks
+against D4 (D4).
 
 ## Docs and changelog
 
@@ -576,7 +687,7 @@ fields (Q2).
 >   `dispatch` with an undeclared event rejects with `UnknownEventError` before it reads the row,
 >   so it no longer gives `NOT_FOUND`, `OWNERSHIP_LOST` or `NO_TRANSITION` for it.
 > - **Breaking for exhaustive `switch` statements and fixtures:** `TransitionFailureReason`,
->   `DispatchFailureReason` and `BrainFsmErrorCode` have new members, results have new fields, and
+>   `DispatchFailureReason` and `BrainFsmErrorCode` have new members, results and `inspectGraph` edges have new fields, and
 >   `TransitionBranch.effects` accepts objects.
 > - **Breaking for branches that already carry an `id` property:** `defineMachine` now checks it.
 > - **Breaking for a `correlate` that returns `rule` or `branch`:** the scanner refuses those keys,
@@ -594,16 +705,25 @@ fields (Q2).
 - `docs/architecture.md`: the check order (R3), the guard fault path, the rule id encoding, and
   the frozen rule and intent tables.
 - `docs/adapters.md`: `intents` in `compareAndSet`, an outbox example keyed on the entity key, the
-  token and the intent id, why the token must never be reused for an entity, how to encode an
-  object key or token to a stable string, and `UnknownStateError` for a corrupt row.
-- `CLAUDE.md`: the "Guard failure safety" line names `GUARD_FAULT`, and RB2 states the K1 value.
+  token and the intent id, why the token must never be reused for an entity, an injective
+  encoding of that tuple, and `UnknownStateError` for a corrupt row. The existing idempotency
+  recipes (`README.md` line 264, `docs/adapters.md` lines 127 and 641) change to key on the intent
+  id, since two intents of one tag share a destination and a version.
+- `CLAUDE.md`: the "Guard failure safety" line names `GUARD_FAULT`, RB2 states the K1 value, and
+  the guards table gains the general-purpose guard (R10).
+- `docs/api.md`: one worked order and payment example per new API, taken from
+  `docs/examples/order-workflow.ts` (R11).
+- `README.md`: the CI badge that names the repository's merge status is removed (R10).
 
 ## Constraints
 
-- **K1 Core ceiling:** each gzip measurement of the core `<= 3,072` B. Source: RB2,
-  `K1_MAX_GZIP_BYTES` in `scripts/build.mjs`, and `tests/unit/package-and-docs.test.ts` (the
-  baseline is `3,067` B). Q1 asks to raise it.
+- **K1 Core ceiling:** each gzip measurement of the core `<= 3,584` B (D3; it was `3,072` B, and
+  the baseline is `3,067` B). Source: D3, which replaces RB2's value in `CLAUDE.md`,
+  `K1_MAX_GZIP_BYTES` in `scripts/build.mjs` and `tests/unit/package-and-docs.test.ts`.
 - **K2 Runtime dependencies:** `0`. Source: CLAUDE.md, Isomorphic purity.
+- **K3 Host-domain words:** kit, factory, stage, review, round, finding, shard, check run,
+  approval, consent, merge, release, sandbox, task, braingrid. Source: Nico's general-purpose rule
+  (D4).
 
 ## Assumptions
 
@@ -634,12 +754,24 @@ fields (Q2).
 - **D1** (made): L1, L2, L3, L5 and L6 ship first, in one release the kit pins; L4, L7, L8 and L9
   come later as their own issues. Decided: Nico, through the kit FSM audit brief.
 - **D2** (made): this plan changes neither the kit nor the skills repository. Decided: Nico.
-- **Q1** (open): raise K1 from `3,072` B to `3,584` B for all three gzip measurements? The five
+- **D3** (made): Q1 is answered yes: K1 becomes `3,584` B for all three gzip measurements, and
+  the plan ships as `0.2.0` (Q2 yes), built as one pull request into `dev` with no npm release in
+  it. Decided: Nico, "go on FSM-10. The plan default stands: raise the core size ceiling to
+  3,584 gzipped bytes (Q1 yes)."
+- **D4** (made): `brainfsm` stays a general-purpose FSM library with no knowledge of one host.
+  No host-domain word (K3) in code, types, docs, examples, new tests or the changelog, pinned by a
+  guard test with a reasoned allow list; each new API has a general worked example and a test;
+  no host-only dependency, option, hook or default. A host need that is not general stays out of
+  the library and goes back to its owner. The plan may name the audit gap a change came from.
+  The guard reads `src/`, `docs/`, `README.md`, `changelog/entries/` and the new test files, and
+  leaves out repository tooling and the tests that exist at the baseline. Decided: Nico, passed on
+  by the coordinator, "brainfsm stays a general-purpose FSM library with no kit domain knowledge."
+- **Q1** (answered by D3): raise K1 from `3,072` B to `3,584` B for all three gzip measurements? The five
   changes add four reasons, two result fields, rule id encoding, intent compilation and four
   error classes to a core that has `5` B left. Recommendation: yes, `3,584` B, because the other
   way (a separate diagnostics entrypoint) leaves the default `transition` with the L2 and L3
   faults the kit asked to remove. Default: `3,584` B, and the build reports the real numbers.
-- **Q2** (open): ship as `0.2.0`, with L4, L7, L8 and L9 in `0.3.0`, and the breaks listed in the
+- **Q2** (answered by D3): ship as `0.2.0`, with L4, L7, L8 and L9 in `0.3.0`, and the breaks listed in the
   changelog and the README? Recommendation: yes, because `0.x` allows a breaking minor and
   `1.0.0` should wait for L4 and L7, which change the result again. Default: `0.2.0`.
 - **Q3** (open): data computed per call, or typed per effect tag in the machine generics?
@@ -662,7 +794,8 @@ fields (Q2).
 - **Q6** (open): give one effect run per logical dispatch when a caller resends after a lost
   response, or when the adapter has no changing token? Recommendation: no, because only the host
   knows its operation id and how to encode its own key and token; the docs show an operation id
-  in the payload, a stable string encoding of the key and token, and an outbox keyed on them.
+  in the payload, an injective encoding of the whole tuple (entity key, token, intent id), for
+  example `JSON.stringify([key, token, intent.id])` over primitive parts, and an outbox keyed on it.
   Default: per commit only.
 
 ## Technical design
@@ -698,6 +831,13 @@ Planner's call: `EffectHandler` gains the effect tag and `Token` as type paramet
 defaults, so a 0.1.x explicit handler type still compiles.
 Planner's call: R9 holds by design for every 0.1.x machine in its scope, and AC17 checks it on
 every machine the test suites define; no generator of random machines is added.
+Planner's call: the docs examples live in `docs/examples/order-workflow.ts`, typechecked through
+`tsconfig.json`, and `docs/api.md` holds marked copies of its regions, so one test both runs
+the examples and checks the docs text (R11).
+Planner's call: the guard keeps general technical terms on its allow list with a reason (the
+package name `@braingrid/brainfsm`, the repository `BrainGridAI/brainfsm`, "JSX factory",
+"round trip", an array `merge` helper, a Node release, a `task` callback parameter) and rewords
+the two comments that use "adversarial review" and "CI release gate" (R10).
 Planner's call: the runner logs the fault error through its existing `formatErr`, never the raw
 value (R6).
 Planner's call: the rollout check runs the gap report's script with the L6 descriptor written in
@@ -839,11 +979,13 @@ modify:
 - `tests/unit/conformance-and-perf.test.ts`: AC17, legacy-field comparison.
 - `tests/unit/testing-and-mermaid.test.ts`: AC11, AC21, and the exact-shape results of lines 3446
   to 3457.
-- `tests/unit/package-and-docs.test.ts`: AC16, the three limits and the README numbers.
+- `tests/unit/package-and-docs.test.ts`: AC16, AC25, the three limits and the README numbers.
 - `tests/unit/changelog.test.ts`: the ceiling text of the unreleased entry, if Q1 changes it;
   the released 0.1.0 and 0.1.1 entries stay byte for byte.
 - `tests/integration/runner-cas-concurrency.test.ts`: the fault cases, the payload and stored
   state errors, and intents in the in-memory adapter.
+- `tsconfig.json`: include `docs/examples/**/*.ts`.
+- `src/testing/correlate-scanner.ts`, `src/testing/scanner-ts-erase.ts`: reword two comments (R10).
 - `README.md`, `docs/api.md`, `docs/architecture.md`, `docs/adapters.md`, `docs/comparison.md`
   (the measured sizes), `CLAUDE.md`.
 
@@ -853,6 +995,9 @@ create:
   AC20.
 - `tests/integration/runner-diagnostics.test.ts`: AC2, AC4, AC6, AC10, AC14, AC18, AC19.
 - `changelog/entries/2026-12-20-01-transition-diagnostics-and-intents.ts`: the entry above.
+- `tests/unit/general-purpose-words.test.ts`: AC22, with the allow list and its reasons.
+- `docs/examples/order-workflow.ts`: the worked examples of R11.
+- `tests/unit/docs-examples.test.ts`: AC23, AC24.
 
 ## Record
 
@@ -862,5 +1007,24 @@ create:
   AC4 · unknown, prototype-key and non-string state and event → AC5 · corrupt stored row and
   corrupt current row → AC6 · lost CAS write → AC14 · deferred, rolled back and retried commit →
   AC19 · reordered branches and colon names → AC8 · bad ids → AC9 · bad effect data → AC13 ·
-  hostile thrown values in the log → AC18 · other tenant → AC6, AC14.
-- Plan review: P59 → R2 · P60 → R3 · P61 → Q2 · P62 → AC9 · P63 → R4 · P64 → AC13 · P65 → Planner's call · P66 → Q6 · P67 → R6 · P68 → R6 · P69 → R8 · P70 → R9 · B15 → R2 · B16 → R4 · B17 → R4 · B18 → R5 · B19 → Q6 · P42 → R1 · P43 → R2 · P44 → Q2 · P45 → R3 · P46 → R4 · P47 → AC9 · P48 → R4 · P49 → not a problem (the adapters doc now says a token must never be reused for an entity, as R5 does) · P50 → AC13 · P51 → AC18 · P52 → AC21 · P53 → R7 · P54 → AC16 · P55 → AC16 · P56 → R9 · P57 → Q2 · P58 → R9 · B11 → R3 · B12 → R4 · B13 → R5 · B14 → R5 · P1 → AC1 · P2 → AC2 · P3 → Planner's call · P4 → Q5 · P5 → R2 · P6 → R3 · P7 → R3 · P8 → not a problem (a TypeScript caller cannot pass 42 without a cast, and Q7 puts the type choice to Nico) · P9 → R3 · P10 → AC9 · P11 → AC8 · P12 → AC9 · P13 → Q6 · P14 → R5 · P15 → Q6 · P16 → AC19 · P17 → Q3 · P18 → R5 · P19 → AC19 · P20 → not a problem (Rollout step 1 now calls transition with the descriptor and prints the result) · P21 → R6 · P22 → AC18 · P23 → R6 · P24 → AC18 · P25 → AC15 · P26 → R7 · P27 → AC20 · P28 → Q1 · P29 → AC16 · P30 → R2 · P31 → AC17 · P32 → R9 · P33 → R9 · P34 → D1 · P35 → D1 · P36 → D1 · P37 → D1 · P38 → Q8 · P39 → R6 · P40 → R7 · P41 → Planner's call · B1 → Planner's call · B2 → R3 · B3 → R4 · B4 → Q6 · B5 → R5 · B6 → Q3 · B7 → R6 · B8 → R7 · B9 → R8 · B10 → R2
+  hostile thrown values in the log → AC18 · other tenant → AC6, AC14 · a host-domain word and an
+  allow entry with no reason → AC22 · a docs example that drifts from its source → AC24.
+- Plan review: P8 → not a problem (Q7 keeps the declared types for TypeScript callers and is Nico's to change) · P71 → R2 · P72 → R5 · P66 → not a problem (Q6 and the adapters doc now require an injective encoding of the whole tuple) · P73 → R5 · P52 → R6 · P74 → AC21 · P75 → R7 · P28 → K1 · P41 → AC17 · P76 → R9 · P77 → R10 · P78 → R10 · P79 → R10 · P80 → R10 · P81 → AC24 · P82 → AC23 · P83 → AC25 · P84 → AC25 · P85 → R12 · P34 → not a problem (D1, Nico's made decision, defers L4; FSM-11 holds it) · P35 → not a problem (D1 defers L7; FSM-12 holds it) · P36 → not a problem (D1 defers L8; FSM-13 holds it) · P37 → not a problem (D1 defers L9; FSM-14 holds it) · P86 → not a problem (D3 fixes 0.2.0, and Docs and changelog lists each break) · B20 → R2 · B21 → R5 · B19 → Q6 · B22 → AC21 · B23 → R10 · B24 → AC24 · B25 → AC25 · P59 → R2 · P60 → R3 · P61 → D3 · P62 → AC9 · P63 → R4 · P64 → AC13 · P65 → Planner's call · P67 → R6 · P68 → R6 · P69 → R8 · P70 → R9 · B15 → R2 · B16 → R4 · B17 → R4 · B18 → R5 · P42 → R1 · P43 → R2 · P44 → D3 · P45 → R3 · P46 → R4 · P47 → AC9 · P48 → R4 · P49 → not a problem (the adapters doc now says a token must never be reused for an entity, as R5 does) · P50 → AC13 · P51 → AC18 · P53 → R7 · P54 → AC16 · P55 → AC16 · P56 → R9 · P57 → D3 · P58 → R9 · B11 → R3 · B12 → R4 · B13 → R5 · B14 → R5 · P1 → AC1 · P2 → AC2 · P3 → Planner's call · P4 → Q5 · P5 → R2 · P6 → R3 · P7 → R3 · P9 → R3 · P10 → AC9 · P11 → AC8 · P12 → AC9 · P13 → Q6 · P14 → R5 · P15 → Q6 · P16 → AC19 · P17 → Q3 · P18 → R5 · P19 → AC19 · P20 → not a problem (Rollout step 1 now calls transition with the descriptor and prints the result) · P21 → R6 · P22 → AC18 · P23 → R6 · P24 → AC18 · P25 → AC15 · P26 → R7 · P27 → AC20 · P29 → AC16 · P30 → R2 · P31 → AC17 · P32 → R9 · P33 → R9 · P38 → Q8 · P39 → R6 · P40 → R7 · B1 → Planner's call · B2 → R3 · B3 → R4 · B4 → Q6 · B5 → R5 · B6 → Q3 · B7 → R6 · B8 → R7 · B9 → R8 · B10 → R2
+
+## Tree
+
+| ID | Title | Gap | Proves | Blocked by |
+|---|---|---|---|---|
+| FSM-15 | Each transition result names the branch rule that decided it, and the library stays general purpose | L5 | AC8, AC9, AC10, AC11, AC17, AC22, AC25 | none |
+| FSM-16 | A crashing guard is reported as a fault with its cause and rule, never as a refusal | L1 | AC1, AC2, AC7, AC18, AC20, AC21 | FSM-15 |
+| FSM-17 | A payload event called without its payload is refused before any guard runs | L2 | AC3, AC4 | FSM-16 |
+| FSM-18 | An unknown state or event gets its own reason, apart from a missing edge | L3 | AC5, AC6 | FSM-17 |
+| FSM-19 | Effects reach the host as typed intents with idempotency fields, and 0.2.0 is documented | L6 | AC12, AC13, AC14, AC15, AC16, AC19, AC23, AC24 | FSM-18 |
+
+Scenario → child: AC1 FSM-16 · AC2 FSM-16 · AC3 FSM-17 · AC4 FSM-17 · AC5 FSM-18 · AC6 FSM-18 ·
+AC7 FSM-16 · AC8 FSM-15 · AC9 FSM-15 · AC10 FSM-15 · AC11 FSM-15 · AC12 FSM-19 · AC13 FSM-19 ·
+AC14 FSM-19 · AC15 FSM-19 · AC16 FSM-19 · AC17 FSM-15 · AC18 FSM-16 · AC19 FSM-19 · AC20 FSM-16 ·
+AC21 FSM-16 · AC22 FSM-15 · AC23 FSM-19 · AC24 FSM-19 · AC25 FSM-15.
+
+Later gaps, not in this tree: FSM-11 (L4), FSM-12 (L7), FSM-13 (L8), FSM-14 (L9), each blocked by
+FSM-10 and each carrying the general-purpose rules for its planning.
