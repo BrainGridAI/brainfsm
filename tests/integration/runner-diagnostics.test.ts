@@ -229,7 +229,8 @@ const spyRunner = (
               state: opts.loseFirstWriteTo,
               version: row.version + 1,
             });
-            return { applied: false as const };
+            // The lost write reports the winner's row as `current`, so the runner reads it there.
+            return { applied: false as const, current: await store.adapter.load(input.key) };
           }
           return store.adapter.compareAndSet(input);
         },
