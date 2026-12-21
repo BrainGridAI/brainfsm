@@ -423,7 +423,7 @@ A branch lists each effect as a tag (`"SEND_RECEIPT"`) or as `{ type, data }` wi
 1. `TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have the new member `UPDATE_FAULT`, and `assert` and `dispatchOrThrow` can throw `UpdateFaultError`: add them to each exhaustive `switch`.
 2. `defineMachine` refuses a getter or a setter on the branch fields `to`, `guard`, `effects` and `update` with `InvalidMachineDefinitionError`. Write each as a plain property. A proxy branch now sees one `getOwnPropertyDescriptor` call per field.
 3. `compareAndSet` gets `nextCtx` beside `ctx`. Store it: an adapter that ignores it still commits the state, and loses the update. A machine with no `update` passes the loaded `ctx` as `nextCtx`.
-4. Key an outbox row or an idempotency key on `[machine.name, key, token, intent.id]`, so two machines never share a key.
+4. Key an outbox row or an idempotency key on `[machine.name, key, token, intent.id]`, so two machines never share a key. An effect that a 0.2.x worker already sent has a key with no machine name. For an intent committed before the upgrade, keep the 0.2.x key `[key, token, intent.id]` (store which form each receipt used, as the durable recipe in [docs/adapters.md](./docs/adapters.md) does), so a retry after the upgrade is not delivered twice.
 
 ## Moving from 0.1.x
 

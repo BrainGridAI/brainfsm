@@ -423,9 +423,12 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     const missing: string[] = [];
     let count = 0;
     for (const file of files) {
-      for (const m of readFileSync(file, "utf8").matchAll(formula)) {
+      const text = readFileSync(file, "utf8");
+      for (const m of text.matchAll(formula)) {
         count += 1;
         const head = (m[1] ?? "").trim();
+        // The upgrade text names the old key on purpose, as "the 0.2.x key".
+        if (text.slice(Math.max(0, (m.index ?? 0) - 16), m.index).endsWith("0.2.x key `")) continue;
         if (!/^(?:machine|\w+Machine)\.name\b|^"(?:researchRun|workflowEntity|order)"/.test(head)) {
           missing.push(`${relative(ROOT, file)}: ${m[0]}`);
         }
@@ -433,5 +436,41 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     }
     expect(count).toBeGreaterThanOrEqual(5);
     expect(missing).toEqual([]);
+  });
+  it("FSM-27 AC19: the upgrade steps keep the 0.2.x key for an effect sent before the upgrade (FND53)", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const start = readme.indexOf("## Moving from 0.2.x");
+    const section = readme.slice(start, readme.indexOf("\n## ", start + 1)).replace(/\s+/g, " ");
+    expect(section).toContain("`[machine.name, key, token, intent.id]`");
+    expect(section).toContain("keep the 0.2.x key `[key, token, intent.id]`");
+  });
+
+  it("FSM-27 AC19: the all-or-none pattern writes nextCtx when a success has one (FND54)", async () => {
+    const adapters = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    const start = adapters.indexOf("### All or none with `transitionAll`");
+    const section = adapters.slice(start, adapters.indexOf("\n## ", start)).replace(/\s+/g, " ");
+    expect(section).toContain("write `success.nextCtx` as the new context");
+    // The text holds for the API: a branch with an update gives nextCtx, one with none gives none.
+    const { context, defineMachine } = await import("../../src/index.js");
+    const { subject, transitionAll } = await import("../../src/flow/index.js");
+    const m = defineMachine({
+      name: "document",
+      context: context<{ closed?: boolean }>(),
+      events: { CLOSE: null },
+      initial: "OPEN",
+      transitions: {
+        OPEN: { CLOSE: [{ to: "CLOSED", update: ({ ctx }) => ({ ...ctx, closed: true }) }] },
+        DRAFT: { CLOSE: [{ to: "CLOSED" }] },
+        CLOSED: {},
+      },
+    });
+    const result = transitionAll(
+      [subject(m, "OPEN", {}, "d-1"), subject(m, "DRAFT", {}, "d-2")],
+      "CLOSE",
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.results[0]).toMatchObject({ nextCtx: { closed: true } });
+    expect(Object.hasOwn(result.results[1] as object, "nextCtx")).toBe(false);
   });
 });

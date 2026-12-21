@@ -127,7 +127,7 @@ When one action must move several rows of one or more machines, such as an order
 
 1. Read each row with its state and version, scoped by tenant (`WHERE tenant_id = $1 AND order_id = $2`).
 2. Call `transitionAll([subject(order, row.status, ctx, key), ...lines], "CANCEL")`. A refusal names the row (`at`, `key`) and its `failure`; write nothing. Keep the tenant and the id as separate values in each key and in each query (`JSON.stringify([tenantId, id])`, never `` `${tenantId}:${id}` ``), so two tenants never share a key.
-3. In one transaction, write each success with a version check on its row (`UPDATE ... WHERE tenant_id = $1 AND id = $2 AND status = $from AND version = $version`). When an update matches `0` rows, throw so the transaction rolls back every write before it.
+3. In one transaction, write each success with a version check on its row (`UPDATE ... WHERE tenant_id = $1 AND id = $2 AND status = $from AND version = $version`). When an update matches `0` rows, throw so the transaction rolls back every write before it. When a success has `nextCtx` (its branch has an `update`), write `success.nextCtx` as the new context in the same statement. A success with no `nextCtx` keeps the context you read: unlike the runner's `input.nextCtx`, it is absent when the branch has no `update`.
 4. When a new child row changes the result (a line added after the check), add `1` to the parent's version when you add the child, so the parent's version check fails.
 
 `brainfsm` runs no effect and logs nothing for these rows. Run your effects after `COMMIT`, as for Pattern 4. [docs/api.md](./api.md#one-event-several-records-subject-transitionall) shows a worked example that the test suite runs.
