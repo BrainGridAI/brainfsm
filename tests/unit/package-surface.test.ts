@@ -175,6 +175,69 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
     ts.forEachChild(node, visit);
   };
   visit(sf);
+
+  // A require-like name may only be called or bound to another name. Any other use of its value
+  // (an object property, an argument, a return value, an array item) lets it escape the scan, so
+  // it is listed as `<name><escaped>` (FND56).
+  const aliasLeaves = new Set<ts.Node>();
+  for (const [name, init] of bindings) {
+    if (creators.has(name) || requirers.has(name))
+      for (const leaf of leavesOf(init)) aliasLeaves.add(leaf);
+  }
+  const isNamePosition = (n: ts.Identifier): boolean => {
+    const p = n.parent;
+    if (!p) return true;
+    if (ts.isPropertyAccessExpression(p) && p.name === n) return true;
+    if (ts.isCallExpression(p) && p.expression === n) return true;
+    if (
+      ts.isBinaryExpression(p) &&
+      p.left === n &&
+      p.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      return true;
+    }
+    if (
+      (ts.isVariableDeclaration(p) ||
+        ts.isParameter(p) ||
+        ts.isPropertySignature(p) ||
+        ts.isPropertyDeclaration(p) ||
+        ts.isPropertyAssignment(p) ||
+        ts.isMethodSignature(p) ||
+        ts.isFunctionDeclaration(p)) &&
+      p.name === n
+    ) {
+      return true;
+    }
+    if (ts.isImportSpecifier(p) || ts.isBindingElement(p)) return true;
+    // A check of the value is no escape: `x !== undefined`, `!x`, `typeof x`.
+    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) return true;
+    if (ts.isTypeOfExpression(p)) return true;
+    if (
+      ts.isBinaryExpression(p) &&
+      [
+        ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsEqualsToken,
+        ts.SyntaxKind.EqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsToken,
+      ].includes(p.operatorToken.kind)
+    ) {
+      return true;
+    }
+    for (let a: ts.Node | undefined = p; a; a = a.parent) if (ts.isTypeNode(a)) return true;
+    return false;
+  };
+  const escapes = (node: ts.Node) => {
+    if (
+      ts.isIdentifier(node) &&
+      (creators.has(node.text) || requirers.has(node.text)) &&
+      !aliasLeaves.has(node) &&
+      !isNamePosition(node)
+    ) {
+      requireCalls.push(`${node.text}<escaped>`);
+    }
+    ts.forEachChild(node, escapes);
+  };
+  escapes(sf);
   return { specs, requireCalls };
 };
 
@@ -259,7 +322,9 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     }
     expect(problems).toEqual([]);
     // The one require alias: the scanner loads the optional typescript peer through createRequire.
+    // The one escape: the directory scan hands Node's createRequire to the typescript loader.
     expect(requireFiles).toEqual([
+      "src/testing/correlate-scanner.ts: createRequire<escaped>",
       'src/testing/scanner-ts-erase.ts: createRequire(),req("typescript")',
     ]);
   });
@@ -284,6 +349,24 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         'import { createRequire as make } from "node:module"; const r = make(here); r("left-pad");',
       ),
     ).toEqual(["make()", 'r("left-pad")']);
+  });
+
+  it("FSM-27 AC20: a require alias used as a value, not called, is listed as escaped (FND56)", () => {
+    const calls = (text: string) => specifiersOf("bad.ts", text).requireCalls;
+    const req = 'const req = createRequire(here); req("typescript");';
+    expect(calls(`${req} const loaders = { load: req }; loaders.load("left-pad");`)).toEqual([
+      "createRequire()",
+      'req("typescript")',
+      "req<escaped>",
+    ]);
+    expect(calls(`${req} const loaders = { req }; loaders.req("x");`)).toContain("req<escaped>");
+    expect(calls(`${req} use(req);`)).toContain("req<escaped>");
+    expect(calls(`${req} function get() { return req; }`)).toContain("req<escaped>");
+    expect(calls(`${req} const list = [req];`)).toContain("req<escaped>");
+    // A type position and a property name are not a use of the value.
+    expect(
+      calls("type T = { createRequire?: (from: string) => unknown }; const x = m.createRequire;"),
+    ).toEqual([]);
   });
 
   it("FSM-27 AC20: each entrypoint's option and config fields are the 0.2.0 ones plus update", () => {
