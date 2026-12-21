@@ -36,8 +36,8 @@ data.
 | `UPDATE_FAULT` | The branch `update` threw, returned `undefined` or returned a promise. No later branch runs. The result holds `cause`, `rule` and `branch`. | `UpdateFaultError` |
 | `GUARD_BLOCKED` | Each branch has a guard and each guard returned `false`. The result lists the `refused` rules. | `GuardBlockedError` |
 
-The core checks in this order: state, event, edge, payload, guards, then the `update` of the branch that passed. A success returns one frozen
-object per branch, and a `NO_TRANSITION`, `MISSING_PAYLOAD` or `GUARD_BLOCKED` result returns one
+The core checks in this order: state, event, edge, payload, guards, then the `update` of the branch that passed. A success of a branch with no `update` returns one frozen
+object per branch (a success with `nextCtx` is built per call), and a `NO_TRANSITION`, `MISSING_PAYLOAD` or `GUARD_BLOCKED` result returns one
 frozen object per cell, the same object on every call. An
 `UNKNOWN_STATE`, `UNKNOWN_EVENT`, `GUARD_FAULT` or `UPDATE_FAULT` result is built per call and frozen at its top
 level; its `cause` is the thrown value itself.
@@ -173,7 +173,10 @@ export const intents = paid.ok ? paid.intents : [];
 // intents: [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }]
 ```
 
-### The error classes of `assert` and `dispatchOrThrow`
+### The error classes of `assert`
+
+`assert` throws one error class for each reason. `dispatchOrThrow` of the runner throws the same
+class for the same reason.
 
 <!-- example: error classes -->
 
@@ -211,11 +214,12 @@ export const paidByCard = inspectGraph(orderMachine).edges.find(
 ### An outbox in the same write (`intents` in `compareAndSet`)
 
 Key each outbox row on the machine name, the entity key, the replaced token and the intent id.
-Encode the tuple injectively: for a key of several parts, put each part in the array, as
+Encode the tuple injectively: for an entity key of several parts, put each part in the array, as
 `JSON.stringify([machine.name, tenantId, orderId, token, intent.id])` does below. The machine name
 keeps two machines apart that reach the same rule id at the same token. Each handler gets the same
-`key`, `token` and `intent`, so it builds the same key. The key is the same for each delivery of one commit and differs between commits, as long
-as the adapter never reuses a token for an entity.
+`key`, `token` and `intent`, so it builds the same outbox key. The outbox key is the same for each
+delivery of one commit and differs between commits, as long as the adapter never reuses a token
+for an entity.
 
 <!-- example: intents in compareAndSet -->
 
@@ -444,7 +448,8 @@ no effect handler, no `correlate`, no logger and no clock.
 
 `replay` reads the list's `length` one time, then each entry when it gets to it, so it never reads
 an entry after a refusal. An entry that is not a plain object with an own string `event`, or that
-has a getter, gives the failure `INVALID_ENTRY` at its position, and no getter runs. A start state
+is a getter on the list, or has a getter for `event` or `payload`, gives the failure
+`INVALID_ENTRY` at its position, and no getter runs. `replay` reads no other field of an entry. A start state
 the machine does not declare gives `UNKNOWN_STATE` at `0`. A machine not made by `defineMachine`,
 a start that is not a plain object with own `state` and `ctx`, or a list that is not an array,
 throws `TypeError`.
@@ -627,7 +632,9 @@ const runner = createRunner(documentMachine, {
       if (!row || row.status !== input.from || row.version !== input.token) {
         return { applied: false as const };
       }
-      const next = { status: input.to, version: row.version + 1, enteredAt: row.enteredAt };
+      // A new state starts its own deadline: keep enteredAt only when the state stays the same.
+      const enteredAt = input.to === row.status ? row.enteredAt : Date.now();
+      const next = { status: input.to, version: row.version + 1, enteredAt };
       rows.set(rowId(input.key), next);
       return { applied: true as const, row: next };
     },

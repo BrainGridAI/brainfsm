@@ -2058,18 +2058,22 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
 
       // Malformed compareAndSet return shapes (including current snapshot missing `ctx`) throw
       // TypeError, an undeclared current `state` throws UnknownStateError, and each logs Adapter failed
-      for (const malformedCas of [
-        null,
-        { applied: "yes" },
-        { applied: 1 },
-        { applied: false, current: 42 },
-        { applied: false, current: { state: "A" } },
-        { applied: false, current: { state: "A", ctx: { id: "p-1" } } },
-        {
-          applied: false,
-          current: { state: "LEGACY_REMOVED", ctx: { id: "p-1" }, row: { id: "p-1" } },
-        },
-      ]) {
+      // Each case names the error class it must give, so a case cannot pick its own expectation.
+      for (const [malformedCas, expectedError] of [
+        [null, TypeError],
+        [{ applied: "yes" }, TypeError],
+        [{ applied: 1 }, TypeError],
+        [{ applied: false, current: 42 }, TypeError],
+        [{ applied: false, current: { state: "A" } }, TypeError],
+        [{ applied: false, current: { state: "A", ctx: { id: "p-1" } } }, TypeError],
+        [
+          {
+            applied: false,
+            current: { state: "LEGACY_REMOVED", ctx: { id: "p-1" }, row: { id: "p-1" } },
+          },
+          UnknownStateError,
+        ],
+      ] as const) {
         const casLogs = createSpyLogger();
         const badCasRunner = createRunner(payloadMachine, {
           logger: casLogs,
@@ -2085,12 +2089,15 @@ describe("Persistence Runner: SQLite CAS concurrency, ownership fences, deferEff
             },
           },
         });
-        const undeclared =
-          (malformedCas as { current?: { state?: string } } | null)?.current?.state ===
-          "LEGACY_REMOVED";
-        await expect(
-          badCasRunner.dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } }),
-        ).rejects.toThrow(undeclared ? UnknownStateError : TypeError);
+        const rejected = await badCasRunner
+          .dispatch("p-1", "WITH_PAYLOAD", { payload: { reason: "ok" } })
+          .then(
+            () => null,
+            (e: unknown) => e,
+          );
+        expect(rejected).toBeInstanceOf(expectedError);
+        // UnknownStateError is not a TypeError, so each pairing is exact.
+        if (expectedError === TypeError) expect(rejected).not.toBeInstanceOf(UnknownStateError);
         expect(casLogs.errors.some((e) => e.message.includes("Adapter failed"))).toBe(true);
       }
     });

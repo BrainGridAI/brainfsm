@@ -1762,25 +1762,37 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
       expect(chart).not.toContain("<b>");
       expect(chart).toContain("#60;script#62;");
 
-      // Forged internal edge pointing to undeclared state throws InvalidMachineDefinitionError instead of aliasing to s0
+      // A forged internal edge to an undeclared state throws InvalidMachineDefinitionError instead
+      // of aliasing to s0. The forged machine is registered and frozen, and its edge equals a real
+      // one in every field but `to`, so the undeclared target is the one cause (FND71).
       const sym = Symbol.for("brainfsm.internal");
-      const forged = {
-        name: "forged",
-        initial: "A",
-        states: ["A"],
-        terminal: [],
-        events: ["GO"],
-        [sym]: {
-          correlate: undefined,
-          edges: [{ from: "A", event: "GO", branchIndex: 0, to: "UNDECLARED", effects: [] }],
-          evaluate: () => ({
-            result: { ok: false, reason: "NO_TRANSITION", from: "A", event: "GO" },
-          }),
-        },
+      const forgeTarget = (to: string) => {
+        const real = defineMachine({
+          name: "forged",
+          events: { GO: null },
+          initial: "A",
+          transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+        });
+        const internal = (real as unknown as Record<symbol, Record<string, unknown>>)[
+          sym
+        ] as Record<string, unknown>;
+        const edges = (internal.edges as readonly Record<string, unknown>[]).map((e) =>
+          Object.freeze({ ...e, to }),
+        );
+        const copy = { ...real };
+        Object.defineProperty(copy, sym, {
+          value: Object.freeze({ ...internal, edges: Object.freeze(edges) }),
+        });
+        const registry = (globalThis as unknown as Record<symbol, WeakSet<object>>)[
+          sym
+        ] as WeakSet<object>;
+        WeakSet.prototype.add.call(registry, Object.freeze(copy));
+        return copy as unknown as typeof directiveStateMachine;
       };
-      expect(() => toMermaid(forged as unknown as typeof directiveStateMachine)).toThrowError(
-        InvalidMachineDefinitionError,
-      );
+      const forged = forgeTarget("UNDECLARED");
+      expect(() => toMermaid(forged)).toThrowError(InvalidMachineDefinitionError);
+      // The control: the same forgery with a declared target passes.
+      expect(toMermaid(forgeTarget("B"))).toContain("s0 --> s1");
 
       // `analyzeMachine` isolates `(from, event)` pairs containing `\u0000` without key collision
       const nulMachine = defineMachine({

@@ -620,7 +620,7 @@ Scenario Outline: Each docs example runs and gives the result the docs state
     | UNKNOWN_EVENT             | UNKNOWN_EVENT for "REFUND_ALL"                                            |
     | intents                   | intents [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }] |
     | handler intent and token  | the SEND_RECEIPT handler gets intent id "PLACED:PAY:card#0" and token "3" |
-    | intents in compareAndSet  | the outbox row key `["order-17","3","PLACED:PAY:card#0"]`, the JSON array of the tuple |
+    | intents in compareAndSet  | the outbox row key `["kernos","order-17","3","PLACED:PAY:card#0"]`, the JSON array of the tuple with the tenant first (0.3.0, FSM-27, puts the machine name before it: `["order","kernos","order-17","3","PLACED:PAY:card#0"]`) |
     | error classes             | assert throws GuardFaultError, MissingPayloadError, UnknownStateError and UnknownEventError |
     | inspectGraph rule         | the edge PLACED to PAID on PAY carries rule "PLACED:PAY:card"           |
     | dispatch rule and intents | dispatch of PAY on order-17 is ok with rule "PLACED:PAY:card" and its intents |

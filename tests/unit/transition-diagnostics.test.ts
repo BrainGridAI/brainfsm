@@ -16,6 +16,22 @@ const GO_EVENTS = { GO: payload<Record<string, unknown>>() };
 /** Every console method a stray log could use; each silencing stub covers all of them. */
 const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug", "trace"] as const;
 
+/** Runs `run` with every console method stubbed, and returns the console methods it called. */
+const consoleCallsOf = (run: () => void): string[] => {
+  const calls: string[] = [];
+  const saved = CONSOLE_METHODS.map((name) => [name, console[name]] as const);
+  for (const name of CONSOLE_METHODS) console[name] = () => calls.push(name);
+  try {
+    run();
+  } finally {
+    for (const [name, fn] of saved) console[name] = fn;
+  }
+  return calls;
+};
+
+/** Resolves after the current macrotask, when Node has reported each unhandled rejection. */
+const nextMacrotask = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 const approveReject = (order: readonly ("approve" | "reject")[]) =>
   defineMachine({
     name: "probe",
@@ -101,23 +117,48 @@ describe("FSM-10 R4: a bad branch id is refused at definition", () => {
     });
   };
 
-  const refused: Array<[string, PropertyDescriptor]> = [
-    ['"x" and "x"', { value: "x" }],
-    ['"" and "y"', { value: "" }],
-    ['"   " and "y"', { value: "   " }],
-    ['"1" and "y"', { value: "1" }],
-    ['"a:b" and "y"', { value: "a:b" }],
-    ['7 and "y"', { value: 7 }],
-    ['"équipe" and "y"', { value: "équipe" }],
-    ['a 65-character id and "y"', { value: `a${"b".repeat(64)}` }],
+  /** Each row: the label, the first id, the second id, and the AC9 entry of the plan ("" for none). */
+  const refused: Array<[string, PropertyDescriptor, string, string]> = [
+    ['"x" and "x"', { value: "x" }, "x", ".1"],
+    ['"" and "y"', { value: "" }, "y", ".2"],
+    ['"   " and "y"', { value: "   " }, "y", ".3"],
+    ['"1" and "y"', { value: "1" }, "y", ".4"],
+    ['"a:b" and "y"', { value: "a:b" }, "y", ".5"],
+    ['7 and "y"', { value: 7 }, "y", ".6"],
+    ['"équipe" and "y"', { value: "équipe" }, "y", ".7"],
+    ['a 65-character id and "y"', { value: `a${"b".repeat(64)}` }, "y", ""],
+    ['".a" and "y"', { value: ".a" }, "y", ""],
+    ['"-a" and "y"', { value: "-a" }, "y", ""],
+    ['null and "y"', { value: null }, "y", ""],
+    ['an object and "y"', { value: { id: "x" } }, "y", ""],
   ];
-  for (const [label, desc] of refused) {
-    const entry = refused.findIndex(([l]) => l === label) + 1;
-    it(`FSM-10 AC9${entry <= 7 ? `.${entry}` : ""}: ids ${label} give InvalidMachineDefinitionError`, () => {
-      const second = label.startsWith('"x" and "x"') ? "x" : "y";
+  for (const [label, desc, second, entry] of refused) {
+    it(`FSM-10 AC9${entry}: ids ${label} give InvalidMachineDefinitionError`, () => {
       expect(() => defineWithIds(desc, second)).toThrow(InvalidMachineDefinitionError);
     });
   }
+
+  it("FSM-10 AC9: one id in a shared cell and in an own cell of one state names two rules", () => {
+    const m = defineMachine({
+      name: "ids",
+      events: { GO: null, STOP: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B", id: "x" }] }, B: {}, C: {} },
+      shared: [{ from: ["A", "B"], on: { STOP: [{ to: "C", id: "x" }] } }],
+    });
+    expect(m.transition("A", "GO", {})).toMatchObject({ rule: "A:GO:x" });
+    expect(m.transition("A", "STOP", {})).toMatchObject({ rule: "A:STOP:x" });
+    // The same cell from an own map and a shared block is refused, whatever the ids.
+    expect(() =>
+      defineMachine({
+        name: "ids",
+        events: { GO: null },
+        initial: "A",
+        transitions: { A: { GO: [{ to: "B", id: "x" }] }, B: {} },
+        shared: [{ from: ["A"], on: { GO: [{ to: "B", id: "y" }] } }],
+      }),
+    ).toThrow(InvalidMachineDefinitionError);
+  });
 
   it("FSM-10 AC9.8: a getter id gives InvalidMachineDefinitionError, and the getter never runs", () => {
     let calls = 0;
@@ -227,6 +268,9 @@ describe("FSM-10 R1: a guard fault is reported apart from a refusal", () => {
     ["null", null],
     ["a string", "true"],
     ["an object", {}],
+    ["a Boolean object", Object(true)],
+    ["a function", () => true],
+    ["a thenable", Object.defineProperty({}, "th" + "en", { value: () => undefined })],
   ] as const) {
     const entry = { "42": ".3", undefined: ".4", "a Promise": ".5" }[label as string] ?? "";
     it(`FSM-10 AC1${entry}: a guard that returns ${label} gives GUARD_FAULT with a TypeError`, () => {
@@ -247,7 +291,7 @@ describe("FSM-10 R1: a guard fault is reported apart from a refusal", () => {
     try {
       const { machine } = withGuard(() => Promise.reject(new Error("late")));
       expect(machine.transition("A", "GO", {}, {})).toMatchObject({ reason: "GUARD_FAULT" });
-      await new Promise((r) => setTimeout(r, 10));
+      await nextMacrotask();
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -365,26 +409,25 @@ describe("FSM-10 R4: each result names its rule", () => {
 describe("FSM-10 R7: the pure methods stay silent", () => {
   it("FSM-10 AC20: assert, can, validEvents and isTerminal run no console method and no correlate", () => {
     let correlateCalls = 0;
-    const consoleCalls: string[] = [];
-    const methods = CONSOLE_METHODS;
-    const saved = methods.map((name) => [name, console[name]] as const);
-    for (const name of methods) {
-      console[name] = () => {
-        consoleCalls.push(name);
-      };
-    }
-    try {
+    let pingGuardRuns = 0;
+    const boom = () => {
+      throw new Error("boom");
+    };
+    const consoleCalls = consoleCallsOf(() => {
       const machine = defineMachine({
         name: "probe",
-        events: GO_EVENTS,
+        events: { ...GO_EVENTS, PING: null },
         initial: "A",
         transitions: {
           A: {
-            GO: [
+            GO: [{ to: "B", guard: boom }],
+            // A guard of an event with no payload: validEvents with a context runs it.
+            PING: [
               {
                 to: "B",
                 guard: () => {
-                  throw new Error("boom");
+                  pingGuardRuns += 1;
+                  return boom();
                 },
               },
             ],
@@ -397,14 +440,17 @@ describe("FSM-10 R7: the pure methods stay silent", () => {
         },
       });
       expect(() => machine.assert("A", "GO", {}, {})).toThrow(GuardFaultError);
+      expect(() => machine.assert("A", "PING", {})).toThrow(GuardFaultError);
       expect(machine.can("A", "GO", {}, {})).toBe(false);
+      expect(machine.can("A", "PING", {})).toBe(false);
+      const runsBefore = pingGuardRuns;
+      // A payload event stays valid with no payload to check; the faulting PING guard is not.
       expect(machine.validEvents("A", {})).toEqual(["GO"]);
-      expect(machine.validEvents("A")).toEqual(["GO"]);
+      expect(pingGuardRuns).toBe(runsBefore + 1);
+      expect(machine.validEvents("A")).toEqual(["GO", "PING"]);
       expect(machine.isTerminal("A")).toBe(false);
       expect(machine.transition("A", "GO", {}, {})).toMatchObject({ reason: "GUARD_FAULT" });
-    } finally {
-      for (const [name, fn] of saved) console[name] = fn;
-    }
+    });
     expect(consoleCalls).toEqual([]);
     expect(correlateCalls).toBe(0);
   });
@@ -700,6 +746,10 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     ["a function", () => "SAVE"],
     ['{ type: "SAVE", data: Infinity }', { type: "SAVE", data: Number.POSITIVE_INFINITY }],
     ['{ type: "SAVE", data: undefined inside }', { type: "SAVE", data: { a: undefined } }],
+    [
+      '{ type: "SAVE", data: an object with a non-enumerable property }',
+      { type: "SAVE", data: Object.defineProperty({}, "x", { value: 1, enumerable: false }) },
+    ],
   ];
   for (const [label, entry] of refused) {
     const id = AC13_REFUSED.indexOf(label) + 1;
@@ -749,6 +799,15 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     const result = m.transition("A", "GO", {}, {});
     const copy = result.ok ? (result.intents[0]?.data as Record<string, unknown>) : {};
     expect(copy.left).toBe(copy.right);
+    // Count the distinct objects of the copy: one per level, so 21.
+    const copies = new Set<object>();
+    for (let level: unknown = copy; level && typeof level === "object"; ) {
+      copies.add(level);
+      const node = level as Record<string, unknown>;
+      expect(node.left).toBe(node.right);
+      level = node.left;
+    }
+    expect(copies.size).toBe(21);
   });
 
   it("FSM-10 AC13: 10,000 nested arrays are accepted and copied deeply frozen, with no depth limit", () => {
@@ -782,13 +841,13 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   });
 
   it("FSM-10 AC13: arrays with a non-enumerable index, a null or other prototype, or another realm are accepted", () => {
-    const hidden = Object.defineProperty([], 0, { value: 1 });
+    const nonEnumerable = Object.defineProperty([], 0, { value: 1 });
     const bare = Object.setPrototypeOf([1, 2], null);
     const odd = Object.setPrototypeOf([5], {});
     const foreign = runInNewContext("[3, [4]]") as unknown[];
     expect(Object.getPrototypeOf(foreign)).not.toBe(Array.prototype);
     for (const [data, copy] of [
-      [hidden, [1]],
+      [nonEnumerable, [1]],
       [bare, [1, 2]],
       [odd, [5]],
       [foreign, [3, [4]]],
@@ -999,6 +1058,12 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
   });
 
+  it("FSM-10 AC13: a null-prototype entry is read through its own type and data", () => {
+    const entry = Object.assign(Object.create(null), { type: "SAVE", data: { n: 1 } });
+    const result = define(entry).transition("A", "GO", {}, {});
+    expect(result).toMatchObject({ ok: true, intents: [{ type: "SAVE", data: { n: 1 } }] });
+  });
+
   it("FSM-10 AC13.18: data undefined gives an intent with no data", () => {
     expect(define({ type: "SAVE", data: undefined }).transition("A", "GO", {}, {})).toMatchObject({
       intents: [{ type: "SAVE", id: "A:GO:0#0" }],
@@ -1038,11 +1103,7 @@ describe("FSM-10 R7: shared results are frozen and reused", () => {
     ['AC15.5: a true guard and ("Z", "GO", {}, {})', () => true, ["Z", "GO", {}, {}], false],
   ] as const) {
     it(`FSM-10 ${label} ${same ? "returns the same frozen object" : "returns two frozen objects"}`, () => {
-      const consoleCalls: string[] = [];
-      const methods = CONSOLE_METHODS;
-      const saved = methods.map((n) => [n, console[n]] as const);
-      for (const n of methods) console[n] = () => consoleCalls.push(n);
-      try {
+      const consoleCalls = consoleCallsOf(() => {
         const m = probe(guard);
         const first = call(m, ...args);
         const second = call(m, ...args);
@@ -1057,9 +1118,7 @@ describe("FSM-10 R7: shared results are frozen and reused", () => {
           expect(Object.isFrozen(r.intents)).toBe(true);
           expect(Object.isFrozen(r.intents[0]?.data)).toBe(true);
         }
-      } finally {
-        for (const [n, fn] of saved) console[n] = fn;
-      }
+      });
       expect(consoleCalls).toEqual([]);
     });
   }
@@ -1073,6 +1132,11 @@ describe("FSM-10 R7: shared results are frozen and reused", () => {
     expect(Object.isFrozen(result)).toBe(true);
     expect(result.ok === false && result.reason === "GUARD_FAULT" && result.cause).toBe(e);
     expect(Object.isFrozen(e)).toBe(false);
+    // A fault result is built per call: a second call gives a new frozen object with the same cause.
+    const again = m.transition("A", "GO", {}, {});
+    expect(again).not.toBe(result);
+    expect(again).toEqual(result);
+    expect(Object.isFrozen(again)).toBe(true);
   });
 });
 
@@ -1111,6 +1175,12 @@ describe("FSM-10 R3: any state or event that is not declared gets its own reason
   const call = m.transition as (s: unknown, e: unknown, c: unknown) => { reason?: string };
   for (const [label, state, event, reason] of [
     ["a symbol state", Symbol("A"), "GO", "UNKNOWN_STATE"],
+    ["a null state", null, "GO", "UNKNOWN_STATE"],
+    ["an undefined state", undefined, "GO", "UNKNOWN_STATE"],
+    ["an object state", { toString: () => "A" }, "GO", "UNKNOWN_STATE"],
+    // The state is checked before the event, whatever type the event has.
+    ["a symbol state and a number event", Symbol("A"), 7, "UNKNOWN_STATE"],
+    ["a null state and a null event", null, null, "UNKNOWN_STATE"],
     ['the state "toString"', "toString", "GO", "UNKNOWN_STATE"],
     ["a number event", "A", 7, "UNKNOWN_EVENT"],
     ["a symbol event", "A", Symbol("GO"), "UNKNOWN_EVENT"],

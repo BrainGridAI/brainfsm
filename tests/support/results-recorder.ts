@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
  */
 export const ROOT = resolve(import.meta.dirname, "..", "..");
 const FIXTURE = join(ROOT, "tests", "fixtures", "results-0.2.0.json");
-const RECORD = process.env.BRAINFSM_RECORD === "1";
+/** Read on each call, so a test can turn record mode on and off. */
+const isRecording = () => process.env.BRAINFSM_RECORD === "1";
 
 /**
  * A stable JSON form of any value: `undefined`, a function and an error get a marker, so a deep
@@ -37,12 +38,27 @@ export const encode = (v: unknown, seen = new Set<unknown>()): unknown => {
   }
 };
 
-/** Reads the fixture, or writes one section of it in record mode. */
+/** The version that `package.json` names on the tree the tests run on. */
+const treeVersion = (): unknown =>
+  (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version?: unknown }).version;
+
+/**
+ * Reads the fixture, or writes one section of it in record mode. Record mode runs only on a tree
+ * whose `package.json` names `0.2.0`: on any other tree it would write that tree's output over
+ * the 0.2.0 baseline, and each comparison would check the output against itself.
+ */
 export const fixtureSection = (name: string, actual: unknown): unknown => {
   const all = existsSync(FIXTURE)
     ? (JSON.parse(readFileSync(FIXTURE, "utf8")) as Record<string, unknown>)
     : {};
-  if (RECORD) {
+  if (isRecording()) {
+    // Read from the tree itself: no caller can name the version it records on.
+    const version = treeVersion();
+    if (version !== "0.2.0") {
+      throw new Error(
+        `BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on ${String(version)}`,
+      );
+    }
     all[name] = actual;
     writeFileSync(FIXTURE, `${JSON.stringify(all, null, 1)}\n`);
   }
