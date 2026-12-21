@@ -785,6 +785,11 @@ existing require alias; the public API of each entrypoint. Out: none
 - **D2** (made): plan 0.3.0 from FSM-11, FSM-12, FSM-13 and FSM-14 on `dev` (0.2.0 on npm), and
   name the deferred findings of FSM-25 and FSM-26 that 0.3.0 should fix, the high shared-branch
   getter behaviour change included. Decided: Nico, through the coordinator's 0.3.0 brief.
+- **D3** (made): Q1 is answered yes: K1 is `4,352` B gzipped. Decided: Nico, "Go with defaults on FSM-27 (brainfsm 0.3.0). DR3 yes: raise K1 to 4,352 B gzipped. DR4: entrypoint @braingrid/brainfsm/flow. DR5 yes: refuse getters on branch fields. DR7 plan and DR8 tree approved."
+- **D4** (made): Q2 is answered: the entrypoint is `@braingrid/brainfsm/flow`. Decided: Nico, same words.
+- **D5** (made): Q3 is answered yes: a getter on a branch field is refused (R11). Decided: Nico, same words.
+- **D6** (made): the plan and the tree are approved (kit questions DR7 and DR8). Decided: Nico, same words.
+- **D7** (made): FSM-11 to FSM-14 stay open as the source asks, each marked duplicate-of its child (FSM-28 to FSM-31), because the tracker sets a parent only when it files a child. Decided: planner, recorded as DR9.
 - **Q1** (open): raise K1 from `4,128` B to `4,352` B gzipped so the branch `update` (about
   `138` B) and the getter refusal of R11 fit in the core. Saved as kit question DR3. Default: yes. Without it, `update` must
   move out of `defineMachine` into the flow entrypoint as a table keyed by rule id, which loses the
@@ -1002,6 +1007,7 @@ create: `src/flow/index.ts`, `src/flow/replay.ts`, `src/flow/all.ts`, `src/flow/
 ## Record
 
 - Agent: Claude Code. Session ID: 911f859d-de74-4eae-b5a7-3cc5d1d0995a.
+- Build agent: Claude Code (claude-opus-5-5). Build session: 911f859d-de74-4eae-b5a7-3cc5d1d0995a.
 - Baseline: `origin/dev @ 274c73746b6125adf38d3a967157ec271e08edc7 fetched 2026-12-21T05:12:47Z`.
 - Inputs checked: update returns a value, `null`, `undefined`, a promise, or throws → AC1, AC2 ·
   bad update at definition → AC3 · lost write and retry → AC4 · other tenant → AC4, AC10, AC13 ·
@@ -1011,3 +1017,16 @@ create: `src/flow/index.ts`, `src/flow/replay.ts`, `src/flow/all.ts`, `src/flow/
   deadline after the row moved → AC13 · a getter on a branch field → AC17 · a host word in a file of
   any extension → AC18.
 - Plan review: P1 → R1 · P2 → R1 · P3 → Planner's call · P4 → R1 · P5 → R2 · P6 → R2 · P7 → AC4 · P8 → Planner's call · P9 → AC8 · P10 → Planner's call · P11 → R3 · P12 → R4 · P13 → R4 · P14 → not a problem (Contracts now declare ReplayFailure with INVALID_ENTRY and UNKNOWN_STATE, event undefined) · P15 → AC10 · P16 → AC10 · P17 → AC9 · P18 → R5 · P19 → AC13 · P20 → AC13 · P21 → AC12 · P22 → R6 · P23 → R10 · P24 → R7 · P25 → R7 · P26 → R7 · P27 → R8 · P28 → not a problem (the ceiling is Nico's open Q1; the build measures update and the getter refusal together and stops at K1 when over) · P29 → AC15 · P30 → R10 · P31 → R10 · P32 → R10 · P33 → R11 · P34 → R10 · P35 → R12 · P36 → R12 · P37 → R12 · P38 → R13 · P39 → R13 · P40 → R14 · P41 → AC20 · P42 → R14 · P43 → AC16 · P44 → not a problem (R12 now says the package and docs test gets no new assertion; the FSM-26 fixes change operators of existing lines) · P45 → not a problem (this plan changes no default of an existing option; its new options are the Contracts list that AC20 compares, and the completion check holds the diff to R14) · B1 → Planner's call · B2 → R1 · B3 → R2 · B4 → R4 · B5 → R10 · B6 → Planner's call · B7 → Planner's call · B8 → Q1 · B9 → R14 · P46 → R1 · P47 → R1 · P48 → R2 · P49 → AC2 · P50 → Planner's call · P51 → AC22 · P52 → AC19 · P53 → AC8 · P54 → R5 · P55 → AC10 · P56 → AC13 · P57 → R8 · P58 → R11 · P59 → not a problem (R12 Out now leaves the generated results fixture out of the guard, D1) · P60 → R14 · B10 → R1 · B11 → R4 · B12 → R5 · B13 → R7 · B14 → R11 · P61 → R1 · P62 → Planner's call · P63 → not a problem (a value that only inherits from Promise.prototype has no rejection to handle; q's catch absorbs the TypeError of then, and the update still faults, R2) · P64 → AC2 · P65 → AC22 · P66 → R4 · P67 → R4 · P68 → R4 · P69 → R5 · P70 → AC9 · P71 → AC5 · P72 → R8 · P73 → AC14 · P74 → R10 · P75 → R11 · P76 → Planner's call · B15 → R4 · B16 → R5 · B17 → R2
+
+## Tree
+
+| Child | Title | Proves | Needs |
+|---|---|---|---|
+| FSM-28 | A transition can return typed context updates that a replay recomputes | AC1, AC2, AC3, AC4, AC5, AC16, AC17, AC22 | none |
+| FSM-29 | A developer can replay stored events through a machine without running effects | AC6, AC7, AC8, AC21 | FSM-28 |
+| FSM-30 | One event can be checked against several subjects, all or none | AC9, AC10 | FSM-29 |
+| FSM-31 | A state can declare a deadline that fires a named event without a clock in a guard | AC11, AC12, AC13, AC14, AC15, AC18, AC19, AC20 | FSM-29, FSM-30 |
+
+Scenario → child: AC1 to AC5, AC16, AC17, AC22 → FSM-28 · AC6 to AC8, AC21 → FSM-29 · AC9, AC10 →
+FSM-30 · AC11 to AC15, AC18 to AC20 → FSM-31. Each plan file, the changelog entry and each Surfaces
+cell lands on one child's `Files:` or plan field (`.context/plan-brainfsm-0-3-0-bodies.md`).
