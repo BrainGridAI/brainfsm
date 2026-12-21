@@ -112,7 +112,7 @@ describe("FSM-10 R1: a guard promise", () => {
         });
         // The core puts an own constructor of Promise first, so it runs no getter of the caller's.
         expect(calls()).toBe(0);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => setImmediate(resolve));
         expect(unhandled).toEqual([]);
       } finally {
         NeedsTwo.strict = false;
@@ -136,7 +136,7 @@ describe("FSM-10 R1: a guard promise", () => {
       });
       expect(guardOn(promise).transition("A", "GO", {})).toMatchObject({ reason: "GUARD_FAULT" });
       expect(calls).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -159,7 +159,7 @@ describe("FSM-10 R1: a guard promise", () => {
       const promise = Object.preventExtensions(Counted.reject(new Error("guard")));
       expect(guardOn(promise).transition("A", "GO", {})).toMatchObject({ reason: "GUARD_FAULT" });
       expect(calls).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);

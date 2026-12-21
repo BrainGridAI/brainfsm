@@ -125,6 +125,22 @@ const coreRecord = (m: AnyMachine) => ({
 });
 
 describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () => {
+  it("FSM-27 AC16: record mode refuses a tree that is not 0.2.0, and leaves the recording as it is (FND4)", () => {
+    const file = join(ROOT, "tests", "fixtures", "results-0.2.0.json");
+    const before = readFileSync(file, "utf8");
+    vi.stubEnv("BRAINFSM_RECORD", "1");
+    try {
+      expect(() => fixtureSection("core", [], "0.3.0")).toThrowError(
+        "BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on 0.3.0",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(file, "utf8")).toBe(before);
+    // With record mode off, the recording is read on any tree.
+    expect(fixtureSection("core", [], "0.3.0")).toBeDefined();
+  });
+
   it("FSM-27 AC16: each core result, error, diagram and graph equals the 0.2.0 recording", () => {
     const actual = MACHINES.map(coreRecord);
     const recorded = fixtureSection("core", actual) as ReturnType<typeof coreRecord>[];
@@ -396,7 +412,7 @@ describe("FSM-27 R2: report an update fault apart from a refusal", () => {
         row.cause(cause);
         expect(m.can("PENDING", "DECLINE", ctx)).toBe(false);
         expect(gaveUp).toBe(0);
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setImmediate(resolve));
         expect(unhandled).toEqual([]);
       } finally {
         process.off("unhandledRejection", onUnhandled);

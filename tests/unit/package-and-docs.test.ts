@@ -104,7 +104,7 @@ function stripFencedAndInlineCode(markdown: string): string {
   return lines.join("\n");
 }
 
-/** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-10 D5). */
+/** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-27 D3). */
 const K1 = 4352;
 
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
@@ -230,7 +230,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
     expect(gzipBytes).toBeLessThanOrEqual(K1);
 
-    // 5. All 14 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
+    // 5. All 15 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
     const { buildSync } = await import("esbuild");
     const minifiedErrBundle = buildSync({
       stdin: {
@@ -250,6 +250,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             MissingPayloadError,
             UnknownStateError,
             UnknownEventError,
+            UpdateFaultError,
           } from "./dist/index.mjs";
           export const names = [
             new NoTransitionError("m", "A", "GO").name,
@@ -270,6 +271,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             new MissingPayloadError("m", "GO", "A").name,
             new UnknownStateError("m", "Z", "GO").name,
             new UnknownEventError("m", "NOPE", "A").name,
+            new UpdateFaultError("m", "A", "GO", "A:GO:0", 0, new Error("x")).name,
           ];
         `,
         resolveDir: ROOT,
@@ -300,6 +302,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "MissingPayloadError",
       "UnknownStateError",
       "UnknownEventError",
+      "UpdateFaultError",
     ]);
 
     // 6. Legacy moduleResolution: "node10" resolves unified types across brainfsm and all 3 subpaths.
@@ -1541,7 +1544,13 @@ export const pBad2 = docRunner.dispatch("d1", mixedEv);
 });
 
 describe("FSM-10 R12: no dependency exists for one host only", () => {
-  const HOST_PACKAGE_PART = /kit|skills|braingrid/i;
+  /** Host tool names: each must match a whole part of a package name, split at `@ / . _ -`. */
+  const HOST_PACKAGE_PARTS = new Set(["kit", "skills", "braingrid"]);
+  const namesHost = (name: string) =>
+    name
+      .toLowerCase()
+      .split(/[@/._-]+/)
+      .some((part) => HOST_PACKAGE_PARTS.has(part));
   const DEP_FIELDS = [
     "dependencies",
     "devDependencies",
@@ -1564,15 +1573,17 @@ describe("FSM-10 R12: no dependency exists for one host only", () => {
       unknown
     >;
     expect(pkg.dependencies ?? {}).toEqual({});
-    expect(namesOf(pkg).filter((n) => HOST_PACKAGE_PART.test(n))).toEqual([]);
+    expect(namesOf(pkg).filter(namesHost)).toEqual([]);
     // The check itself sees an alias target and a scoped host package.
     const probe = {
       devDependencies: { "left-pad": "npm:@acme/kit-runner@1.0.0", "@braingrid/x": "1.0.0" },
     };
-    expect(namesOf(probe).filter((n) => HOST_PACKAGE_PART.test(n))).toEqual([
-      "@acme/kit-runner",
-      "@braingrid/x",
-    ]);
+    expect(namesOf(probe).filter(namesHost)).toEqual(["@acme/kit-runner", "@braingrid/x"]);
+    // A name that only holds the letters of a host name inside a longer part is no host package.
+    const lookalikes = {
+      devDependencies: { toolkit: "1.0.0", kitten: "1.0.0", skillset: "1.0.0" },
+    };
+    expect(namesOf(lookalikes).filter(namesHost)).toEqual([]);
   });
 });
 
@@ -1629,11 +1640,13 @@ describe("FSM-10 R3 and R1: the docs name the new error and the guard promise li
     expect(doc).not.toContain("undeclared database strings with `TypeError`");
   });
 
-  it("FSM-10 AC1: the architecture guide states the one guard promise that cannot be handled", () => {
+  it("FSM-10 AC1: the architecture guide states the guard promises that cannot be handled", () => {
     const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
+    // FND130: a lookup that throws, and a value that is not a constructor, both stop `then`.
     expect(doc).toContain(
-      "cannot be redefined (for example a frozen one), which no code can mark handled",
+      "cannot be redefined (for example a frozen one) and whose `constructor` or species lookup throws or gives a value that is not a constructor",
     );
+    expect(doc).toContain("no code can mark that promise handled");
     expect(doc).not.toContain("so it never raises an unhandled rejection");
   });
 });

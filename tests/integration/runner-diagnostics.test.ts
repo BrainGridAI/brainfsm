@@ -205,6 +205,78 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
     });
   }
 
+  it("FSM-10 AC18: a guard that returns a value that is not a boolean logs one error record with its rule", async () => {
+    const { records, logger } = createLogSink();
+    const { runner, casCalls } = countingRunner(() => 42 as unknown as boolean, logger);
+    const result = await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+    expect(result).toMatchObject({ ok: false, reason: "GUARD_FAULT", rule: "A:GO:0", branch: 0 });
+    const errors = records.filter((r) => r.level === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toContain("Transition guard fault");
+    expect(errors[0]?.meta).toMatchObject({
+      rule: "A:GO:0",
+      branch: 0,
+      attempts: 1,
+      error: "non-boolean guard",
+    });
+    expect(casCalls()).toBe(0);
+  });
+
+  it("FSM-10 AC18: a guard fault on attempt 2, after a lost write, logs attempts 2 and writes nothing", async () => {
+    const store = createMemoryStore([{ key: "kernos:row-1", state: "A", version: 0 }]);
+    const { records, logger } = createLogSink();
+    let guardCalls = 0;
+    let casCalls = 0;
+    let saves = 0;
+    const machine = defineMachine({
+      name: "probe",
+      events: { GO: payload<Record<string, unknown>>() },
+      initial: "A",
+      transitions: {
+        A: {
+          GO: [
+            {
+              to: "B",
+              effects: ["SAVE"],
+              guard: () => {
+                guardCalls += 1;
+                if (guardCalls > 1) throw new Error("second read");
+                return true;
+              },
+            },
+          ],
+        },
+        B: {},
+      },
+    });
+    const runner = createRunner(machine, {
+      logger,
+      maxAttempts: 3,
+      adapter: {
+        load: store.adapter.load,
+        compareAndSet: async (input: Parameters<typeof store.adapter.compareAndSet>[0]) => {
+          casCalls += 1;
+          // Another writer moves the version first, so attempt 1 loses its write.
+          const row = store.table.get(input.key) as Row;
+          store.table.set(input.key, { ...row, version: row.version + 1 });
+          return { applied: false as const };
+        },
+      },
+      effects: {
+        SAVE: () => {
+          saves += 1;
+        },
+      },
+    });
+    const result = await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+    expect(result).toMatchObject({ ok: false, reason: "GUARD_FAULT", attempts: 2, rule: "A:GO:0" });
+    expect([guardCalls, casCalls, saves]).toEqual([2, 1, 0]);
+    const errors = records.filter((r) => r.level === "error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.meta).toMatchObject({ attempts: 2, error: "second read" });
+    expect(store.table.get("kernos:row-1")).toMatchObject({ state: "A", version: 1 });
+  });
+
   const THEN = "th" + "en";
   const throwingThen = (p: Promise<never>) =>
     Object.defineProperty(p, THEN, {
@@ -254,7 +326,8 @@ describe("FSM-10 R6: a guard fault leaves one clean error record", () => {
         }, logger);
         const result = await runner.dispatch("kernos:row-1", "GO", { payload: {} });
         expect(result).toMatchObject({ ok: false, reason: "GUARD_FAULT" });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Node reports an unhandled rejection before the next macrotask runs.
+        await new Promise((resolve) => setImmediate(resolve));
         expect(unhandled).toEqual([]);
       } finally {
         process.off("unhandledRejection", onUnhandled);
@@ -400,6 +473,79 @@ describe("FSM-10 R3: an unknown event and a corrupt stored state are typed error
       expect(store.table.get("rival:row-1")).toMatchObject({ state: "A", version: 0 });
     });
   }
+
+  /**
+   * A machine the registry knows, equal to a real one except that its internal evaluate returns
+   * `reason` for every call. The checks before load make these reasons unreachable for a real
+   * machine, so only a forged one reaches the runner's fail-closed branches.
+   */
+  const forgeEvaluate = (reason: "MISSING_PAYLOAD" | "UNKNOWN_EVENT" | "UNKNOWN_STATE") => {
+    const real = guardedMachine(() => true);
+    const sym = Symbol.for("brainfsm.internal");
+    const internal = (real as unknown as Record<symbol, Record<string, unknown>>)[sym] as Record<
+      string,
+      unknown
+    >;
+    const evaluate = (from: string, event: string) =>
+      Object.freeze({ ok: false, from, event, reason });
+    const forged = { ...real };
+    Object.defineProperty(forged, sym, { value: Object.freeze({ ...internal, evaluate }) });
+    const registry = (globalThis as unknown as Record<symbol, WeakSet<object>>)[
+      sym
+    ] as WeakSet<object>;
+    WeakSet.prototype.add.call(registry, Object.freeze(forged));
+    return forged as unknown as typeof real;
+  };
+
+  for (const [reason, errorClass] of [
+    ["MISSING_PAYLOAD", MissingPayloadError],
+    ["UNKNOWN_EVENT", UnknownEventError],
+    ["UNKNOWN_STATE", UnknownStateError],
+  ] as const) {
+    it(`FSM-10 AC6: an evaluate result ${reason} after load fails closed with ${errorClass.name}`, async () => {
+      const store = createMemoryStore([{ key: "kernos:row-1", state: "A", version: 0 }]);
+      let casCalls = 0;
+      let saves = 0;
+      const runner = createRunner(forgeEvaluate(reason), {
+        adapter: {
+          load: store.adapter.load,
+          compareAndSet: async () => {
+            casCalls += 1;
+            return { applied: true as const, row: {} };
+          },
+        },
+        effects: {
+          SAVE: () => {
+            saves += 1;
+          },
+        },
+      });
+      await expect(runner.dispatch("kernos:row-1", "GO", { payload: {} })).rejects.toBeInstanceOf(
+        errorClass,
+      );
+      expect([casCalls, saves]).toEqual([0, 0]);
+    });
+  }
+
+  it('FSM-10 AC6: a stored status "Z" rejects before isOwned runs and before any attempt is counted', async () => {
+    const { runner, calls } = spyRunner([{ key: "kernos:row-1", state: "Z", version: 0 }]);
+    let ownedCalls = 0;
+    const err = await runner
+      .dispatch("kernos:row-1", "GO", {
+        payload: {},
+        isOwned: () => {
+          ownedCalls += 1;
+          return true;
+        },
+      })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      );
+    expect(err).toBeInstanceOf(UnknownStateError);
+    expect(ownedCalls).toBe(0);
+    expect(calls).toEqual({ load: 1, cas: 0, save: 0 });
+  });
 
   it('FSM-10 AC6: a snapshot with the state "Z" and no ctx keeps the malformed-snapshot TypeError', async () => {
     const runner = createRunner(
@@ -549,11 +695,12 @@ describe("FSM-10 R5: the runner hands each handler its intent and token", () => 
     expect(store.table.get("rival:row-1")).toEqual({ key: "rival:row-1", state: "A", version: 7 });
     // The idempotency key of the docs: the same tuple for each delivery of this commit.
     const key = JSON.stringify([
+      "probe",
       "kernos:row-1",
       String(winner.saves[0]?.token),
       winner.saves[0]?.id,
     ]);
-    expect(key).toBe('["kernos:row-1","7","A:GO:0#0"]');
+    expect(key).toBe('["probe","kernos:row-1","7","A:GO:0#0"]');
   });
 });
 
@@ -600,6 +747,40 @@ describe("FSM-10 R5: deferred and retried commits hand over the right intent and
       { key: "kernos:row-1", id: "A:GO:0#1", token: 8 },
     ]);
     expect(competitor.saves.map((s) => s.token)).toEqual([7, 7]);
+  });
+
+  it("FSM-10 AC19: a string token reaches compareAndSet and each handler as it was loaded", async () => {
+    const saves: SaveCall[] = [];
+    const casTokens: unknown[] = [];
+    let etag = "etag-a";
+    const machine = defineMachine({
+      name: "probe",
+      events: { GO: payload<Record<string, unknown>>() },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "A", effects: ["SAVE", "SAVE"] }] }, B: {} },
+    });
+    const runner = createRunner(machine, {
+      adapter: {
+        load: async (_key: string) => ({ state: "A" as const, ctx: {}, token: etag, row: {} }),
+        compareAndSet: async (input) => {
+          casTokens.push(input.token);
+          if (input.token !== etag) return { applied: false as const };
+          etag = "etag-b";
+          return { applied: true as const, row: {} };
+        },
+      },
+      effects: {
+        SAVE: ({ key, intent, token }) => {
+          saves.push({ key, id: intent.id, token });
+        },
+      },
+    });
+    await runner.dispatch("kernos:row-1", "GO", { payload: {} });
+    expect(casTokens).toEqual(["etag-a"]);
+    expect(saves).toEqual([
+      { key: "kernos:row-1", id: "A:GO:0#0", token: "etag-a" },
+      { key: "kernos:row-1", id: "A:GO:0#1", token: "etag-a" },
+    ]);
   });
 
   it("FSM-10 AC19.4: two dispatches one after the other give 4 calls, two with token 7 and two with 8", async () => {
