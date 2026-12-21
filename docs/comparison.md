@@ -25,7 +25,7 @@ Every implementation below models the same multi-tenant `researchRun` lifecycle:
 
 ## Side-by-Side Implementations
 
-### 1. `brainfsm` (`0.1.0`)
+### 1. `brainfsm` (`0.2.0`)
 
 ```ts
 import { context, defineMachine, payload } from "@braingrid/brainfsm";
@@ -345,7 +345,7 @@ Suppose `run_42` is in `QUEUED` (`version = 1`) and two webhook deliveries (`Wor
 | Millisecond | Naive In-Memory FSM + `UPDATE` | `@braingrid/brainfsm/runner` (`createRunner`) |
 | --- | --- | --- |
 | `t = 0 ms` | `A` and `B` both `SELECT` `QUEUED (v1)`. | `A` and `B` both `load()` `QUEUED (v1)` and verify `isOwned`. |
-| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `13.84` ns (the `0.1.1` run) (`0` logs, `0` effects). |
+| `t = 1 ms` | `A` and `B` both run `actor.send("CLAIMED")`; **both log `"Transitioned"` and both call `startProviders()`** (`2x` duplicate billing). | `A` and `B` both evaluate pure `machine.transition()` in `13.84` ns (the `0.1.1` run, `0` logs, `0` effects). |
 | `t = 3 ms` | `A` runs `UPDATE ... WHERE version = 1` (`1` row). `B` runs `UPDATE ... WHERE version = 1` (`0` rows, too late to undo `B`'s side effects). | `A`'s `compareAndSet` returns `{ applied: true }`; `B`'s returns `{ applied: false }`. |
 | `t = 4 ms` | Log aggregator shows two transitions; downstream provider runs twice. | **Only `A`** logs `"Transition committed"` and runs `START_PROVIDERS` (`1x` total). `B` returns `{ ok: false, reason: "CONFLICT" }` at default `maxAttempts: 1` (or reloads `DISPATCHING` and returns `{ ok: false, reason: "NO_TRANSITION" }` when `maxAttempts >= 2`). |
 
@@ -393,7 +393,7 @@ pnpm bench
 
 ## Ecosystem Comparison Matrix
 
-| Dimension | `brainfsm` (`0.1.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
+| Dimension | `brainfsm` (`0.2.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`13.84`** (`0.1.1` run) | `2,208.19` to `5,673.79` | `499.99` | `116.59` | `564.48` | `28.74` | `251.86` | Not measured (one network step per transition) |
