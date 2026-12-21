@@ -76,7 +76,7 @@ const leavesOf = (e: ts.Expression): ts.Expression[] => {
 const nameOf = (e: ts.Expression): string => {
   const [leaf] = leavesOf(e);
   if (!leaf) return "";
-  if (ts.isIdentifier(leaf)) return leaf.text;
+  if (ts.isIdentifier(leaf) || ts.isStringLiteral(leaf)) return leaf.text;
   if (ts.isPropertyAccessExpression(leaf)) return leaf.name.text;
   if (ts.isElementAccessExpression(leaf) && ts.isStringLiteralLike(leaf.argumentExpression)) {
     return leaf.argumentExpression.text;
@@ -102,7 +102,7 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
         for (const el of node.name.elements) {
           const key = el.propertyName ?? el.name;
           if (ts.isIdentifier(el.name) && (ts.isIdentifier(key) || ts.isStringLiteral(key))) {
-            bindings.push([el.name.text, ts.factory.createIdentifier(key.text)]);
+            bindings.push([el.name.text, key]);
           }
         }
       }
