@@ -212,7 +212,7 @@ const PAYMENT_EXAMPLES = [
 ] as const;
 
 describe("FSM-27 R13: each docs block of a context update equals its example source", () => {
-  it("FSM-27 AC19.update: each payment example has one block equal to its one region", () => {
+  it("FSM-27 AC19.1: each payment example has one block equal to its one region", () => {
     const paymentSource = readFileSync(join(ROOT, PAYMENT_FILE), "utf8");
     expect(compareExamples(paymentSource, docs, PAYMENT_EXAMPLES)).toEqual([]);
   });
@@ -221,7 +221,7 @@ describe("FSM-27 R13: each docs block of a context update equals its example sou
 describe("FSM-27 R13: each payment example runs and gives the result the docs state", async () => {
   const ex = await import("../../docs/examples/payment-retry.js");
 
-  it("FSM-27 AC19.update: DECLINE retries with nextCtx { attempts: 1, amount: 0 }", () => {
+  it("FSM-27 AC19.1: DECLINE retries with nextCtx { attempts: 1, amount: 0 }", () => {
     expect(ex.retried).toMatchObject({
       ok: true,
       to: "PENDING",
@@ -232,7 +232,7 @@ describe("FSM-27 R13: each payment example runs and gives the result the docs st
     expect("nextCtx" in ex.gaveUp).toBe(false);
   });
 
-  it("FSM-27 AC19.update: an update that throws is UPDATE_FAULT, and assert throws UpdateFaultError", () => {
+  it("FSM-27 AC19.1: an update that throws is UPDATE_FAULT, and assert throws UpdateFaultError", () => {
     expect(ex.updateFault).toMatchObject({
       ok: false,
       reason: "UPDATE_FAULT",
@@ -247,7 +247,7 @@ describe("FSM-27 R13: each payment example runs and gives the result the docs st
     expect(ex.assertThrew).toBe(true);
   });
 
-  it("FSM-27 AC19.update: the adapter writes nextCtx, and dispatch returns it", () => {
+  it("FSM-27 AC19.1: the adapter writes nextCtx, and dispatch returns it", () => {
     expect(ex.authorized).toMatchObject({
       ok: true,
       to: "AUTHORIZED",
@@ -256,7 +256,7 @@ describe("FSM-27 R13: each payment example runs and gives the result the docs st
     expect(ex.storedPayment).toEqual({ attempts: 0, amount: 4200 });
   });
 
-  it("FSM-27 AC19.replay: the stored events rebuild CAPTURED, and CAPTURE in PENDING stops at 1", () => {
+  it("FSM-27 AC19.1: the stored events rebuild CAPTURED, and CAPTURE in PENDING stops at 1", () => {
     expect(ex.rebuilt).toMatchObject({
       ok: true,
       state: "CAPTURED",
@@ -278,12 +278,12 @@ const ORDER_CANCEL_FILE = "docs/examples/order-cancel-all.ts";
 const ORDER_CANCEL_EXAMPLES = ["order and line machines", "cancel all or none"] as const;
 
 describe("FSM-27 R13: each docs block of transitionAll equals its example source", () => {
-  it("FSM-27 AC19.all: each order-cancel example has one block equal to its one region", () => {
+  it("FSM-27 AC19.2: each order-cancel example has one block equal to its one region", () => {
     const orderSource = readFileSync(join(ROOT, ORDER_CANCEL_FILE), "utf8");
     expect(compareExamples(orderSource, docs, ORDER_CANCEL_EXAMPLES)).toEqual([]);
   });
 
-  it("FSM-27 AC19.all: the example cancels kernos:o-1 and both lines in one commit", async () => {
+  it("FSM-27 AC19.2: the example cancels kernos:o-1 and both lines in one commit", async () => {
     const ex = await import("../../docs/examples/order-cancel-all.js");
     const store = ex.createStore({
       "kernos:o-1": { status: "OPEN", version: 1 },
@@ -307,12 +307,12 @@ const DEADLINE_EXAMPLES = ["document deadline", "fire a due deadline"] as const;
 describe("FSM-27 R13: each docs block of deadlines equals its example source", async () => {
   const ex = await import("../../docs/examples/document-deadline.js");
 
-  it("FSM-27 AC19.deadlines: each deadline example has one block equal to its one region", () => {
+  it("FSM-27 AC19.3: each deadline example has one block equal to its one region", () => {
     const deadlineSource = readFileSync(join(ROOT, DEADLINE_FILE), "utf8");
     expect(compareExamples(deadlineSource, docs, DEADLINE_EXAMPLES)).toEqual([]);
   });
 
-  it("FSM-27 AC19.deadlines: of, due and the fired deadline give the values the docs print", () => {
+  it("FSM-27 AC19.3: of, due and the fired deadline give the values the docs print", () => {
     expect(ex.draftDeadline).toEqual({ after: 604_800_000, send: "EXPIRE" });
     expect(ex.notYet).toBeUndefined();
     expect(ex.expire).toBe("EXPIRE");
@@ -344,7 +344,7 @@ const EXAMPLE_APIS: Record<string, readonly RegExp[]> = {
 
 describe("FSM-27 R13: every new API has a worked example", () => {
   for (const [file, apis] of Object.entries(EXAMPLE_APIS)) {
-    it(`FSM-27 AC19: the regions of ${file} call each of its APIs, and the docs link the file`, () => {
+    it(`FSM-27 AC19.${Object.keys(EXAMPLE_APIS).indexOf(file) + 1}: the regions of ${file} call each of its APIs, and the docs link the file`, () => {
       const { regions, problems } = readRegions(readFileSync(join(ROOT, file), "utf8"));
       expect(problems).toEqual([]);
       const text = [...regions.values()].flat().join("\n");

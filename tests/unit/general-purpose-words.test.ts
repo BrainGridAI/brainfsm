@@ -385,12 +385,12 @@ const FSM27_CREATED = [
 ];
 
 describe("FSM-27 R12: the word guard covers the new files and every extension", () => {
-  it("FSM-27 AC18.1: src/flow/index.ts and docs/examples/payment-retry.ts pass as shipped", () => {
-    const tree = readGuardedTree();
-    for (const rel of ["src/flow/index.ts", "docs/examples/payment-retry.ts"]) {
+  (["src/flow/index.ts", "docs/examples/payment-retry.ts"] as const).forEach((rel, i) => {
+    it(`FSM-27 AC18.${i + 1}: ${rel} passes as shipped`, () => {
+      const tree = readGuardedTree();
       expect(tree.has(rel), rel).toBe(true);
       expect(findHostWords(new Map([[rel, tree.get(rel) ?? ""]]), ALLOW)).toEqual([]);
-    }
+    });
   });
 
   const withTempFile = (rel: string, text: string) => {
@@ -404,17 +404,17 @@ describe("FSM-27 R12: the word guard covers the new files and every extension", 
     }
   };
 
-  it('FSM-27 AC18.2: a temporary docs/notes.txt with "each kit sends" fails, naming the file and "kit"', () => {
+  it('FSM-27 AC18.3: a temporary docs/notes.txt with "each kit sends" fails, naming the file and "kit"', () => {
     expect(withTempFile("docs/notes.txt", "each kit sends\n")).toEqual(['docs/notes.txt:1: "kit"']);
   });
 
-  it('FSM-27 AC18.3: a temporary docs/notes.weird-ext with "a merge of rows" fails, naming the file and "merge"', () => {
+  it('FSM-27 AC18.4: a temporary docs/notes.weird-ext with "a merge of rows" fails, naming the file and "merge"', () => {
     expect(withTempFile("docs/notes.weird-ext", "a merge of rows\n")).toEqual([
       'docs/notes.weird-ext:1: "merge"',
     ]);
   });
 
-  it("FSM-27 AC18.4: each file this plan created is read by the guard, and passes", () => {
+  it("FSM-27 AC18.5: each file this plan created is read by the guard, and passes", () => {
     const tree = readGuardedTree();
     for (const rel of FSM27_CREATED) {
       expect(tree.has(rel), rel).toBe(true);
@@ -422,7 +422,7 @@ describe("FSM-27 R12: the word guard covers the new files and every extension", 
     }
   });
 
-  it('FSM-27 AC18.5: docs/examples/order-cancel-all.ts plus "the kit" fails, naming "kit" only', () => {
+  it('FSM-27 AC18.6: docs/examples/order-cancel-all.ts plus "the kit" fails, naming "kit" only', () => {
     const rel = "docs/examples/order-cancel-all.ts";
     const tree = readGuardedTree();
     const before = tree.get(rel) ?? "";

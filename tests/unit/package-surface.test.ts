@@ -91,13 +91,13 @@ const specifiersOf = (file: string) => {
 };
 
 describe("FSM-27 R14: no dependency or option exists for one host only", () => {
-  it("FSM-27 AC20.0: the host word list reads from the word guard", () => {
+  it("FSM-27 AC20: the host word list reads from the word guard", () => {
     expect(K3.length).toBeGreaterThanOrEqual(15);
     expect(K3.every((w) => K3_RE.test(w))).toBe(true);
     expect(K3_RE.test("lint-staged")).toBe(false);
   });
 
-  it("FSM-27 AC20.1: dependencies is empty, and no dependency list names a host package", () => {
+  it("FSM-27 AC20: dependencies is empty, and no dependency list names a host package", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
       string,
       Record<string, string> | undefined
@@ -117,7 +117,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     }
   });
 
-  it("FSM-27 AC20.2: every import in src/ resolves inside src/, a node: module of testing, or the typescript peer", () => {
+  it("FSM-27 AC20: every import in src/ resolves inside src/, a node: module of testing, or the typescript peer", () => {
     const srcDir = join(ROOT, "src");
     const problems: string[] = [];
     const requireFiles: string[] = [];
@@ -143,7 +143,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(requireFiles).toEqual(["src/testing/scanner-ts-erase.ts: createRequire,req"]);
   });
 
-  it("FSM-27 AC20.3: the package exports and each entrypoint's runtime API equal Contracts plus 0.2.0", async () => {
+  it("FSM-27 AC20: the package exports and each entrypoint's runtime API equal Contracts plus 0.2.0", async () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       exports: Record<string, unknown>;
     };
@@ -205,7 +205,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     }
   });
 
-  it("FSM-27 AC20.4: the flow entrypoint's types are the ones of Contracts, with no host option", () => {
+  it("FSM-27 AC20: the flow entrypoint's types are the ones of Contracts, with no host option", () => {
     const dts = readFileSync(join(ROOT, "dist", "flow", "index.d.mts"), "utf8");
     const types = [...dts.matchAll(/export type \{([^}]+)\}/g)]
       .flatMap((m) => (m[1] as string).split(","))
