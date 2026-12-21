@@ -254,8 +254,9 @@ If the item at an index is a hole or an accessor, or is not a plain object (prot
 `event` is absent or not a string, or a proxy trap throws while the app reads the entry, then the
 app must stop there with the replay failure `INVALID_ENTRY` at that position, and run no getter of
 the caller's.
-If the machine was not made by `defineMachine`, or reading the list's `length` throws, then
-`replay` must throw a `TypeError`.
+If the machine was not made by `defineMachine`, `start` is not a plain object whose `state` and
+`ctx` are own data properties, or reading the list's `length` throws, then `replay` must throw a
+`TypeError`, and run no getter of the caller's.
 If the start state is not declared, then the app must return `UNKNOWN_STATE` at position 0, even
 for an empty list, with `event` `undefined`. The type of a replay `failure` must be the machine's
 `TransitionFailure`, or `{ ok: false, reason: "INVALID_ENTRY" | "UNKNOWN_STATE", event: undefined }`.
@@ -298,6 +299,7 @@ Scenario Outline: A replay refuses a bad start or a bad list
     | state "ARCHIVED", ctx {}                  | []                         | ok false, at 0, failure UNKNOWN_STATE, event undefined |
     | state "PENDING", ctx { attempts: 0 }      | "DECLINE"                  | TypeError                                |
     | state "PENDING", with { transition() {} } as the machine | []          | TypeError                                |
+    | a start whose ctx is a getter             | []                         | TypeError, the getter ran 0 times        |
     | state "PENDING", ctx { attempts: 0 }      | 100,000 DECLINE entries on a machine whose DECLINE always loops with attempts + 1 | ok, ctx { attempts: 100000 }, 100,000 steps, no stack overflow |
 ```
 
@@ -472,7 +474,7 @@ Scenario Outline: The host fires the due event through the runner
   Given the host observed "kernos:pay-1" in "PENDING" at token 3, entered at 0
   And the row "kernos:pay-1" is now <now>
   And the row "rival:pay-1" is in "PENDING"
-  When the host calls due("PENDING", 0, 1800000) and dispatches its event on "kernos:pay-1" with isOwned that wants token 3
+  When the host calls due("PENDING", 0, 1800000) and dispatches its event on "kernos:pay-1" with maxAttempts 2 and isOwned that wants token 3
   Then the result is <result>
   And the row "kernos:pay-1" is in <after>
   And the row "rival:pay-1" is still in "PENDING"
@@ -582,7 +584,7 @@ Scenario: A machine with no update gives the 0.2.0 results
   Given the fixture results-0.2.0.json, recorded from the 0.2.0 build at 274c737 for the machines of legacy-transitions-0.1.1.json, of the 0.2.0 worked example and the payment machine with its updates removed: each call's result, each thrown error as its class name, code, message and own fields, each runner result, log record, dispatchOrThrow error and compareAndSet input of the runner calls of tests/integration/runner-diagnostics.test.ts, toMermaid text and inspectGraph edges; an error is encoded as its class name, code, message and own enumerable fields except stack, and undefined as the marker {"$undefined": true}
   When the developer runs every call on this tree
   Then each core result and error deep-equals the recorded 0.2.0 value, with no nextCtx key
-  And each runner result and compareAndSet input equals the recorded value plus nextCtx, and each log record equals the recorded one
+  And each runner success and compareAndSet input equals the recorded value plus nextCtx, each runner failure and dispatchOrThrow error equals the recorded value with no nextCtx, and each log record equals the recorded one
   And toMermaid and inspectGraph print the recorded text and edges, and the payment machine with its updates prints the text of the payment machine without them
 ```
 
@@ -984,14 +986,14 @@ Nico's approval.
 modify: `src/core/machine.ts`, `src/core/types.ts`, `src/core/errors.ts`, `src/index.ts`,
 `src/runner/index.ts`, `package.json`, `tsconfig.build.json`, `scripts/build.mjs`, `CLAUDE.md`,
 `.braingrid/surfaces.md`, `README.md`, `docs/api.md`, `docs/adapters.md`,
-`docs/architecture.md`, `tests/unit/package-and-docs.test.ts`,
+`docs/architecture.md`, `docs/comparison.md`, `tests/unit/package-and-docs.test.ts`,
 `tests/unit/general-purpose-words.test.ts`, `tests/unit/docs-examples.test.ts`,
 `tests/unit/core-machine.test.ts`, `tests/unit/transition-diagnostics.test.ts`,
 `docs/examples/order-workflow.ts`
 
 create: `src/flow/index.ts`, `src/flow/replay.ts`, `src/flow/all.ts`, `src/flow/deadlines.ts`,
 `tests/unit/context-update.test.ts`, `tests/unit/flow-replay.test.ts`,
-`tests/unit/flow-all.test.ts`, `tests/unit/flow-deadlines.test.ts`,
+`tests/unit/flow-all.test.ts`, `tests/unit/flow-deadlines.test.ts`, `tests/unit/package-surface.test.ts`,
 `tests/integration/runner-context-update.test.ts`, `tests/unit/context-update-types.test.ts`,
 `tests/fixtures/results-0.2.0.json`, `docs/examples/payment-retry.ts`,
 `docs/examples/order-cancel-all.ts`, `docs/examples/document-deadline.ts`,
