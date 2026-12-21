@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -124,21 +125,46 @@ const coreRecord = (m: AnyMachine) => ({
   graph: run(() => inspectGraph(m)),
 });
 
+/**
+ * Runs each call in record mode and returns a problem for each call that did not throw its
+ * message, or that changed `file`. It compares the file after each call and restores it only at
+ * the end, so a recorder that writes and then throws the expected error is still caught (FND6).
+ */
+const recordingProblemsOf = (
+  file: string,
+  calls: ReadonlyArray<readonly [string, () => unknown, string]>,
+): string[] => {
+  const before = readFileSync(file, "utf8");
+  const problems: string[] = [];
+  vi.stubEnv("BRAINFSM_RECORD", "1");
+  try {
+    for (const [label, call, message] of calls) {
+      try {
+        call();
+        problems.push(`${label}: no error`);
+      } catch (e) {
+        if (!String((e as Error).message).includes(message)) problems.push(`${label}: ${e}`);
+      }
+      if (readFileSync(file, "utf8") !== before) problems.push(`${label}: changed the file`);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    if (readFileSync(file, "utf8") !== before) writeFileSync(file, before);
+  }
+  return problems;
+};
+
 describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () => {
   it("FSM-27 AC16: record mode refuses a tree that is not 0.2.0, and leaves the recording as it is (FND4)", () => {
     const file = join(ROOT, "tests", "fixtures", "results-0.2.0.json");
     const before = readFileSync(file, "utf8");
-    vi.stubEnv("BRAINFSM_RECORD", "1");
-    // Each refused call is checked, then the recording is compared, and only then restored: a
-    // recorder that writes and then throws the expected error still fails this test (FND6).
-    let after = before;
-    try {
-      // The version comes from this tree's package.json, which names a version after 0.2.0.
-      const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
-        version: string;
-      };
-      expect(version).not.toBe("0.2.0");
-      const calls: Array<[string, () => unknown, string]> = [
+    // The version comes from this tree's package.json, which names a version after 0.2.0.
+    const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      version: string;
+    };
+    expect(version).not.toBe("0.2.0");
+    expect(
+      recordingProblemsOf(file, [
         [
           "core",
           () => fixtureSection("core", []),
@@ -152,19 +178,33 @@ describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () =>
           () => (fixtureSection as (...args: unknown[]) => unknown)("core", [], "0.2.0"),
           "only on the 0.2.0 tree",
         ],
-      ];
-      for (const [label, call, message] of calls) {
-        expect(call, label).toThrowError(message);
-        after = readFileSync(file, "utf8");
-        expect(after === before, `${label} left the recording as it was`).toBe(true);
-      }
-    } finally {
-      vi.unstubAllEnvs();
-      if (readFileSync(file, "utf8") !== before) writeFileSync(file, before);
-    }
-    expect(after === before).toBe(true);
+      ]),
+    ).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe(before);
     // With record mode off, the recording is read on any tree.
     expect(fixtureSection("core", [])).toBeDefined();
+  });
+
+  it("FSM-27 AC16: the refusal check catches a recorder that writes and then throws the expected error (FND6)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "brainfsm-recording-"));
+    const file = join(dir, "results.json");
+    writeFileSync(file, "{}\n");
+    try {
+      const writesThenThrows = () => {
+        writeFileSync(file, '{"core":[]}\n');
+        throw new Error("only on the 0.2.0 tree");
+      };
+      expect(
+        recordingProblemsOf(file, [["bad", writesThenThrows, "only on the 0.2.0 tree"]]),
+      ).toEqual(["bad: changed the file"]);
+      // The check restores the file after it has compared it.
+      expect(readFileSync(file, "utf8")).toBe("{}\n");
+      expect(recordingProblemsOf(file, [["silent", () => undefined, "x"]])).toEqual([
+        "silent: no error",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("FSM-27 AC16: each core result, error, diagram and graph equals the 0.2.0 recording", () => {
