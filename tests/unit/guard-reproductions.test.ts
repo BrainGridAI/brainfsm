@@ -93,21 +93,33 @@ describe("the guard tests refuse what they guard against", () => {
     }
   }, 180_000);
 
-  it("FSM-27 AC20: the import guard refuses the pinned createRequire escape moved to an object property", () => {
+  it("FSM-27 AC20: the import guard refuses the pinned createRequire escape sent to another target", () => {
     const file = "tests/unit/package-surface.test.ts";
     const name = "every import in src/ resolves inside src/";
-    // FND12: the escape still reaches the same function, and a second loader calls it too.
-    const status = runInCopy(file, name, (dir) => {
-      replaceOnce(
-        join(dir, "src", "testing", "correlate-scanner.ts"),
-        "  registerTypeScriptSearchDir(rootReal, createRequire);",
-        [
-          "  const loaders = { make: createRequire };",
-          "  registerTypeScriptSearchDir(rootReal, loaders.make);",
-          '  loaders.make(rootReal + "/probe.cjs")("left-pad");',
-        ].join("\n"),
-      );
-    });
-    expect(status).toBe(1);
-  }, 120_000);
+    const pinned = "  registerTypeScriptSearchDir(rootReal, createRequire);";
+    const plants = [
+      // FND12: the escape moves to an object property, and a second loader calls it.
+      [
+        "  const loaders = { make: createRequire };",
+        "  registerTypeScriptSearchDir(rootReal, loaders.make);",
+        '  loaders.make(rootReal + "/probe.cjs")("left-pad");',
+      ],
+      // FND13: a method with the pinned name receives the escape and loads another package.
+      [
+        "  const hooks = {",
+        "    registerTypeScriptSearchDir(dir: string, make: (path: string) => (id: string) => unknown) {",
+        "      registerTypeScriptSearchDir(dir, make);",
+        '      make(dir + "/probe.cjs")("left-pad");',
+        "    },",
+        "  };",
+        "  hooks.registerTypeScriptSearchDir(rootReal, createRequire);",
+      ],
+    ];
+    for (const plant of plants) {
+      const status = runInCopy(file, name, (dir) => {
+        replaceOnce(join(dir, "src", "testing", "correlate-scanner.ts"), pinned, plant.join("\n"));
+      });
+      expect([plant[0], status]).toEqual([plant[0], 1]);
+    }
+  }, 180_000);
 });

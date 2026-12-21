@@ -214,6 +214,47 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
     // a class `extends` expression (FND61) and an instantiation expression (FND62) included.
     return false;
   };
+  // The callee an escape goes to (FND13). A plain name says where it comes from: `from <module>`
+  // when an import binds it and no other declaration in the file reuses the name, `(local)` when
+  // the file declares it, and the bare name for a global. Any other callee is its whole text, so
+  // a method with the same name as the pinned function does not match it.
+  const DECLARES = [
+    ts.isVariableDeclaration,
+    ts.isBindingElement,
+    ts.isParameter,
+    ts.isFunctionDeclaration,
+    ts.isFunctionExpression,
+    ts.isClassDeclaration,
+    ts.isClassExpression,
+    ts.isImportSpecifier,
+    ts.isImportClause,
+    ts.isNamespaceImport,
+  ];
+  const declarationsOf = (text: string) => {
+    const found: ts.Node[] = [];
+    const visit = (n: ts.Node) => {
+      const name = (n as { name?: ts.Node }).name;
+      if (name && ts.isIdentifier(name) && name.text === text && DECLARES.some((is) => is(n))) {
+        found.push(n);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return found;
+  };
+  const calleeOf = (e: ts.Expression): string => {
+    if (!ts.isIdentifier(e)) return e.getText(sf).replace(/\s+/g, " ");
+    const found = declarationsOf(e.text);
+    if (found.length === 0) return e.text;
+    const [only] = found;
+    if (found.length === 1 && only && ts.isImportSpecifier(only) && !only.isTypeOnly) {
+      const decl = only.parent.parent.parent;
+      if (!decl.importClause?.isTypeOnly && ts.isStringLiteral(decl.moduleSpecifier)) {
+        return `${e.text} from ${decl.moduleSpecifier.text}`;
+      }
+    }
+    return `${e.text} (local)`;
+  };
   const escapes = (node: ts.Node) => {
     if (
       ts.isIdentifier(node) &&
@@ -236,7 +277,7 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
       const call = arg.parent;
       const callee =
         ts.isCallExpression(call) && call.arguments.some((a) => a === arg)
-          ? nameOf(call.expression)
+          ? calleeOf(call.expression)
           : "";
       requireCalls.push(callee ? `${node.text}<escaped to ${callee}>` : `${node.text}<escaped>`);
     }

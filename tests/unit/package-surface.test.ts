@@ -195,7 +195,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     // The one require alias: the scanner loads the optional typescript peer through createRequire.
     // The one escape: the directory scan hands Node's createRequire to the typescript loader.
     expect(requireFiles).toEqual([
-      "src/testing/correlate-scanner.ts: createRequire<escaped to registerTypeScriptSearchDir>",
+      "src/testing/correlate-scanner.ts: createRequire<escaped to registerTypeScriptSearchDir from ./scanner-ts-erase.js>",
       'src/testing/scanner-ts-erase.ts: createRequire(),req("typescript")',
     ]);
   });
@@ -244,7 +244,18 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       'req("typescript")',
       "req<escaped to reg>",
     ]);
-    expect(calls(`${req} api.reg(1, req);`)).toContain("req<escaped to reg>");
+    expect(calls(`${req} api.reg(1, req);`)).toContain("req<escaped to api.reg>");
+    // FND13: a method with the pinned name, or a local function that shadows the import, is a
+    // different callee from the imported function.
+    const imp = 'import { reg } from "./reg.js";';
+    expect(calls(`${imp} ${req} reg(req);`)).toContain("req<escaped to reg from ./reg.js>");
+    expect(calls(`${imp} ${req} const hooks = { reg }; hooks.reg(req);`)).toContain(
+      "req<escaped to hooks.reg>",
+    );
+    expect(calls(`${imp} ${req} function f(reg) { reg(req); }`)).toContain(
+      "req<escaped to reg (local)>",
+    );
+    expect(calls(`${req} function reg() {} reg(req);`)).toContain("req<escaped to reg (local)>");
     expect(calls(`${req} reg((req as never)!);`)).toContain("req<escaped to reg>");
     expect(calls(`${req} function get() { return req; }`)).toContain("req<escaped>");
     expect(calls(`${req} const list = [req];`)).toContain("req<escaped>");
