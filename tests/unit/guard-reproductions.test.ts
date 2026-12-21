@@ -1,0 +1,88 @@
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+
+/**
+ * Runs one test of one test file in a copy of this tree, after `plant` changes the copy. The copy
+ * links `node_modules` and `dist` and leaves out dot folders. Returns the exit code of vitest, so
+ * a guard test that refuses the planted input returns 1 and one that misses it returns 0.
+ */
+const runInCopy = (file: string, name: string, plant: (dir: string) => void): number | null => {
+  const dir = mkdtempSync(join(tmpdir(), "brainfsm-copy-"));
+  try {
+    for (const entry of readdirSync(ROOT)) {
+      if (entry.startsWith(".")) continue;
+      if (entry === "node_modules" || entry === "dist") {
+        symlinkSync(join(ROOT, entry), join(dir, entry));
+      } else {
+        cpSync(join(ROOT, entry), join(dir, entry), { recursive: true });
+      }
+    }
+    plant(dir);
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("VITEST")),
+    );
+    const run = spawnSync(
+      process.execPath,
+      [join(dir, "node_modules", "vitest", "vitest.mjs"), "run", file, "-t", name],
+      { cwd: dir, encoding: "utf8", env },
+    );
+    return run.status;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+/** Replaces the one occurrence of `from` in a file of the copy. */
+const replaceOnce = (path: string, from: string, to: string) => {
+  const text = readFileSync(path, "utf8");
+  expect(text.split(from).length - 1).toBe(1);
+  writeFileSync(path, text.replace(from, to));
+};
+
+describe("the guard tests refuse what they guard against", () => {
+  it("FSM-10 AC25: the dependency guard refuses a host name inside a longer name and in an alias target", () => {
+    const file = "tests/unit/package-and-docs.test.ts";
+    const name = "dependencies is empty and no dependency name or alias target names a host tool";
+    expect(runInCopy(file, name, () => {})).toBe(0);
+    for (const [dep, spec] of [
+      ["skillsrunner", "1.0.0"],
+      ["left-pad", "npm:skillsrunner@1.0.0"],
+    ]) {
+      const status = runInCopy(file, name, (dir) => {
+        const path = join(dir, "package.json");
+        const pkg = JSON.parse(readFileSync(path, "utf8")) as {
+          devDependencies?: Record<string, string>;
+        };
+        pkg.devDependencies = { ...pkg.devDependencies, [dep as string]: spec as string };
+        writeFileSync(path, JSON.stringify(pkg, null, 2));
+      });
+      expect([dep, spec, status]).toEqual([dep, spec, 1]);
+    }
+  }, 120_000);
+
+  it("FSM-27 AC20: the import guard refuses a require alias that a src/ file exports", () => {
+    const file = "tests/unit/package-surface.test.ts";
+    const name = "every import in src/ resolves inside src/";
+    expect(runInCopy(file, name, () => {})).toBe(0);
+    const status = runInCopy(file, name, (dir) => {
+      const path = join(dir, "src", "testing", "scanner-ts-erase.ts");
+      const anchor = "      const mod = req(";
+      replaceOnce(path, anchor, `      exportedLoad = req;\n${anchor}`);
+      writeFileSync(path, `${readFileSync(path, "utf8")}\nexport let exportedLoad: unknown;\n`);
+    });
+    expect(status).toBe(1);
+  }, 120_000);
+});

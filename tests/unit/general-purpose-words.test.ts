@@ -40,6 +40,7 @@ const GUARDED_FILES = [
   "tests/integration/runner-context-update.test.ts",
   "tests/support/results-recorder.ts",
   "tests/support/require-scan.ts",
+  "tests/unit/guard-reproductions.test.ts",
   "tests/unit/flow-replay.test.ts",
   "tests/unit/context-update-types.test.ts",
   "tests/unit/flow-all.test.ts",
