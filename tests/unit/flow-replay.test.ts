@@ -312,9 +312,9 @@ describe("FSM-27 R4: a replay refuses a bad start or a bad list", () => {
 
   it("FSM-27 AC7: a list whose length throws, and a start that is not a plain object, are TypeErrors", () => {
     const list = new Proxy([], {
-      get(target, key, receiver) {
+      getOwnPropertyDescriptor(target, key) {
         if (key === "length") throw new Error("length");
-        return Reflect.get(target, key, receiver);
+        return Reflect.getOwnPropertyDescriptor(target, key);
       },
     });
     expect(() => replayRaw(list)).toThrowError(TypeError);
@@ -349,5 +349,39 @@ describe("FSM-27 RR1 fixes: replay reads only an own nextCtx", () => {
     } finally {
       delete (Object.prototype as { nextCtx?: unknown }).nextCtx;
     }
+  });
+});
+
+describe("FSM-27 RR2 fixes: replay reads the list length as an own number", () => {
+  it("FSM-27 AC7.6: a proxy whose length is an object with a valueOf getter runs no caller code (FND33)", () => {
+    let calls = 0;
+    const lying = {
+      get valueOf() {
+        calls += 1;
+        return () => 0;
+      },
+    };
+    const list = new Proxy([{ event: "DECLINE" }], {
+      get: (target, key, receiver) =>
+        key === "length" ? lying : Reflect.get(target, key, receiver),
+    });
+    const result = replayRaw(list);
+    expect(calls).toBe(0);
+    expect(result).toMatchObject({ ok: true });
+    expect(result.steps).toHaveLength(1);
+  });
+
+  it("FSM-27 AC7.6: a length whose valueOf throws does not escape replay (FND33)", () => {
+    const list = new Proxy([{ event: "DECLINE" }], {
+      get: (target, key, receiver) =>
+        key === "length"
+          ? {
+              valueOf() {
+                throw new Error("caller code ran");
+              },
+            }
+          : Reflect.get(target, key, receiver),
+    });
+    expect(() => replayRaw(list)).not.toThrow();
   });
 });

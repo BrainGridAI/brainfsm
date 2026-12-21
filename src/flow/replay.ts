@@ -90,7 +90,7 @@ const isPlain = (v: unknown): v is object => {
  * Runs only guards and updates: no effect handler, no `correlate`, no logger and no clock.
  *
  * @throws TypeError when the machine was not made by `defineMachine`, `start` is not a plain
- * object with own data `state` and `ctx`, or `entries` is not an array whose `length` reads.
+ * object with own data `state` and `ctx`, or `entries` is not an array with an own data `length`.
  */
 export function replay<M extends AnyMachine>(
   machine: M,
@@ -118,7 +118,10 @@ export function replay<M extends AnyMachine>(
   }
   try {
     if (!Array.isArray(entries)) throw 0;
-    length = entries.length;
+    // The own length, read as data: a `length` get through a proxy can run caller code.
+    const n = ownData(entries, "length")?.value;
+    if (!Number.isSafeInteger(n) || n < 0) throw 0;
+    length = n;
   } catch {
     throw new TypeError("replay needs an array of entries");
   }
