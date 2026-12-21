@@ -480,6 +480,9 @@ checked after a refusal. An empty list gives `ok` with no results.
 
 `transitionAll` writes nothing. Write every success in one transaction of your own store, with a
 version check on each row, so a row that changed after the check rolls the transaction back.
+When a success has `nextCtx` (its branch has an `update`), write `success.nextCtx` as the new
+context of that row, `null` included. A success with no `nextCtx` keeps the context you read:
+unlike the runner's `input.nextCtx`, it is absent when the branch has no `update`.
 A list that is not an array, an item not made by `subject`, a hole, a getter, or two subjects
 with the same `key` throws `TypeError` before any guard runs. `subject` throws `TypeError` for a
 machine not made by `defineMachine` or a `key` that is not a string. A subject whose machine does
@@ -549,7 +552,9 @@ export function cancelOrder(
     checked.results.forEach((success, i) => {
       const row = read[i] as StoredRow;
       hooks.beforeWrite?.(row);
-      write({ ...row, status: success.to, version: row.version + 1 }, row.version);
+      // A branch with an `update` gives `nextCtx` (it may be null): write it as the new context.
+      const ctx = Object.hasOwn(success, "nextCtx") ? { ctx: success.nextCtx } : {};
+      write({ ...row, ...ctx, status: success.to, version: row.version + 1 }, row.version);
     });
   });
   return checked; // { ok: true, results: [one success per row] }

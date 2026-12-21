@@ -443,6 +443,21 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     const section = readme.slice(start, readme.indexOf("\n## ", start + 1)).replace(/\s+/g, " ");
     expect(section).toContain("`[machine.name, key, token, intent.id]`");
     expect(section).toContain("keep the 0.2.x key `[key, token, intent.id]`");
+    // The changelog entry and Pattern 5 of the adapters guide say it too.
+    const entry = readFileSync(
+      join(
+        ROOT,
+        "changelog",
+        "entries",
+        "2026-12-21-01-context-updates-replay-all-or-none-deadlines.ts",
+      ),
+      "utf8",
+    );
+    expect(entry).toContain("keeps its 0.2.x key `[key, token, intent.id]`");
+    const adapters = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    const p5 = adapters.indexOf("## Pattern 5");
+    const pattern5 = adapters.slice(p5, adapters.indexOf("\n## ", p5 + 1));
+    expect(pattern5).toContain("keeps its 0.2.x key `[key, token, intent.id]`");
   });
 
   it("FSM-27 AC19: the all-or-none pattern writes nextCtx when a success has one (FND54)", async () => {
@@ -450,27 +465,42 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     const start = adapters.indexOf("### All or none with `transitionAll`");
     const section = adapters.slice(start, adapters.indexOf("\n## ", start)).replace(/\s+/g, " ");
     expect(section).toContain("write `success.nextCtx` as the new context");
+    expect(section).toContain("a `null` next context is written as `null`");
+    const api = readFileSync(join(ROOT, "docs", "api.md"), "utf8").replace(/\s+/g, " ");
+    expect(api).toContain(
+      "write `success.nextCtx` as the new context of that row, `null` included",
+    );
+    const example = readFileSync(join(ROOT, "docs", "examples", "order-cancel-all.ts"), "utf8");
+    expect(example).toContain('Object.hasOwn(success, "nextCtx") ? { ctx: success.nextCtx } : {}');
     // The text holds for the API: a branch with an update gives nextCtx, one with none gives none.
     const { context, defineMachine } = await import("../../src/index.js");
     const { subject, transitionAll } = await import("../../src/flow/index.js");
     const m = defineMachine({
       name: "document",
-      context: context<{ closed?: boolean }>(),
+      context: context<{ closed?: boolean } | null>(),
       events: { CLOSE: null },
       initial: "OPEN",
       transitions: {
-        OPEN: { CLOSE: [{ to: "CLOSED", update: ({ ctx }) => ({ ...ctx, closed: true }) }] },
+        OPEN: {
+          CLOSE: [{ to: "CLOSED", update: ({ ctx }) => ({ ...(ctx ?? {}), closed: true }) }],
+        },
+        HELD: { CLOSE: [{ to: "CLOSED", update: () => null }] },
         DRAFT: { CLOSE: [{ to: "CLOSED" }] },
         CLOSED: {},
       },
     });
     const result = transitionAll(
-      [subject(m, "OPEN", {}, "d-1"), subject(m, "DRAFT", {}, "d-2")],
+      [
+        subject(m, "OPEN", {}, "d-1"),
+        subject(m, "DRAFT", {}, "d-2"),
+        subject(m, "HELD", {}, "d-3"),
+      ],
       "CLOSE",
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.results[0]).toMatchObject({ nextCtx: { closed: true } });
     expect(Object.hasOwn(result.results[1] as object, "nextCtx")).toBe(false);
+    expect(result.results[2]).toMatchObject({ nextCtx: null });
   });
 });

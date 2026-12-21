@@ -23,7 +23,7 @@ export default {
     },
     {
       title: "Key each outbox row on the machine name too",
-      body: "The docs now key an intent on `[machine.name, key, token, intent.id]`, so two machines that reach the same rule id at the same token never share a key.",
+      body: "The docs now key an intent on `[machine.name, key, token, intent.id]`, so two machines that reach the same rule id at the same token never share a key. An effect that a 0.2.x worker sent before the upgrade keeps its 0.2.x key `[key, token, intent.id]`: store which key form each receipt used, so a retry after the upgrade is not delivered twice.",
     },
     {
       title: "Bundle",

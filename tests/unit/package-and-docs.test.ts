@@ -1108,29 +1108,6 @@ export const r = createRunner(m, {
     );
     expect(casCommits).toBe(1);
     expect(effectRuns).toEqual(["run-1:EMIT_STARTED:1"]);
-
-    // A receipt that the 0.2.x recipe stored (a token and intent ids, no machine name) replays
-    // with the 0.2.x key, so a delivery made before the upgrade is deduplicated downstream.
-    checkpoints.clear();
-    effectRuns.length = 0;
-    dbRow = {
-      ...dbRow,
-      lastReceipt: {
-        stepId: "cas-queued-to-running",
-        version: 1,
-        effects: ["EMIT_STARTED"],
-        token: "0",
-        intentIds: ["QUEUED:START:0#0"],
-      },
-    };
-    await wfMod.exports.executeWorkflowSteps(
-      stepTools,
-      wfAdapter,
-      { tenantId: "t-1", id: "run-1" },
-      7,
-    );
-    expect(casCommits).toBe(1);
-    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {

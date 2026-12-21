@@ -40,6 +40,8 @@ export interface StoredRow {
   readonly version: number;
   /** The order a line belongs to; absent on an order. */
   readonly orderId?: string;
+  /** The row's context, written from `nextCtx` when a branch has an `update`. */
+  readonly ctx?: unknown;
 }
 
 /** The key of a row: an injective encoding of the tenant and the id, never a joined string. */
@@ -128,7 +130,9 @@ export function cancelOrder(
     checked.results.forEach((success, i) => {
       const row = read[i] as StoredRow;
       hooks.beforeWrite?.(row);
-      write({ ...row, status: success.to, version: row.version + 1 }, row.version);
+      // A branch with an `update` gives `nextCtx` (it may be null): write it as the new context.
+      const ctx = Object.hasOwn(success, "nextCtx") ? { ctx: success.nextCtx } : {};
+      write({ ...row, ...ctx, status: success.to, version: row.version + 1 }, row.version);
     });
   });
   return checked; // { ok: true, results: [one success per row] }
