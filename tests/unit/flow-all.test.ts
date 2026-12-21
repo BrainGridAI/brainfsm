@@ -199,3 +199,23 @@ describe("FSM-27 RR1 fixes: a subject key is read as an own property only", () =
     }
   });
 });
+
+describe("FSM-27 RR2 fixes: transitionAll reads the list length as an own number", () => {
+  it("FSM-27 AC9.6: a proxy whose length is an object with a valueOf getter runs no caller code (FND33 sibling)", () => {
+    let calls = 0;
+    const lying = {
+      get valueOf() {
+        calls += 1;
+        return () => 0;
+      },
+    };
+    const made = subject(order, "OPEN", {}, "o-1");
+    const list = new Proxy([made], {
+      get: (target, key, receiver) =>
+        key === "length" ? lying : Reflect.get(target, key, receiver),
+    });
+    const result = transitionAll(list, "CANCEL");
+    expect(calls).toBe(0);
+    expect(result.ok).toBe(true);
+  });
+});

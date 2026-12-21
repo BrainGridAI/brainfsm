@@ -80,7 +80,9 @@ export function transitionAll(
   const list: Subject[] = [];
   try {
     if (!Array.isArray(subjects)) throw 0;
-    const length = subjects.length;
+    // The own length, read as data: a `length` get through a proxy can run caller code.
+    const length = gpd(subjects, "length")?.value;
+    if (!Number.isSafeInteger(length)) throw 0;
     const keys = new Set<string>();
     for (let i = 0; i < length; i++) {
       const d = gpd(subjects, i);
