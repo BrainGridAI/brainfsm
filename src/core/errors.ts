@@ -4,6 +4,7 @@ export type BrainFsmErrorCode =
   | "NO_TRANSITION"
   | "GUARD_BLOCKED"
   | "GUARD_FAULT"
+  | "UPDATE_FAULT"
   | "MISSING_PAYLOAD"
   | "UNKNOWN_STATE"
   | "UNKNOWN_EVENT"
@@ -135,6 +136,33 @@ export class GuardFaultError extends BrainFsmError<"GUARD_FAULT"> {
     const ev = s(event);
     const r = s(rule);
     super("GUARD_FAULT", `Guard fault "${r}" on "${ev}" from "${f}"`, machineName, cause);
+    this.from = f;
+    this.event = ev;
+    this.rule = r;
+    this.branch = branch;
+  }
+}
+
+/** An update threw, or returned `undefined` or a promise. `cause` holds the thrown value or a `TypeError`. */
+export class UpdateFaultError extends BrainFsmError<"UPDATE_FAULT"> {
+  /** Assigned by BrainFsmError constructor via `scope`. */
+  declare readonly machineName: string;
+  declare readonly from: string;
+  declare readonly event: string;
+  declare readonly rule: string;
+  declare readonly branch: number;
+  constructor(
+    machineName: string,
+    from: string,
+    event: string,
+    rule: string,
+    branch: number,
+    cause: unknown,
+  ) {
+    const f = s(from);
+    const ev = s(event);
+    const r = s(rule);
+    super("UPDATE_FAULT", `Update fault "${r}" on "${ev}" from "${f}"`, machineName, cause);
     this.from = f;
     this.event = ev;
     this.rule = r;

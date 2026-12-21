@@ -35,6 +35,10 @@ const GUARDED_FILES = [
   "tests/integration/runner-diagnostics.test.ts",
   "tests/unit/docs-examples.test.ts",
   "tests/fixtures/legacy-transitions-0.1.1.json",
+  "tests/unit/core-machine.test.ts",
+  "tests/unit/context-update.test.ts",
+  "tests/integration/runner-context-update.test.ts",
+  "tests/support/results-recorder.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -49,12 +53,14 @@ const textOf = (bytes: Uint8Array): string | null => {
 const PACKAGE_NAME_FILES = [
   "README.md",
   "changelog/entries/2026-12-06-01-define-verify-and-run-state-machines.ts",
+  "changelog/entries/2026-12-21-01-context-updates-replay-all-or-none-deadlines.ts",
   "docs/adapters.md",
   "docs/api.md",
   "docs/architecture.md",
   "docs/changelog.md",
   "docs/comparison.md",
   "docs/examples/order-workflow.ts",
+  "docs/examples/payment-retry.ts",
   "docs/testing.md",
   "src/testing/scanner-aliases.ts",
   "src/testing/scanner-rules.ts",

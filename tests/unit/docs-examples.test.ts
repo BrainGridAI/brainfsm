@@ -162,7 +162,7 @@ describe("FSM-10 R11: each docs example runs and gives the result the docs state
   });
 
   it("FSM-10 AC23.9: the outbox row key is the JSON array of the tuple", () => {
-    expect(ex.outboxKeys).toEqual(['["kernos","order-17","3","PLACED:PAY:card#0"]']);
+    expect(ex.outboxKeys).toEqual(['["order","kernos","order-17","3","PLACED:PAY:card#0"]']);
   });
 
   it("FSM-10 AC23.10: assert throws the four new error classes", () => {
@@ -198,5 +198,60 @@ describe("FSM-10 R11: each docs example runs and gives the result the docs state
       reason: "GUARD_BLOCKED",
       refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"],
     });
+  });
+});
+
+const PAYMENT_FILE = "docs/examples/payment-retry.ts";
+/** The worked examples of FSM-27 R13 for context updates, one per new API. */
+const PAYMENT_EXAMPLES = [
+  "payment machine",
+  "update and nextCtx",
+  "update faults",
+  "nextCtx in compareAndSet",
+] as const;
+
+describe("FSM-27 R13: each docs block of a context update equals its example source", () => {
+  it("FSM-27 AC19.update: each payment example has one block equal to its one region", () => {
+    const paymentSource = readFileSync(join(ROOT, PAYMENT_FILE), "utf8");
+    expect(compareExamples(paymentSource, docs, PAYMENT_EXAMPLES)).toEqual([]);
+  });
+});
+
+describe("FSM-27 R13: each payment example runs and gives the result the docs state", async () => {
+  const ex = await import("../../docs/examples/payment-retry.js");
+
+  it("FSM-27 AC19.update: DECLINE retries with nextCtx { attempts: 1, amount: 0 }", () => {
+    expect(ex.retried).toMatchObject({
+      ok: true,
+      to: "PENDING",
+      rule: "PENDING:DECLINE:retry",
+      nextCtx: { attempts: 1, amount: 0 },
+    });
+    expect(ex.gaveUp).toMatchObject({ ok: true, to: "FAILED", rule: "PENDING:DECLINE:give-up" });
+    expect("nextCtx" in ex.gaveUp).toBe(false);
+  });
+
+  it("FSM-27 AC19.update: an update that throws is UPDATE_FAULT, and assert throws UpdateFaultError", () => {
+    expect(ex.updateFault).toMatchObject({
+      ok: false,
+      reason: "UPDATE_FAULT",
+      rule: "PENDING:DECLINE:retry",
+      branch: 0,
+    });
+    const cause =
+      ex.updateFault.ok === false && ex.updateFault.reason === "UPDATE_FAULT"
+        ? ex.updateFault.cause
+        : null;
+    expect((cause as Error).message).toBe("rate service down");
+    expect(ex.assertThrew).toBe(true);
+  });
+
+  it("FSM-27 AC19.update: the adapter writes nextCtx, and dispatch returns it", () => {
+    expect(ex.authorized).toMatchObject({
+      ok: true,
+      to: "AUTHORIZED",
+      nextCtx: { attempts: 0, amount: 4200 },
+    });
+    expect(ex.storedPayment).toEqual({ attempts: 0, amount: 4200 });
   });
 });

@@ -12,6 +12,7 @@ import {
   TransitionConflictError,
   UnknownEventError,
   UnknownStateError,
+  UpdateFaultError,
 } from "../core/errors.js";
 import { q as silencePromise } from "../core/machine.js";
 import type {
@@ -44,6 +45,7 @@ export {
   TransitionConflictError,
   UnknownEventError,
   UnknownStateError,
+  UpdateFaultError,
 } from "../core/errors.js";
 
 export const MAX_RUNNER_ATTEMPTS = 16;
@@ -110,7 +112,13 @@ export interface BrainFsmAdapter<
      * the entity key, the replaced `token` and `intent.id`, with an injective encoding.
      */
     readonly intents: readonly EffectIntent<Effect>[];
+    /** The context the runner loaded. */
     readonly ctx: Ctx;
+    /**
+     * The context to store: the value the branch's `update` returned, or `ctx` itself when the
+     * branch has no `update`. An adapter that does not store it loses the update.
+     */
+    readonly nextCtx: Ctx;
     readonly payload: EventPayload<EventsMap, E>;
     readonly row: Row;
     readonly attempt: number;
@@ -171,6 +179,8 @@ export type EffectHandler<
   readonly to: State;
   readonly event: Event;
   readonly ctx: Ctx;
+  /** The committed next context (see `compareAndSet`'s `nextCtx`). */
+  readonly nextCtx: Ctx;
   readonly payload: EventPayload<EventsMap, Event>;
   readonly row: Row;
   readonly attempts: number;
@@ -239,6 +249,7 @@ export type DispatchSuccess<
   Event extends string,
   Effect extends string,
   Row,
+  Ctx = unknown,
 > = {
   readonly ok: true;
   readonly from: State;
@@ -252,6 +263,8 @@ export type DispatchSuccess<
   readonly row: Row;
   readonly attempts: number;
   readonly effectErrors: readonly EffectFailure<Effect>[];
+  /** The committed next context: the update's value, or the loaded context with no update. */
+  readonly nextCtx: Ctx;
 };
 
 export type DispatchFailureReason =
@@ -260,7 +273,8 @@ export type DispatchFailureReason =
   | "OWNERSHIP_LOST"
   | "NO_TRANSITION"
   | "GUARD_BLOCKED"
-  | "GUARD_FAULT";
+  | "GUARD_FAULT"
+  | "UPDATE_FAULT";
 
 export type DispatchFailure<State extends string, Event extends string> =
   | {
@@ -287,20 +301,24 @@ export type DispatchFailure<State extends string, Event extends string> =
     }
   | {
       readonly ok: false;
-      readonly reason: "GUARD_FAULT";
+      readonly reason: "GUARD_FAULT" | "UPDATE_FAULT";
       readonly from: State;
       readonly event: Event;
       readonly attempts: number;
       /** Rule id of the faulting branch. */
       readonly rule: string;
       readonly branch: number;
-      /** The thrown value, or a `TypeError` for a non-boolean guard result. */
+      /** The thrown value, or a `TypeError` for a non-boolean guard result or an invalid update. */
       readonly cause: unknown;
     };
 
-export type DispatchResult<State extends string, Event extends string, Effect extends string, Row> =
-  | DispatchSuccess<State, Event, Effect, Row>
-  | DispatchFailure<State, Event>;
+export type DispatchResult<
+  State extends string,
+  Event extends string,
+  Effect extends string,
+  Row,
+  Ctx = unknown,
+> = DispatchSuccess<State, Event, Effect, Row, Ctx> | DispatchFailure<State, Event>;
 
 export type DispatchOptionArgs<
   M extends AnyMachine,
@@ -339,7 +357,7 @@ export interface Runner<M extends AnyMachine, Key, Token, Row> {
     key: Key,
     event: E,
     ...options: DispatchOptionArgs<M, Token, Row, E, DeferRet>
-  ): Promise<DispatchResult<MachineState<M>, E, MachineEffect<M>, Row>>;
+  ): Promise<DispatchResult<MachineState<M>, E, MachineEffect<M>, Row, MachineCtx<M>>>;
   /**
    * Dispatches `event` and throws a typed `BrainFsmError` on failure or inline effect error.
    * When `deferEffects` is passed in `options`, `dispatchOrThrow` resolves with `effectErrors: []` once staged,
@@ -349,7 +367,7 @@ export interface Runner<M extends AnyMachine, Key, Token, Row> {
     key: Key,
     event: E,
     ...options: DispatchOptionArgs<M, Token, Row, E, DeferRet>
-  ): Promise<DispatchSuccess<MachineState<M>, E, MachineEffect<M>, Row>>;
+  ): Promise<DispatchSuccess<MachineState<M>, E, MachineEffect<M>, Row, MachineCtx<M>>>;
 }
 
 const toStr = Object.prototype.toString;
@@ -748,6 +766,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly event: Ev;
     readonly payloadVal: EventPayload<EventsMap, Ev>;
     readonly committedCtx: Ctx;
+    readonly committedNextCtx: Ctx;
     readonly committedRow: Row;
     readonly committedFrom: State;
     readonly committedTo: State;
@@ -757,12 +776,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly committedToken: Token | undefined;
     readonly committedAttempts: number;
     readonly deferEffects: ((runPostCommit: () => Promise<void>) => void) | undefined;
-  }): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
+  }): Promise<DispatchSuccess<State, Ev, Effect, Row, Ctx>> => {
     const {
       key,
       event,
       payloadVal,
       committedCtx,
+      committedNextCtx,
       committedRow,
       committedFrom,
       committedTo,
@@ -814,6 +834,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             to: committedTo,
             event,
             ctx: committedCtx,
+            nextCtx: committedNextCtx,
             payload: payloadVal as EventPayload<EventsMap, Event>,
             row: committedRow,
             attempts: committedAttempts,
@@ -841,7 +862,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     };
 
     if (deferEffects) {
-      const immediateResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
+      const immediateResult: DispatchSuccess<State, Ev, Effect, Row, Ctx> = freeze({
         ok: true as const,
         from: committedFrom,
         to: committedTo,
@@ -852,6 +873,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         row: committedRow,
         attempts: committedAttempts,
         effectErrors: EMPTY_FAILURES,
+        nextCtx: committedNextCtx,
       });
 
       // Explicit 4-phase lifecycle for synchronous deferEffects(runPostCommit) registration:
@@ -873,7 +895,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           emitCommittedLog();
           const failures = await runHandlers();
           if (failures.length > 0) {
-            const failedResult: DispatchSuccess<State, Ev, Effect, Row> = freeze({
+            const failedResult: DispatchSuccess<State, Ev, Effect, Row, Ctx> = freeze({
               ...immediateResult,
               effectErrors: freeze(failures),
             });
@@ -993,6 +1015,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       row: committedRow,
       attempts: committedAttempts,
       effectErrors: failures.length > 0 ? freeze(failures) : EMPTY_FAILURES,
+      nextCtx: committedNextCtx,
     });
   };
 
@@ -1001,7 +1024,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>,
   ): Promise<{
-    readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
+    readonly outcome: DispatchSuccess<State, Ev, Effect, Row, Ctx> | DispatchFailure<State, Ev>;
     readonly hasDeferEffects: boolean;
   }> => {
     const opts = optionArgs[0];
@@ -1092,9 +1115,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         if (evalRes.reason === "UNKNOWN_STATE") {
           throw new UnknownStateError(machineName, snapshot.state, event);
         }
-        if (evalRes.reason === "GUARD_FAULT") {
+        if (evalRes.reason === "GUARD_FAULT" || evalRes.reason === "UPDATE_FAULT") {
           const { rule, branch, cause } = evalRes;
-          logCorrelated("error", `[${machineName}] Transition guard fault`, snapshot.ctx, {
+          const what = evalRes.reason === "GUARD_FAULT" ? "guard" : "update";
+          logCorrelated("error", `[${machineName}] Transition ${what} fault`, snapshot.ctx, {
             from: snapshot.state,
             event,
             rule,
@@ -1129,6 +1153,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         throw new InvalidRunnerConfigError("machine must be created with defineMachine");
       }
 
+      // R3: the key test keeps a `null` next context; no update means the loaded context.
+      const nextCtx = ("nextCtx" in evalRes ? evalRes.nextCtx : snapshot.ctx) as Ctx;
       let casApplied = false;
       let casRow: Row = undefined as Row;
       let normalizedCasCurrent: LoadedSnapshot<State, Ctx, Token, Row> | null | undefined;
@@ -1142,6 +1168,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           effects: evalRes.effects,
           intents: evalRes.intents,
           ctx: snapshot.ctx,
+          nextCtx,
           payload: payloadVal,
           row: snapshot.row,
           attempt,
@@ -1198,6 +1225,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           event,
           payloadVal,
           committedCtx: snapshot.ctx,
+          committedNextCtx: nextCtx,
           committedRow: casRow,
           committedFrom: evalRes.from,
           committedTo: evalRes.to,
@@ -1296,7 +1324,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     key: Key,
     event: Ev,
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
-  ): Promise<DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>> => {
+  ): Promise<DispatchSuccess<State, Ev, Effect, Row, Ctx> | DispatchFailure<State, Ev>> => {
     const { outcome } = await dispatchCore(key, event, optionArgs);
     return outcome;
   };
@@ -1305,7 +1333,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     key: Key,
     event: Ev,
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
-  ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
+  ): Promise<DispatchSuccess<State, Ev, Effect, Row, Ctx>> => {
     const { outcome: res, hasDeferEffects } = await dispatchCore(key, event, optionArgs);
     if (res.ok) {
       if (!hasDeferEffects && res.effectErrors.length > 0) {
@@ -1327,6 +1355,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         throw new GuardBlockedError(machineName, res.from, event);
       case "GUARD_FAULT":
         throw new GuardFaultError(machineName, res.from, event, res.rule, res.branch, res.cause);
+      case "UPDATE_FAULT":
+        throw new UpdateFaultError(machineName, res.from, event, res.rule, res.branch, res.cause);
       default:
         throw new InvalidRunnerConfigError("machine must be created with defineMachine");
     }

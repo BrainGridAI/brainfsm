@@ -644,6 +644,21 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     readonly type = "SAVE";
   }
 
+  /**
+   * A branch whose `to` is a data property that a proxy computes on each descriptor read. FSM-27
+   * R11 refuses a getter on a branch field, so the read-order checks count descriptor reads.
+   */
+  const countedBranch = <T extends string>(next: () => T): { to: T } =>
+    new Proxy(
+      { to: "" as T },
+      {
+        getOwnPropertyDescriptor(target, key) {
+          if (key !== "to") return Reflect.getOwnPropertyDescriptor(target, key);
+          return { value: next(), writable: true, enumerable: true, configurable: true };
+        },
+      },
+    );
+
   /** The refusals of the plan's AC13 table, in its order: entry k is AC13.k. */
   const AC13_REFUSED: readonly string[] = [
     "{ data: {} }",
@@ -791,12 +806,10 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
       get GO() {
         onReads += 1;
         return [
-          {
-            get to(): "C" | "D" {
-              toReads += 1;
-              return toReads === 1 ? "C" : "D";
-            },
-          },
+          countedBranch<"C" | "D">(() => {
+            toReads += 1;
+            return toReads === 1 ? "C" : "D";
+          }),
         ];
       },
     };
@@ -816,13 +829,7 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
     let target: "B" | "A" = "B";
     const on = {
       get GO() {
-        return [
-          {
-            get to() {
-              return target;
-            },
-          },
-        ];
+        return [countedBranch(() => target)];
       },
       get STOP() {
         target = "A";
@@ -856,12 +863,10 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   it("FSM-10 AC13: a list that two events of one shared block name is read for each event, as in 0.1.x", () => {
     let reads = 0;
     const list = [
-      {
-        get to(): "B" | "C" {
-          reads += 1;
-          return reads === 1 ? "B" : "C";
-        },
-      },
+      countedBranch<"B" | "C">(() => {
+        reads += 1;
+        return reads === 1 ? "B" : "C";
+      }),
     ];
     const m = defineMachine({
       name: "probe",
@@ -893,12 +898,10 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   it("FSM-10 AC13: a list that an own cell and a shared block both name is read by each, as in 0.1.x", () => {
     let reads = 0;
     const list = [
-      {
-        get to(): "C" | "D" {
-          reads += 1;
-          return reads === 1 ? "C" : "D";
-        },
-      },
+      countedBranch<"C" | "D">(() => {
+        reads += 1;
+        return reads === 1 ? "C" : "D";
+      }),
     ];
     const m = defineMachine({
       name: "probe",
@@ -916,12 +919,10 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   it("FSM-10 AC13: own cells are read in the 0.1.x order, each list right after its event", () => {
     const log: string[] = [];
     const branch = (ev: string) => [
-      {
-        get to(): "B" {
-          log.push(`${ev}.to`);
-          return "B";
-        },
-      },
+      countedBranch<"B">(() => {
+        log.push(`${ev}.to`);
+        return "B";
+      }),
     ];
     const on = {
       get GO() {
@@ -945,12 +946,10 @@ describe("FSM-10 R5: an effect entry is checked at definition", () => {
   it("FSM-10 AC13: a branch list that two own cells name is read for each cell, as in 0.1.x", () => {
     let reads = 0;
     const list = [
-      {
-        get to(): "B" | "C" {
-          reads += 1;
-          return reads === 1 ? "B" : "C";
-        },
-      },
+      countedBranch<"B" | "C">(() => {
+        reads += 1;
+        return reads === 1 ? "B" : "C";
+      }),
     ];
     const m = defineMachine({
       name: "probe",

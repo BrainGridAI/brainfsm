@@ -6,6 +6,7 @@ import {
   NoTransitionError,
   UnknownEventError,
   UnknownStateError,
+  UpdateFaultError,
 } from "./errors.js";
 import type {
   ContextMarker,
@@ -152,6 +153,8 @@ interface CompiledBranch<State extends string, Event extends string, Ctx, Effect
     | ((input: { readonly ctx: Ctx; readonly event: Event; readonly payload: unknown }) => boolean)
     | null;
   readonly result: TransitionSuccess<State, Event, Effect>;
+  /** The branch's update, or null: it runs after a true guard, or at once with no guard. */
+  readonly update: CompiledBranch<State, Event, Ctx, Effect>["guard"];
 }
 
 export function defineMachine<
@@ -243,6 +246,7 @@ export function defineMachine<
       id: string | undefined,
       guard: CompiledBranch<State, Event, Ctx, Effect>["guard"],
       entries: readonly (readonly [type: Effect, data: unknown])[],
+      update: CompiledBranch<State, Event, Ctx, Effect>["update"],
     ];
     const parseBranches = (
       rawBranches: unknown,
@@ -256,24 +260,25 @@ export function defineMachine<
       const ids = new Set<string>();
       return branchSnap.map((rawBranch, branchIndex) => {
         const loc = `"${fromState}"."${eventName}"[${branchIndex}]`;
-        const toState = reqState(own(rawBranch, "to"), loc);
-        const idDesc = gpd(rawBranch, "id");
-        const id: unknown = idDesc?.value;
-        if (
-          (idDesc && !("value" in idDesc)) ||
-          (id !== undefined && (typeof id !== "string" || !ID_RE.test(id) || ids.has(id)))
-        ) {
+        // A branch field is read one time, as an own data property: an own accessor is refused.
+        const field = (k: string): unknown => {
+          const d = gpd(rawBranch, k);
+          if (d && !("value" in d)) throw inv(`${k} on ${loc}`);
+          return d?.value;
+        };
+        const fn = (k: string) => {
+          const f = field(k);
+          if (f !== undefined && typeof f !== "function") throw inv(`${k} on ${loc}`);
+          return (f ?? null) as CompiledBranch<State, Event, Ctx, Effect>["guard"];
+        };
+        const toState = reqState(field("to"), loc);
+        const id = field("id");
+        if (id !== undefined && (typeof id !== "string" || !ID_RE.test(id) || ids.has(id))) {
           throw inv(`id on ${loc}`);
         }
         if (id) ids.add(id);
-        const rawGuard = own<CompiledBranch<State, Event, Ctx, Effect>["guard"]>(
-          rawBranch,
-          "guard",
-        );
-        if (rawGuard !== undefined && typeof rawGuard !== "function") {
-          throw inv(`guard on ${loc}`);
-        }
-        const rawEffects = own(rawBranch, "effects");
+        const rawGuard = fn("guard");
+        const rawEffects = field("effects");
         const snap = rawEffects === undefined ? [] : snapArr(rawEffects);
         const badEffect = () => inv(`effects on ${loc}`);
         if (!snap) throw badEffect();
@@ -298,7 +303,7 @@ export function defineMachine<
           }
           return [type as Effect, data] as const;
         });
-        return [toState, id as string | undefined, rawGuard ?? null, entries] as const;
+        return [toState, id as string | undefined, rawGuard, entries, fn("update")] as const;
       });
     };
 
@@ -327,7 +332,7 @@ export function defineMachine<
         throw fail(`duplicate "${fromState}"."${eventName}"`);
       }
 
-      const compiledBranches = parsed.map(([toState, id, guard, entries], branchIndex) => {
+      const compiledBranches = parsed.map(([toState, id, guard, entries, update], branchIndex) => {
         const rule = `${esc(fromState)}:${esc(eventName)}:${id ?? branchIndex}`;
         const intents = entries.map(([type, data], pos) => {
           const intentId = `${rule}#${pos}`;
@@ -357,12 +362,12 @@ export function defineMachine<
             shared: !!cache,
           }),
         );
-        return freeze({ guard, result });
+        return freeze({ guard, result, update });
       });
 
       const firstBranch = compiledBranches[0];
       unconditionalCells[cellIdx] =
-        compiledBranches.length === 1 && firstBranch?.guard === null
+        compiledBranches.length === 1 && firstBranch?.guard === null && !firstBranch.update
           ? firstBranch.result
           : undefined;
       failCells[cellIdx] = failure(fromState, eventName, "GUARD_BLOCKED", {
@@ -413,7 +418,7 @@ export function defineMachine<
       event: Ev,
       ctx: Ctx,
       payloadVal: unknown,
-    ): TransitionResult<State, Ev, Effect> => {
+    ): TransitionResult<State, Ev, Effect, Ctx> => {
       const sIdx = typeof state === "string" ? stateLookup[state] : undefined;
       const eIdx = typeof event === "string" ? eventLookup[event] : undefined;
       if (sIdx === undefined || eIdx === undefined) {
@@ -426,18 +431,37 @@ export function defineMachine<
         return missCells[cellIdx] as TransitionFailure<State, Ev>;
       }
       const direct = unconditionalCells[cellIdx];
-      if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect>;
+      if (direct !== undefined) return direct as TransitionSuccess<State, Ev, Effect, Ctx>;
       const branches = cells[cellIdx];
       if (branches) {
         let input: { readonly ctx: Ctx; readonly event: Ev; readonly payload: unknown } | undefined;
         for (let branch = 0; branch < branches.length; branch++) {
           const b = branches[branch] as CompiledBranch<State, Event, Ctx, Effect>;
           const guardFn = b.guard;
-          if (guardFn === null) return b.result as TransitionSuccess<State, Ev, Effect>;
+          const update = b.update;
+          if (guardFn === null && !update)
+            return b.result as TransitionSuccess<State, Ev, Effect, Ctx>;
+          // 0 while the guard runs, 1 while the update runs: a throw names the one that faulted.
+          let inUpdate = 0;
           try {
             input ??= freeze({ ctx, event, payload: payloadVal });
-            const ok: unknown = guardFn(input);
-            if (ok === true) return b.result as TransitionSuccess<State, Ev, Effect>;
+            const ok: unknown = guardFn ? guardFn(input) : true;
+            if (ok === true) {
+              if (!update) return b.result as TransitionSuccess<State, Ev, Effect, Ctx>;
+              inUpdate = 1;
+              const next: unknown = update(input);
+              if (next === undefined || next instanceof Promise) {
+                // R2: a returned promise is marked handled, as a guard's is.
+                q(next, 1);
+                throw new TypeError("invalid update");
+              }
+              return freeze({ ...b.result, nextCtx: next }) as TransitionSuccess<
+                State,
+                Ev,
+                Effect,
+                Ctx
+              >;
+            }
             if (ok !== false) {
               // R1: a returned promise is always marked handled, even when that runs a getter.
               q(ok, 1);
@@ -445,7 +469,11 @@ export function defineMachine<
             }
           } catch (cause) {
             // Stop at the first fault: a later branch, guarded or not, never runs.
-            return failure(state, event, "GUARD_FAULT", { rule: b.result.rule, branch, cause });
+            return failure(state, event, inUpdate ? "UPDATE_FAULT" : "GUARD_FAULT", {
+              rule: b.result.rule,
+              branch,
+              cause,
+            });
           }
         }
       }
@@ -502,7 +530,9 @@ export function defineMachine<
                 ? new MissingPayloadError(name, e, s)
                 : r === "GUARD_FAULT"
                   ? new GuardFaultError(name, s, e, result.rule, result.branch, result.cause)
-                  : new GuardBlockedError(name, s, e);
+                  : r === "UPDATE_FAULT"
+                    ? new UpdateFaultError(name, s, e, result.rule, result.branch, result.cause)
+                    : new GuardBlockedError(name, s, e);
       }) as Machine<State, Event, Ctx, Effect, Terminal, EventsMap>["assert"],
       can: ((s: State, e: Event, ctx: Ctx, p?: unknown) =>
         transitionFast(s, e, ctx, p).ok) as Machine<

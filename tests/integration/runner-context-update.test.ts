@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { context, defineMachine, payload } from "../../src/index.js";
+import { context, defineMachine, payload, UpdateFaultError } from "../../src/index.js";
 import { createRunner, type FsmLogger } from "../../src/runner/index.js";
-import { encode, fixtureSection } from "../fixtures/results-recorder.js";
+import { encode, fixtureSection } from "../support/results-recorder.js";
 
 interface PaymentCtx {
   readonly attempts: number;
@@ -20,7 +20,7 @@ interface Row {
  * An in-memory store with a version token per row. `compareAndSet` writes the state, the next
  * context, and the event with its payload in one step, and records every input it gets.
  */
-const createStore = (rows: readonly Omit<Row, "log" | "version">[]) => {
+const createStore = (rows: readonly Omit<Row, "log" | "version">[], returnCurrent = false) => {
   const table = new Map<string, Row>(
     rows.map((r) => [r.key, { ...r, version: 1, log: [] }] as const),
   );
@@ -39,8 +39,13 @@ const createStore = (rows: readonly Omit<Row, "log" | "version">[]) => {
       beforeWrite.shift()?.(key);
       const row = table.get(key);
       if (!row) return { applied: false as const, current: null };
-      if (row.state !== input.from || row.version !== input.token)
-        return { applied: false as const };
+      if (row.state !== input.from || row.version !== input.token) {
+        if (!returnCurrent) return { applied: false as const };
+        return {
+          applied: false as const,
+          current: { state: row.state as never, ctx: row.ctx as never, token: row.version, row },
+        };
+      }
       const next: Row = {
         ...row,
         state: input.to as string,
@@ -170,5 +175,265 @@ describe("FSM-27 R10: the runner keeps its 0.2.0 results for a machine with no u
     expect(actual.logs).toEqual(recorded.logs);
     expect(withoutNextCtx(actual.casInputs)).toEqual(recorded.casInputs);
     expect(withoutNextCtx(actual.handled)).toEqual(recorded.handled);
+  });
+});
+
+describe("FSM-27 R3: the runner hands on the loaded context when a branch has no update", () => {
+  it("FSM-27 AC16.runner: each compareAndSet and handler gets nextCtx as the loaded ctx itself", async () => {
+    const loaded = { attempts: 0, amount: 0 };
+    const store = createStore([{ key: "kernos:pay-1", state: "PENDING", ctx: loaded }]);
+    const handled: Array<{ ctx: unknown; nextCtx: unknown }> = [];
+    const runner = createRunner(paymentWithoutUpdates, {
+      adapter: store.adapter as never,
+      effects: {
+        NOTIFY: ({ ctx, nextCtx }) => {
+          handled.push({ ctx, nextCtx });
+        },
+        RECEIPT: () => {},
+      },
+    });
+    const result = await runner.dispatch("kernos:pay-1", "AUTHORIZE", { payload: { amount: 1 } });
+    expect(result.ok && result.nextCtx).toBe(loaded);
+    expect(store.casInputs[0]?.nextCtx).toBe(loaded);
+    expect(store.casInputs[0]?.ctx).toBe(loaded);
+    expect(handled).toEqual([{ ctx: loaded, nextCtx: loaded }]);
+    expect(handled[0]?.nextCtx).toBe(loaded);
+  });
+});
+
+/** The plan's payment machine, with the update of "retry" replaced when one is given. */
+const paymentWith = (retryUpdate?: (input: { ctx: PaymentCtx }) => PaymentCtx | null) =>
+  defineMachine({
+    name: "payment",
+    context: context<PaymentCtx>(),
+    events: {
+      AUTHORIZE: payload<{ amount: number }>(),
+      DECLINE: null,
+      CAPTURE: null,
+      TIMEOUT: null,
+    },
+    initial: "PENDING",
+    terminal: ["CAPTURED", "FAILED"],
+    transitions: {
+      PENDING: {
+        AUTHORIZE: [
+          {
+            id: "authorize",
+            to: "AUTHORIZED",
+            update: ({ ctx, payload: p }) => ({ ...ctx, amount: p.amount }),
+            effects: ["NOTIFY"],
+          },
+        ],
+        DECLINE: [
+          {
+            id: "retry",
+            to: "PENDING",
+            guard: ({ ctx }) => ctx.attempts < 2,
+            update: (retryUpdate ??
+              (({ ctx }) => ({ ...ctx, attempts: ctx.attempts + 1 }))) as (input: {
+              ctx: PaymentCtx;
+            }) => PaymentCtx,
+          },
+          { id: "give-up", to: "FAILED" },
+        ],
+        TIMEOUT: [{ to: "FAILED" }],
+      },
+      AUTHORIZED: { CAPTURE: [{ to: "CAPTURED", effects: ["RECEIPT"] }] },
+      CAPTURED: {},
+      FAILED: {},
+    },
+    correlate: () => ({ paymentId: "pay-1" }),
+  });
+
+const freshRows = () => [
+  { key: "kernos:pay-1", state: "PENDING", ctx: { attempts: 0, amount: 0 } },
+  { key: "rival:pay-1", state: "PENDING", ctx: { attempts: 0, amount: 0 } },
+];
+
+/** A second writer that commits DECLINE on the row before the next compareAndSet checks it. */
+const secondWriterDeclines = (store: ReturnType<typeof createStore>) => {
+  store.beforeWrite.push((key) => {
+    const row = store.table.get(key) as Row;
+    const ctx = row.ctx as PaymentCtx;
+    store.table.set(key, {
+      ...row,
+      ctx: { ...ctx, attempts: ctx.attempts + 1 },
+      version: row.version + 1,
+    });
+  });
+};
+
+describe("FSM-27 R3: write and hand on the next context in the runner", () => {
+  const rows: Array<{
+    race: string;
+    returnCurrent: boolean;
+    raced: boolean;
+    update?: (input: { ctx: PaymentCtx }) => PaymentCtx | null;
+    loaded: PaymentCtx;
+    next: PaymentCtx | null;
+    tries: number;
+  }> = [
+    {
+      race: "no other writer",
+      returnCurrent: false,
+      raced: false,
+      loaded: { attempts: 0, amount: 0 },
+      next: { attempts: 1, amount: 0 },
+      tries: 1,
+    },
+    {
+      race: "a second writer commits DECLINE first, and the lost write returns no current snapshot",
+      returnCurrent: false,
+      raced: true,
+      loaded: { attempts: 1, amount: 0 },
+      next: { attempts: 2, amount: 0 },
+      tries: 2,
+    },
+    {
+      race: "a second writer commits DECLINE first, and the lost write returns the current snapshot",
+      returnCurrent: true,
+      raced: true,
+      loaded: { attempts: 1, amount: 0 },
+      next: { attempts: 2, amount: 0 },
+      tries: 2,
+    },
+    {
+      race: 'the update of "retry" returns null',
+      returnCurrent: false,
+      raced: false,
+      update: () => null,
+      loaded: { attempts: 0, amount: 0 },
+      next: null,
+      tries: 1,
+    },
+  ];
+
+  rows.forEach((row, i) => {
+    it(`FSM-27 AC4.${i + 1}: ${row.race}`, async () => {
+      const store = createStore(freshRows(), row.returnCurrent);
+      if (row.raced) secondWriterDeclines(store);
+      const runner = createRunner(paymentWith(row.update), {
+        adapter: store.adapter as never,
+        maxAttempts: 2,
+        effects: { NOTIFY: () => {}, RECEIPT: () => {} },
+      });
+      const result = await runner.dispatch("kernos:pay-1", "DECLINE");
+      expect(result).toMatchObject({ ok: true, attempts: row.tries });
+      expect(result.ok && result.nextCtx).toEqual(row.next);
+      const applied = store.casInputs.at(-1);
+      expect(store.casInputs).toHaveLength(row.tries);
+      expect(applied?.ctx).toEqual(row.loaded);
+      expect(applied?.nextCtx).toEqual(row.next);
+      expect(store.table.get("kernos:pay-1")?.ctx).toEqual(row.next);
+      expect(store.table.get("rival:pay-1")?.ctx).toEqual({ attempts: 0, amount: 0 });
+    });
+  });
+});
+
+describe("FSM-27 R3: every handler path gets the next context", () => {
+  const ctx0 = { attempts: 0, amount: 0 };
+  const next = { attempts: 0, amount: 4200 };
+  const rows = [
+    "with inline effects",
+    "with deferEffects",
+    "with inline effects and a NOTIFY that throws",
+  ];
+
+  rows.forEach((how, i) => {
+    it(`FSM-27 AC22.${i + 1}: ${how}`, async () => {
+      const store = createStore([{ key: "kernos:pay-1", state: "PENDING", ctx: ctx0 }]);
+      const handled: Array<{ ctx: unknown; nextCtx: unknown }> = [];
+      const runner = createRunner(paymentWith(), {
+        adapter: store.adapter as never,
+        effects: {
+          NOTIFY: ({ ctx, nextCtx }) => {
+            handled.push({ ctx, nextCtx });
+            if (i === 2) throw new Error("mailer down");
+          },
+          RECEIPT: () => {},
+        },
+      });
+      const staged: Array<() => Promise<void>> = [];
+      const result = await runner.dispatch("kernos:pay-1", "AUTHORIZE", {
+        payload: { amount: 4200 },
+        ...(i === 1 ? { deferEffects: (run: () => Promise<void>) => void staged.push(run) } : {}),
+      });
+      for (const run of staged) await run();
+      expect(handled).toEqual([{ ctx: ctx0, nextCtx: next }]);
+      expect(result).toMatchObject({ ok: true, nextCtx: next });
+      if (i === 2) {
+        expect(result.ok && result.effectErrors.map((f) => f.effect)).toEqual(["NOTIFY"]);
+      }
+    });
+  });
+});
+
+describe("FSM-27 R7: write nothing and log once on an update fault", () => {
+  const rows = [
+    { when: "always", onlyAfterRace: false },
+    {
+      when: "only on a context with attempts 1, after a second writer commits DECLINE first",
+      onlyAfterRace: true,
+    },
+  ];
+
+  rows.forEach((row, i) => {
+    it(`FSM-27 AC5.${i + 1}: an update that throws ${row.when}`, async () => {
+      const boom = new Error("boom");
+      const store = createStore(freshRows());
+      if (row.onlyAfterRace) secondWriterDeclines(store);
+      const { records, logger } = createLogSink();
+      let handlers = 0;
+      const runner = createRunner(
+        paymentWith(({ ctx }) => {
+          if (!row.onlyAfterRace || ctx.attempts === 1) throw boom;
+          return { ...ctx, attempts: ctx.attempts + 1 };
+        }),
+        {
+          adapter: store.adapter as never,
+          maxAttempts: 2,
+          logger,
+          effects: {
+            NOTIFY: () => {
+              handlers += 1;
+            },
+            RECEIPT: () => {},
+          },
+        },
+      );
+      const casBefore = store.casInputs.length;
+      const result = await runner.dispatch("kernos:pay-1", "DECLINE");
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "UPDATE_FAULT",
+        rule: "PENDING:DECLINE:retry",
+        branch: 0,
+      });
+      expect(result.ok === false && result.reason === "UPDATE_FAULT" && result.cause).toBe(boom);
+      // The lost write of the raced run is the only compareAndSet: the faulting attempt made none.
+      expect(store.casInputs.length - casBefore).toBe(row.onlyAfterRace ? 1 : 0);
+      expect(store.table.get("kernos:pay-1")?.log).toEqual([]);
+      expect(handlers).toBe(0);
+      expect(records.filter((r) => r.message.includes("Transition committed"))).toEqual([]);
+      const faults = records.filter((r) => r.message === "[payment] Transition update fault");
+      expect(faults).toHaveLength(1);
+      expect(faults[0]?.level).toBe("error");
+      expect(faults[0]?.meta).toMatchObject({
+        rule: "PENDING:DECLINE:retry",
+        branch: 0,
+        paymentId: "pay-1",
+      });
+      // `attempts` is the runner's attempt count, never the context field of the same name.
+      expect(faults[0]?.meta).toMatchObject({ attempts: row.onlyAfterRace ? 2 : 1 });
+      const metaKeys = Object.keys(faults[0]?.meta as object);
+      for (const k of ["ctx", "nextCtx", "payload", "amount"]) {
+        expect(metaKeys).not.toContain(k);
+      }
+      const thrown = await runner.dispatchOrThrow("kernos:pay-1", "DECLINE").catch((e) => e);
+      expect(thrown).toBeInstanceOf(UpdateFaultError);
+      expect((thrown as UpdateFaultError).cause).toBe(boom);
+      expect(((thrown as UpdateFaultError).cause as Error).message).toBe("boom");
+      expect(store.table.get("rival:pay-1")?.ctx).toEqual({ attempts: 0, amount: 0 });
+    });
   });
 });

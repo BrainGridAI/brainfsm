@@ -188,14 +188,15 @@ const adapter = {
     db.orders.set(rowId(input.key), next);
     for (const intent of input.intents) {
       // The same key for each delivery of one commit: an injective encoding of the whole tuple,
-      // tenant included.
+      // machine name and tenant included.
       const { tenantId, orderId } = input.key;
-      db.outbox.set(JSON.stringify([tenantId, orderId, input.token, intent.id]), intent);
+      const outboxKey = [orderMachine.name, tenantId, orderId, input.token, intent.id];
+      db.outbox.set(JSON.stringify(outboxKey), intent);
     }
     return { applied: true as const, row: next };
   },
 };
-// outbox key: ["kernos","order-17","3","PLACED:PAY:card#0"]
+// outbox key: ["order","kernos","order-17","3","PLACED:PAY:card#0"]
 // #endregion
 
 // #region handler intent and token

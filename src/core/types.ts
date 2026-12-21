@@ -93,6 +93,12 @@ export interface TransitionBranch<
    */
   readonly id?: string | undefined;
   readonly guard?: ((input: GuardInput<Event, Ctx, Payload>) => boolean) | undefined;
+  /**
+   * Computes the next context, after the guard returns `true` (or at once with no guard). It must
+   * be pure and synchronous and must not change `ctx`: a replay calls it again. The success carries
+   * its value as `nextCtx`. A throw, `undefined` or a promise is `UPDATE_FAULT`.
+   */
+  readonly update?: ((input: GuardInput<Event, Ctx, Payload>) => Ctx) | undefined;
   readonly effects?: readonly EffectEntry<Effect>[] | undefined;
 }
 
@@ -152,7 +158,12 @@ export interface MachineConfig<
   readonly correlate?: ((ctx: Ctx) => CorrelationObject) | undefined;
 }
 
-export type TransitionSuccess<State extends string, Event extends string, Effect extends string> = {
+export type TransitionSuccess<
+  State extends string,
+  Event extends string,
+  Effect extends string,
+  Ctx = unknown,
+> = {
   readonly ok: true;
   readonly from: State;
   readonly event: Event;
@@ -162,12 +173,15 @@ export type TransitionSuccess<State extends string, Event extends string, Effect
   readonly rule: string;
   /** One intent per entry of `effects`, in order, each frozen with its data. */
   readonly intents: readonly EffectIntent<Effect>[];
+  /** The value the branch's `update` returned. Present only when the branch has `update`. */
+  readonly nextCtx?: Ctx;
 };
 
 export type TransitionFailureReason =
   | "NO_TRANSITION"
   | "GUARD_BLOCKED"
   | "GUARD_FAULT"
+  | "UPDATE_FAULT"
   | "MISSING_PAYLOAD"
   | "UNKNOWN_STATE"
   | "UNKNOWN_EVENT";
@@ -224,11 +238,27 @@ export type TransitionFailure<State extends string, Event extends string> =
       readonly branch: number;
       /** The thrown value, or a `TypeError` for a non-boolean result. Not copied and not frozen. */
       readonly cause: unknown;
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** An update threw, or returned `undefined` or a promise. No later branch ran. */
+      readonly reason: "UPDATE_FAULT";
+      /** Rule id of the faulting branch. */
+      readonly rule: string;
+      /** Index of the faulting branch in its cell. */
+      readonly branch: number;
+      /** The thrown value, or a `TypeError` for an invalid return. Not copied and not frozen. */
+      readonly cause: unknown;
     };
 
-export type TransitionResult<State extends string, Event extends string, Effect extends string> =
-  | TransitionSuccess<State, Event, Effect>
-  | TransitionFailure<State, Event>;
+export type TransitionResult<
+  State extends string,
+  Event extends string,
+  Effect extends string,
+  Ctx = unknown,
+> = TransitionSuccess<State, Event, Effect, Ctx> | TransitionFailure<State, Event>;
 
 export interface MachineBase<
   State extends string,
@@ -276,13 +306,13 @@ export interface Machine<
     event: E,
     ctx: Ctx,
     ...payload: PayloadArgs<EventsMap, E>
-  ): TransitionResult<State, E, Effect>;
+  ): TransitionResult<State, E, Effect, Ctx>;
   assert<E extends Event>(
     state: State,
     event: E,
     ctx: Ctx,
     ...payload: PayloadArgs<EventsMap, E>
-  ): TransitionSuccess<State, E, Effect>;
+  ): TransitionSuccess<State, E, Effect, Ctx>;
   can<E extends Event>(
     state: State,
     event: E,
@@ -341,5 +371,5 @@ export interface MachineInternal<
     event: E,
     ctx: Ctx,
     payload: unknown,
-  ): TransitionResult<State, E, Effect>;
+  ): TransitionResult<State, E, Effect, Ctx>;
 }

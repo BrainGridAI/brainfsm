@@ -6,8 +6,8 @@ The [README](../README.md#api-summary) lists the functions most apps call. This 
 
 | Subpath | Runtime Exports & Key Types |
 | --- | --- |
-| `@braingrid/brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `EffectEntry`, `EffectIntent`, `PlainData`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
-| `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
+| `@braingrid/brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `EffectEntry`, `EffectIntent`, `PlainData`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
+| `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
 
@@ -32,12 +32,13 @@ data.
 | `NO_TRANSITION` | Both are declared and the cell has no edge. | `NoTransitionError` |
 | `MISSING_PAYLOAD` | The event is declared with `payload()` and the payload is `undefined`. No guard runs. | `MissingPayloadError` |
 | `GUARD_FAULT` | A guard threw, or returned a value that is not a boolean. No later branch runs. The result holds `cause`, `rule` and `branch`. | `GuardFaultError` |
+| `UPDATE_FAULT` | The branch `update` threw, returned `undefined` or returned a promise. No later branch runs. The result holds `cause`, `rule` and `branch`. | `UpdateFaultError` |
 | `GUARD_BLOCKED` | Each branch has a guard and each guard returned `false`. The result lists the `refused` rules. | `GuardBlockedError` |
 
-The core checks in this order: state, event, edge, payload, guards. A success returns one frozen
+The core checks in this order: state, event, edge, payload, guards, then the `update` of the branch that passed. A success returns one frozen
 object per branch, and a `NO_TRANSITION`, `MISSING_PAYLOAD` or `GUARD_BLOCKED` result returns one
 frozen object per cell, the same object on every call. An
-`UNKNOWN_STATE`, `UNKNOWN_EVENT` or `GUARD_FAULT` result is built per call and frozen at its top
+`UNKNOWN_STATE`, `UNKNOWN_EVENT`, `GUARD_FAULT` or `UPDATE_FAULT` result is built per call and frozen at its top
 level; its `cause` is the thrown value itself.
 
 **Rule ids.** Each branch has the rule id `<from>:<event>:<id>` when it declares `id`, and
@@ -208,9 +209,10 @@ export const paidByCard = inspectGraph(orderMachine).edges.find(
 
 ### An outbox in the same write (`intents` in `compareAndSet`)
 
-Key each outbox row on the entity key, the replaced token and the intent id. Encode the tuple
-injectively: for a key of several parts, put each part in the array, as
-`JSON.stringify([tenantId, orderId, token, intent.id])` does below. Each handler gets the same
+Key each outbox row on the machine name, the entity key, the replaced token and the intent id.
+Encode the tuple injectively: for a key of several parts, put each part in the array, as
+`JSON.stringify([machine.name, tenantId, orderId, token, intent.id])` does below. The machine name
+keeps two machines apart that reach the same rule id at the same token. Each handler gets the same
 `key`, `token` and `intent`, so it builds the same key. The key is the same for each delivery of one commit and differs between commits, as long
 as the adapter never reuses a token for an entity.
 
@@ -238,14 +240,15 @@ const adapter = {
     db.orders.set(rowId(input.key), next);
     for (const intent of input.intents) {
       // The same key for each delivery of one commit: an injective encoding of the whole tuple,
-      // tenant included.
+      // machine name and tenant included.
       const { tenantId, orderId } = input.key;
-      db.outbox.set(JSON.stringify([tenantId, orderId, input.token, intent.id]), intent);
+      const outboxKey = [orderMachine.name, tenantId, orderId, input.token, intent.id];
+      db.outbox.set(JSON.stringify(outboxKey), intent);
     }
     return { applied: true as const, row: next };
   },
 };
-// outbox key: ["kernos","order-17","3","PLACED:PAY:card#0"]
+// outbox key: ["order","kernos","order-17","3","PLACED:PAY:card#0"]
 ```
 
 ### Each handler gets its intent and the token (`intent`, `token`)
@@ -294,4 +297,135 @@ export const dispatchDeclined = await runner.dispatch(
   },
 );
 // dispatchDeclined: { ok: false, reason: "GUARD_BLOCKED", refused: ["PLACED:PAY:card", "PLACED:PAY:invoice"] }
+```
+
+## Context updates (`update` and `nextCtx`)
+
+A branch can compute the next context with `update`. The core calls it one time, with the same
+frozen input a guard gets (`ctx`, `event`, `payload`), after the guard of that branch returned
+`true`, or at once when the branch has no guard. The success then carries the return value as
+`nextCtx`. A branch with no `update` gives no `nextCtx` key, and the same frozen result as in
+0.2.0. `can` runs the update as `transition` does, and `validEvents(state, ctx)` does not list an
+event whose update faults.
+
+Write `update` as a pure, synchronous function of its input that returns a new object. The core
+does not copy, freeze or check the value. An update that changes `ctx` in place changes the
+caller's object, and a replay of the same events then gives another result. An `update` that is
+neither `undefined` nor a function fails `defineMachine` with `InvalidMachineDefinitionError`.
+
+The runner passes `nextCtx` to `compareAndSet`, to each `effects` handler and on
+`DispatchSuccess`. There it is always present: the loaded `ctx` when the branch has no `update`.
+On a retry after a lost write, the runner calls `update` again on the context it loaded again.
+
+The examples below come from [`examples/payment-retry.ts`](./examples/payment-retry.ts), which the
+test suite runs.
+
+<!-- example: payment machine -->
+
+```ts
+export const paymentMachine = defineMachine({
+  name: "payment",
+  context: context<Payment>(),
+  events: { AUTHORIZE: payload<{ amount: number }>(), DECLINE: null, CAPTURE: null, TIMEOUT: null },
+  initial: "PENDING",
+  terminal: ["CAPTURED", "FAILED"],
+  transitions: {
+    PENDING: {
+      AUTHORIZE: [
+        {
+          id: "authorize",
+          to: "AUTHORIZED",
+          update: ({ ctx, payload: p }) => ({ ...ctx, amount: p.amount }),
+          effects: ["NOTIFY"],
+        },
+      ],
+      DECLINE: [
+        {
+          id: "retry",
+          to: "PENDING",
+          guard: ({ ctx }) => ctx.attempts < 2,
+          update: ({ ctx }) => ({ ...ctx, attempts: ctx.attempts + 1 }),
+        },
+        { id: "give-up", to: "FAILED" },
+      ],
+      TIMEOUT: [{ to: "FAILED" }],
+    },
+    AUTHORIZED: { CAPTURE: [{ to: "CAPTURED", effects: ["RECEIPT"] }] },
+    CAPTURED: {},
+    FAILED: {},
+  },
+});
+```
+
+### A branch returns the next context (`nextCtx`)
+
+<!-- example: update and nextCtx -->
+
+```ts
+export const retried = paymentMachine.transition("PENDING", "DECLINE", fresh);
+// retried: { ok: true, to: "PENDING", rule: "PENDING:DECLINE:retry", nextCtx: { attempts: 1, amount: 0 } }
+// fresh is still { attempts: 0, amount: 0 }: the update returns a new object.
+
+export const gaveUp = paymentMachine.transition("PENDING", "DECLINE", { attempts: 2, amount: 0 });
+// gaveUp: { ok: true, to: "FAILED", rule: "PENDING:DECLINE:give-up" }, and no nextCtx key
+```
+
+### An update that crashes is a fault (`UPDATE_FAULT`)
+
+An update that throws, returns `undefined` or returns a promise stops at its branch with
+`UPDATE_FAULT`, as a guard fault does: no later branch runs and no effect is listed. `assert`
+throws `UpdateFaultError` with the same `cause`, and `can` returns `false`. In the runner,
+`dispatch` returns `UPDATE_FAULT`, writes nothing, runs no handler and logs one
+`Transition update fault` record.
+
+<!-- example: update faults -->
+
+```ts
+export const updateFault = brokenRates.transition("PENDING", "DECLINE", fresh);
+// updateFault: { ok: false, reason: "UPDATE_FAULT", rule: "PENDING:DECLINE:retry", branch: 0, cause: Error("rate service down") }
+// The give-up branch did not run: a fault is never a refusal.
+
+let thrown: unknown;
+try {
+  brokenRates.assert("PENDING", "DECLINE", fresh);
+} catch (err) {
+  thrown = err;
+}
+export const assertThrew = thrown instanceof UpdateFaultError;
+// assertThrew: true
+```
+
+### The adapter writes the next context (`nextCtx` in `compareAndSet`)
+
+<!-- example: nextCtx in compareAndSet -->
+
+```ts
+const runner = createRunner(paymentMachine, {
+  adapter: {
+    async load(key: { tenantId: string; paymentId: string }) {
+      const row = db.get(JSON.stringify([key.tenantId, key.paymentId]));
+      return row ? { state: row.status, ctx: row.payment, token: row.version, row } : null;
+    },
+    async compareAndSet(input) {
+      const id = JSON.stringify([input.key.tenantId, input.key.paymentId]);
+      const row = db.get(id);
+      if (!row || row.status !== input.from || row.version !== input.token) {
+        return { applied: false as const };
+      }
+      // Write the next context the branch computed, with the new status, in one write.
+      const next = { status: input.to, version: row.version + 1, payment: input.nextCtx };
+      db.set(id, next);
+      return { applied: true as const, row: next };
+    },
+  },
+  effects: { NOTIFY: () => {}, RECEIPT: () => {} },
+});
+
+export const authorized = await runner.dispatch(
+  { tenantId: "kernos", paymentId: "pay-1" },
+  "AUTHORIZE",
+  { payload: { amount: 4200 } },
+);
+// authorized: { ok: true, to: "AUTHORIZED", nextCtx: { attempts: 0, amount: 4200 }, ... }
+// The row now holds { attempts: 0, amount: 4200 }.
 ```

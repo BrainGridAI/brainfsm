@@ -1,11 +1,20 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { orderMachine } from "../../docs/examples/order-workflow.js";
-import { type AnyMachine, context, defineMachine, payload } from "../../src/index.js";
+import { paymentMachine } from "../../docs/examples/payment-retry.js";
+import {
+  type AnyMachine,
+  context,
+  defineMachine,
+  InvalidMachineDefinitionError,
+  payload,
+  UpdateFaultError,
+} from "../../src/index.js";
 import { inspectGraph, toMermaid } from "../../src/mermaid/index.js";
 import { ALL_PRODUCTION_MACHINES } from "../fixtures/production-machines.js";
-import { encode, fixtureSection, ROOT } from "../fixtures/results-recorder.js";
+import { encode, fixtureSection, ROOT } from "../support/results-recorder.js";
 
 interface PaymentCtx {
   readonly attempts: number;
@@ -132,5 +141,436 @@ describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () =>
       expect(a.mermaid, a.name).toEqual(r.mermaid);
       expect(a.graph, a.name).toEqual(r.graph);
     }
+  });
+});
+
+/** The plan's payment machine with branch 0 of "PENDING" on "DECLINE" given `update`. */
+const paymentWithUpdate = (update: unknown, onGiveUp: () => void = () => {}) =>
+  defineMachine({
+    name: "payment",
+    context: context<PaymentCtx>(),
+    events: {
+      AUTHORIZE: payload<{ amount: number }>(),
+      DECLINE: null,
+      CAPTURE: null,
+      TIMEOUT: null,
+    },
+    initial: "PENDING",
+    terminal: ["CAPTURED", "FAILED"],
+    transitions: {
+      PENDING: {
+        AUTHORIZE: [
+          {
+            id: "authorize",
+            to: "AUTHORIZED",
+            update: ({ ctx, payload: p }) => ({ ...ctx, amount: p.amount }),
+            effects: ["NOTIFY"],
+          },
+        ],
+        DECLINE: [
+          {
+            id: "retry",
+            to: "PENDING",
+            guard: ({ ctx }) => ctx.attempts < 2,
+            update: update as (input: { ctx: PaymentCtx }) => PaymentCtx,
+          },
+          {
+            id: "give-up",
+            to: "FAILED",
+            update: ({ ctx }) => {
+              onGiveUp();
+              return ctx;
+            },
+          },
+        ],
+        TIMEOUT: [{ to: "FAILED" }],
+      },
+      AUTHORIZED: { CAPTURE: [{ to: "CAPTURED", effects: ["RECEIPT"] }] },
+      CAPTURED: {},
+      FAILED: {},
+    },
+  });
+
+const isDeepFrozen = (value: unknown): boolean =>
+  value === null ||
+  typeof value !== "object" ||
+  (Object.isFrozen(value) && Object.values(value).every(isDeepFrozen));
+
+describe("FSM-27 R1: return the context a branch computes", () => {
+  const rows = [
+    {
+      name: "DECLINE with attempts 0 retries and counts the attempt",
+      ctx: { attempts: 0, amount: 0 },
+      event: "DECLINE",
+      payload: undefined,
+      expected: {
+        ok: true,
+        to: "PENDING",
+        rule: "PENDING:DECLINE:retry",
+        nextCtx: { attempts: 1, amount: 0 },
+      },
+    },
+    {
+      name: "DECLINE with attempts 2 gives up with no nextCtx key",
+      ctx: { attempts: 2, amount: 0 },
+      event: "DECLINE",
+      payload: undefined,
+      expected: { ok: true, to: "FAILED", rule: "PENDING:DECLINE:give-up" },
+    },
+    {
+      name: "AUTHORIZE stores the amount and lists NOTIFY",
+      ctx: { attempts: 0, amount: 0 },
+      event: "AUTHORIZE",
+      payload: { amount: 4200 },
+      expected: {
+        ok: true,
+        to: "AUTHORIZED",
+        nextCtx: { attempts: 0, amount: 4200 },
+        effects: ["NOTIFY"],
+      },
+    },
+    {
+      name: "TIMEOUT has no update and returns the same object each call",
+      ctx: { attempts: 0, amount: 0 },
+      event: "TIMEOUT",
+      payload: undefined,
+      expected: { ok: true, to: "FAILED" },
+    },
+  ] as const;
+
+  rows.forEach((row, i) => {
+    it(`FSM-27 AC1.${i + 1}: ${row.name}`, () => {
+      const ctx = { ...row.ctx };
+      const result = (paymentMachine.transition as AnyMachine["transition"])(
+        "PENDING",
+        row.event,
+        ctx,
+        row.payload,
+      );
+      expect(result).toMatchObject(row.expected);
+      expect("nextCtx" in result).toBe("nextCtx" in row.expected);
+      expect(ctx).toEqual(row.ctx);
+      expect(Object.isFrozen(result)).toBe(true);
+      if (row.event === "TIMEOUT") {
+        expect(paymentMachine.transition("PENDING", "TIMEOUT", ctx)).toBe(result);
+      }
+    });
+  });
+
+  it("FSM-27 AC1: the core does not copy or freeze the value the update returns", () => {
+    const returned = { attempts: 9, amount: 9 };
+    const m = paymentWithUpdate(() => returned);
+    const result = m.transition("PENDING", "DECLINE", { attempts: 0, amount: 0 });
+    expect(result.ok && result.nextCtx).toBe(returned);
+    expect(Object.isFrozen(returned)).toBe(false);
+  });
+
+  it("FSM-27 AC1: can runs the update, and validEvents keeps its 0.2.0 discovery", () => {
+    let calls = 0;
+    const m = paymentWithUpdate(() => {
+      calls += 1;
+      throw new Error("boom");
+    });
+    const ctx = { attempts: 0, amount: 0 };
+    expect(m.can("PENDING", "DECLINE", ctx)).toBe(false);
+    expect(calls).toBe(1);
+    expect(m.validEvents("PENDING")).toEqual(["AUTHORIZE", "DECLINE", "TIMEOUT"]);
+    expect(calls).toBe(1);
+    expect(m.validEvents("PENDING", ctx)).toEqual(["AUTHORIZE", "TIMEOUT"]);
+    expect(calls).toBe(2);
+    expect(paymentMachine.validEvents("PENDING", ctx)).toEqual(["AUTHORIZE", "DECLINE", "TIMEOUT"]);
+  });
+
+  it("FSM-27 AC1: a shared block branch with an update gives nextCtx from each source state", () => {
+    const m = defineMachine({
+      name: "document",
+      context: context<{ edits: number }>(),
+      events: { EDIT: null },
+      initial: "DRAFT",
+      transitions: { DRAFT: {}, REVIEWED: {} },
+      shared: [
+        {
+          from: ["DRAFT", "REVIEWED"],
+          on: { EDIT: [{ to: "DRAFT", update: ({ ctx }) => ({ edits: ctx.edits + 1 }) }] },
+        },
+      ],
+    });
+    expect(m.transition("DRAFT", "EDIT", { edits: 0 })).toMatchObject({ nextCtx: { edits: 1 } });
+    expect(m.transition("REVIEWED", "EDIT", { edits: 4 })).toMatchObject({ nextCtx: { edits: 5 } });
+  });
+});
+
+describe("FSM-27 R2: report an update fault apart from a refusal", () => {
+  const boom = new Error("boom");
+  const rows: Array<{ name: string; update: () => unknown; cause: (c: unknown) => void }> = [
+    {
+      name: 'an update that throws Error("boom")',
+      update: () => {
+        throw boom;
+      },
+      cause: (c) => expect(c).toBe(boom),
+    },
+    {
+      name: 'an update that throws the string "x"',
+      update: () => {
+        throw "x";
+      },
+      cause: (c) => expect(c).toBe("x"),
+    },
+    {
+      name: "an update that returns undefined",
+      update: () => undefined,
+      cause: (c) => {
+        expect(c).toBeInstanceOf(TypeError);
+        expect((c as Error).message).toBe("invalid update");
+      },
+    },
+    {
+      name: "an update that returns a rejected promise",
+      update: () => Promise.reject(new Error("later")),
+      cause: (c) => {
+        expect(c).toBeInstanceOf(TypeError);
+        expect((c as Error).message).toBe("invalid update");
+      },
+    },
+  ];
+
+  rows.forEach((row, i) => {
+    it(`FSM-27 AC2.${i + 1}: ${row.name} is UPDATE_FAULT, and no later branch runs`, async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        let gaveUp = 0;
+        const m = paymentWithUpdate(row.update, () => {
+          gaveUp += 1;
+        });
+        const ctx = { attempts: 0, amount: 0 };
+        const result = m.transition("PENDING", "DECLINE", ctx);
+        expect(result).toMatchObject({
+          ok: false,
+          reason: "UPDATE_FAULT",
+          rule: "PENDING:DECLINE:retry",
+          branch: 0,
+        });
+        row.cause(result.ok === false && result.reason === "UPDATE_FAULT" ? result.cause : null);
+        expect(gaveUp).toBe(0);
+        let thrown: unknown;
+        try {
+          m.assert("PENDING", "DECLINE", ctx);
+        } catch (err) {
+          thrown = err;
+        }
+        expect(thrown).toBeInstanceOf(UpdateFaultError);
+        expect((thrown as UpdateFaultError).code).toBe("UPDATE_FAULT");
+        const cause = (thrown as UpdateFaultError).cause;
+        row.cause(cause);
+        expect(m.can("PENDING", "DECLINE", ctx)).toBe(false);
+        expect(gaveUp).toBe(0);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+  });
+
+  it("FSM-27 AC2: a revoked proxy makes the promise test throw, which is UPDATE_FAULT", () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const result = paymentWithUpdate(() => proxy).transition("PENDING", "DECLINE", {
+      attempts: 0,
+      amount: 0,
+    });
+    expect(result).toMatchObject({ ok: false, reason: "UPDATE_FAULT", branch: 0 });
+  });
+
+  it("FSM-27 AC2: null, a number, a string and a promise of another realm are returned as the next context", () => {
+    const foreignPromise: unknown = runInNewContext("Promise.resolve(1)");
+    for (const value of [null, 0, "", foreignPromise]) {
+      const result = paymentWithUpdate(() => value).transition("PENDING", "DECLINE", {
+        attempts: 0,
+        amount: 0,
+      });
+      expect(result.ok && result.nextCtx).toBe(value);
+    }
+  });
+
+  it("FSM-27 AC2: a guard fault keeps its GUARD_FAULT reason and runs no update", () => {
+    let updates = 0;
+    const m = defineMachine({
+      name: "payment",
+      context: context<PaymentCtx>(),
+      events: { DECLINE: null },
+      initial: "PENDING",
+      transitions: {
+        PENDING: {
+          DECLINE: [
+            {
+              to: "FAILED",
+              guard: () => {
+                throw new Error("guard down");
+              },
+              update: ({ ctx }) => {
+                updates += 1;
+                return ctx;
+              },
+            },
+          ],
+        },
+        FAILED: {},
+      },
+    });
+    expect(m.transition("PENDING", "DECLINE", { attempts: 0, amount: 0 })).toMatchObject({
+      reason: "GUARD_FAULT",
+    });
+    expect(updates).toBe(0);
+  });
+});
+
+describe("FSM-27 R1: a branch update is checked at definition", () => {
+  const refused: Array<[string, unknown]> = [
+    ["7", 7],
+    ['"attempts + 1"', "attempts + 1"],
+    ["null", null],
+  ];
+  refused.forEach(([label, update], i) => {
+    it(`FSM-27 AC3.${i + 1}: update ${label} gives InvalidMachineDefinitionError`, () => {
+      expect(() => paymentWithUpdate(update)).toThrowError(InvalidMachineDefinitionError);
+    });
+  });
+
+  it("FSM-27 AC3.4: update undefined gives a machine, and its success has no nextCtx", () => {
+    const result = paymentWithUpdate(undefined).transition("PENDING", "DECLINE", {
+      attempts: 0,
+      amount: 0,
+    });
+    expect(result).toMatchObject({ ok: true, rule: "PENDING:DECLINE:retry" });
+    expect("nextCtx" in result).toBe(false);
+  });
+
+  it("FSM-27 AC3.5: update ({ ctx }) => ctx gives a machine", () => {
+    const ctx = { attempts: 0, amount: 0 };
+    const result = paymentWithUpdate(({ ctx: c }: { ctx: PaymentCtx }) => c).transition(
+      "PENDING",
+      "DECLINE",
+      ctx,
+    );
+    expect(result.ok && result.nextCtx).toBe(ctx);
+  });
+
+  it("FSM-27 AC3: an update in a shared block that is not a function is refused", () => {
+    expect(() =>
+      defineMachine({
+        name: "document",
+        events: { EDIT: null },
+        initial: "DRAFT",
+        transitions: { DRAFT: {}, REVIEWED: {} },
+        shared: [
+          { from: ["DRAFT", "REVIEWED"], on: { EDIT: [{ to: "DRAFT", update: 7 as never }] } },
+        ],
+      }),
+    ).toThrowError(InvalidMachineDefinitionError);
+  });
+});
+
+describe("FSM-27 R11: a branch field that is a getter is refused", () => {
+  const withTimeoutBranch = (branch: object) =>
+    defineMachine({
+      name: "payment",
+      events: { TIMEOUT: null },
+      initial: "PENDING",
+      transitions: { PENDING: { TIMEOUT: [branch as never] }, AUTHORIZED: {}, FAILED: {} },
+    });
+  const values: Record<string, unknown> = {
+    to: "FAILED",
+    guard: () => true,
+    effects: ["NOTIFY"],
+    update: ({ ctx }: { ctx: unknown }) => ctx,
+  };
+
+  (["to", "guard", "effects", "update"] as const).forEach((field, i) => {
+    it(`FSM-27 AC17.${i + 1}: a getter on ${field} of "PENDING" on "TIMEOUT" is refused, and never called`, () => {
+      let reads = 0;
+      const branch: Record<string, unknown> = { to: "FAILED" };
+      Object.defineProperty(branch, field, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return values[field];
+        },
+      });
+      expect(() => withTimeoutBranch(branch)).toThrowError(InvalidMachineDefinitionError);
+      expect(reads).toBe(0);
+    });
+  });
+
+  it("FSM-27 AC17: a setter alone on a branch field is refused too", () => {
+    const branch = { to: "FAILED" };
+    Object.defineProperty(branch, "guard", { enumerable: true, configurable: true, set() {} });
+    expect(() => withTimeoutBranch(branch)).toThrowError(InvalidMachineDefinitionError);
+  });
+
+  const sharedWith = (branch: object) =>
+    defineMachine({
+      name: "payment",
+      events: { TIMEOUT: null },
+      initial: "PENDING",
+      transitions: { PENDING: {}, AUTHORIZED: {}, FAILED: {} },
+      shared: [{ from: ["PENDING", "AUTHORIZED"], on: { TIMEOUT: [branch as never] } }],
+    });
+
+  it('FSM-27 AC17.5: a getter on to in a shared block from "PENDING" and "AUTHORIZED" is refused', () => {
+    let reads = 0;
+    const branch = {
+      get to() {
+        reads += 1;
+        return "FAILED";
+      },
+    };
+    expect(() => sharedWith(branch)).toThrowError(InvalidMachineDefinitionError);
+    expect(reads).toBe(0);
+  });
+
+  it("FSM-27 AC17.6: a data to in that shared block gives a machine, and a proxy counts 1 read of to", () => {
+    const reads: PropertyKey[] = [];
+    const branch = new Proxy(
+      { to: "FAILED" },
+      {
+        getOwnPropertyDescriptor(target, key) {
+          reads.push(key);
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+        get(target, key, receiver) {
+          reads.push(`get ${String(key)}`);
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    const m = sharedWith(branch);
+    expect(reads.filter((k) => k === "to" || k === "get to")).toEqual(["to"]);
+    expect(m.transition("PENDING", "TIMEOUT", {})).toMatchObject({ ok: true, to: "FAILED" });
+    expect(m.transition("AUTHORIZED", "TIMEOUT", {})).toMatchObject({ ok: true, to: "FAILED" });
+  });
+
+  it("FSM-27 AC17: an inherited branch field is not read, as in 0.2.0", () => {
+    let reads = 0;
+    const proto = {
+      get guard() {
+        reads += 1;
+        return () => false;
+      },
+    };
+    const branch = Object.assign(Object.create(proto), { to: "FAILED" });
+    const result = (() => {
+      try {
+        return withTimeoutBranch(branch).transition("PENDING", "TIMEOUT", {});
+      } catch (err) {
+        return err;
+      }
+    })();
+    expect(reads).toBe(0);
+    expect(result).toMatchObject({ ok: true, to: "FAILED" });
   });
 });

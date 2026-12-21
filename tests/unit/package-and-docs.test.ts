@@ -105,7 +105,7 @@ function stripFencedAndInlineCode(markdown: string): string {
 }
 
 /** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-10 D5). */
-const K1 = 4128;
+const K1 = 4352;
 
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
   it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", {
@@ -433,9 +433,9 @@ export const r = createRunner(m, {
     // The comparison names brainfsm by the package.json version, and one bracket holds each note.
     const comparison = readFileSync(join(ROOT, "docs/comparison.md"), "utf8");
     const labels = [...comparison.matchAll(/`brainfsm` \(`([^`]+)`\)/g)].map((m) => m[1]);
-    expect(labels.length).toBeGreaterThan(0);
-    for (const label of labels) expect(label).toBe(brain.version);
-    expect(comparison).not.toMatch(/\) \(`/);
+    // The section heading and the matrix header each name the version: both labels must match.
+    expect(labels).toEqual([brain.version, brain.version]);
+    expect(comparison).not.toMatch(/`brainfsm` \(`[^`]+`\) \(`/);
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));

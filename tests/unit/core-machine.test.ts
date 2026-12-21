@@ -1019,28 +1019,29 @@ describe("Core Engine: defineMachine, branch evaluation, singletons, errors, and
     expect(unboundGuardMachine.transition("A", "GO", {}).ok).toBe(true);
     expect(observedGuardThis).toBeUndefined();
 
-    // Stateful branch `to` getter is read once (cannot inject undeclared state after validation)
+    // FSM-27 R11: a branch `to` accessor is refused at definition and is never called
     let toReads = 0;
-    const singleToReadMachine = defineMachine({
-      name: "singleToRead",
-      events: { GO: null },
-      initial: "A",
-      transitions: {
-        A: {
-          GO: [
-            {
-              get to(): "B" {
-                toReads += 1;
-                return (toReads === 1 ? "B" : "UNDECLARED_GHOST") as "B";
+    const defineSingleToRead = () =>
+      defineMachine({
+        name: "singleToRead",
+        events: { GO: null },
+        initial: "A",
+        transitions: {
+          A: {
+            GO: [
+              {
+                get to(): "B" {
+                  toReads += 1;
+                  return (toReads === 1 ? "B" : "UNDECLARED_GHOST") as "B";
+                },
               },
-            },
-          ],
+            ],
+          },
+          B: {},
         },
-        B: {},
-      },
-    });
-    expect(toReads).toBe(1);
-    expect(singleToReadMachine.transition("A", "GO", {})).toMatchObject({ ok: true, to: "B" });
+      });
+    expect(defineSingleToRead).toThrow(/invalid to on "A"\."GO"\[0\]/);
+    expect(toReads).toBe(0);
 
     // Object.prototype.guard pollution does not block unguarded transitions, and throwing Symbol.toStringTag still yields TypeError("non-boolean guard")
     Object.defineProperty(Object.prototype, "guard", {
