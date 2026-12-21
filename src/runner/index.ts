@@ -473,11 +473,16 @@ function normalizeSnapshot<State extends string, Ctx, Token, Row>(
  * Resolves effect handlers from plain records or class-instance prototypes (binding `this`)
  * without walking onto `Object.prototype` / `Function.prototype` or invoking accessor getters.
  */
+/** An own property descriptor with no prototype: `value` and `get` are read from it alone. */
+const ownDesc = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
+  const d = Object.getOwnPropertyDescriptor(o as object, k);
+  return d && Object.setPrototypeOf(d, null);
+};
+
 function isRealmRootObjectPrototype(proto: object): boolean {
   return (
     proto === Object.prototype ||
-    (Object.getPrototypeOf(proto) === null &&
-      Object.getOwnPropertyDescriptor(proto, "__proto__")?.get !== undefined)
+    (Object.getPrototypeOf(proto) === null && ownDesc(proto, "__proto__")?.get !== undefined)
   );
 }
 
@@ -488,7 +493,7 @@ function lookupEffectHandler(
   if (rawEffects === null || typeof rawEffects !== "object") return undefined;
   let proto: object | null = rawEffects;
   while (proto !== null && typeof proto !== "function" && !isRealmRootObjectPrototype(proto)) {
-    const desc = Object.getOwnPropertyDescriptor(proto, effectName);
+    const desc = ownDesc(proto, effectName);
     if (desc !== undefined) {
       if (effectName === "constructor" && proto !== rawEffects) return undefined;
       const fn = "value" in desc ? desc.value : undefined;

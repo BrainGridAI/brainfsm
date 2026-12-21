@@ -3,7 +3,11 @@ import type { AnyMachine, MachineEvent, MachineState } from "../core/types.js";
 import { unwrapDefinedMachine } from "../core/verify-internal.js";
 
 const freeze = Object.freeze;
-const gpd = Object.getOwnPropertyDescriptor;
+/** An own property descriptor with no prototype: `value` and `get` are read from it alone. */
+const gpd = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
+  const d = Object.getOwnPropertyDescriptor(o as object, k);
+  return d && Object.setPrototypeOf(d, null);
+};
 const getProto = Object.getPrototypeOf;
 const ownKeys = Reflect.ownKeys;
 const OBJECT_PROTO = Object.prototype;

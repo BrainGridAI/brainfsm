@@ -23,7 +23,11 @@ import type {
 } from "./types.js";
 
 const freeze = Object.freeze;
-const gpd = Object.getOwnPropertyDescriptor;
+/** An own property descriptor with no prototype: `value` and `get` are read from it alone. */
+const gpd = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
+  const d = Object.getOwnPropertyDescriptor(o as object, k);
+  return d && Object.setPrototypeOf(d, null);
+};
 const proto = Object.getPrototypeOf;
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const defSym = <T extends object>(o: T, value: unknown): T =>
@@ -36,7 +40,11 @@ const wsAdd = WeakSet.prototype.add;
 let REGISTRY: unknown;
 try {
   const gDesc = Object.getOwnPropertyDescriptor(globalThis, INTERNAL_SYMBOL);
-  REGISTRY = gDesc && !(gDesc.writable || gDesc.configurable) ? gDesc.value : 0;
+  // Only an own data value counts: an accessor never reads an inherited `value`.
+  REGISTRY =
+    gDesc && Object.hasOwn(gDesc, "value") && !(gDesc.writable || gDesc.configurable)
+      ? gDesc.value
+      : 0;
 } catch {}
 if (!(REGISTRY instanceof WeakSet) || proto(REGISTRY) !== WeakSet.prototype) {
   REGISTRY = new WeakSet();
