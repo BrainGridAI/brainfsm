@@ -414,6 +414,28 @@ export const r = createRunner(m, {
       .find((line) => line.startsWith("| **`brainfsm` (`transition`, unguarded)** |"));
     expect(brainRowLine).toBeDefined();
     expect(brainRowLine).toContain(`\`${brain.version}\``);
+    // The speed figures come from a published run: the row names it, and the note names the same run.
+    const speedRun = brainRowLine?.match(/\(speed: `([^`]+)` run\)/)?.[1];
+    expect(speedRun).toBeDefined();
+    expect(readme).toContain(
+      `Its latency, its throughput, its speed ratios and the hot paths below come from the published \`${speedRun}\` run`,
+    );
+    // Every line that quotes that latency names the same run.
+    const latency = brainRowLine?.match(/\| \*\*`([\d.]+)`\*\* \|/)?.[1];
+    expect(latency).toBeDefined();
+    for (const file of ["README.md", "docs/architecture.md", "docs/comparison.md"]) {
+      const quoting = readFileSync(join(ROOT, file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(`\`${latency}\``));
+      expect(quoting.length, file).toBeGreaterThan(0);
+      for (const line of quoting) expect(line, file).toContain(`\`${speedRun}\``);
+    }
+    // The comparison names brainfsm by the package.json version, and one bracket holds each note.
+    const comparison = readFileSync(join(ROOT, "docs/comparison.md"), "utf8");
+    const labels = [...comparison.matchAll(/`brainfsm` \(`([^`]+)`\)/g)].map((m) => m[1]);
+    expect(labels.length).toBeGreaterThan(0);
+    for (const label of labels) expect(label).toBe(brain.version);
+    expect(comparison).not.toMatch(/\) \(`/);
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));
@@ -1193,7 +1215,7 @@ export const r = createRunner(m, {
     const comparison = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
 
     for (const section of [
-      "### 1. `brainfsm` (`0.1.0`)",
+      `### 1. \`brainfsm\` (\`${(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version}\`)`,
       "### 2. `xstate` v5 (`5.33.5`)",
       "### 3. `robot3` (`1.4.0`)",
       "### 4. `@zag-js/core` (`1.49.0`)",
