@@ -318,11 +318,10 @@ describe("FSM-27 R13: each docs block of deadlines equals its example source", a
     expect(ex.expire).toBe("EXPIRE");
     expect(ex.fired).toMatchObject({ ok: true, to: "EXPIRED" });
     expect(ex.staleAgain).toMatchObject({ ok: false, reason: "OWNERSHIP_LOST" });
-    expect(ex.rows.get('["kernos","doc-1"]')).toEqual({
-      status: "EXPIRED",
-      version: 4,
-      enteredAt: 0,
-    });
+    const row = ex.rows.get('["kernos","doc-1"]');
+    expect(row).toMatchObject({ status: "EXPIRED", version: 4 });
+    // The write starts the EXPIRED state, so the row keeps the time of that write (FND3).
+    expect(row?.enteredAt).toBeGreaterThan(0);
   });
 
   it("FSM-27 AC19.3: fireDeadline checks the token it was called with, not a later change", async () => {
