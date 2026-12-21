@@ -32,42 +32,53 @@ export const orderLine = defineMachine({
 });
 // #endregion
 
-/** One stored row: its status and a version that each write adds 1 to. */
+/** One stored row: its tenant and id, its status, and a version that each write adds 1 to. */
 export interface StoredRow {
+  readonly tenantId: string;
+  readonly id: string;
   readonly status: string;
   readonly version: number;
   /** The order a line belongs to; absent on an order. */
   readonly orderId?: string;
 }
 
+/** The key of a row: an injective encoding of the tenant and the id, never a joined string. */
+export const rowKey = (tenantId: string, id: string) => JSON.stringify([tenantId, id]);
+
 /**
  * A small in-memory store with transactions, in place of a database for this example. Adding a
  * line adds 1 to its order's version, so a check made before the new line no longer matches.
  */
-export const createStore = (rows: Record<string, StoredRow>) => {
-  const table = new Map(Object.entries(rows));
+export const createStore = (rows: readonly StoredRow[]) => {
+  const table = new Map(rows.map((row) => [rowKey(row.tenantId, row.id), row] as const));
   let commits = 0;
+  const read = (tenantId: string, id: string) => table.get(rowKey(tenantId, id));
   return {
-    table,
     commits: () => commits,
-    read: (key: string) => table.get(key),
+    read,
+    /** Writes a row at once, as another writer outside the transaction does. */
+    set: (row: StoredRow) => table.set(rowKey(row.tenantId, row.id), row),
+    /** The lines of one order of one tenant, matched on the stored tenant and order ids. */
     linesOf: (tenantId: string, orderId: string) =>
-      [...table.entries()]
-        .filter(([key, row]) => key.startsWith(`${tenantId}:`) && row.orderId === orderId)
-        .map(([key]) => key),
-    addLine(key: string, orderKey: string, orderId: string) {
-      table.set(key, { status: "PICKING", version: 1, orderId });
-      const o = table.get(orderKey) as StoredRow;
-      table.set(orderKey, { ...o, version: o.version + 1 });
+      [...table.values()].filter((row) => row.tenantId === tenantId && row.orderId === orderId),
+    addLine(tenantId: string, id: string, orderId: string) {
+      table.set(rowKey(tenantId, id), { tenantId, id, status: "PICKING", version: 1, orderId });
+      const o = read(tenantId, orderId) as StoredRow;
+      table.set(rowKey(tenantId, orderId), { ...o, version: o.version + 1 });
     },
-    /** Runs `work` on a copy; the copy replaces the table only when `work` returns. */
-    transaction(work: (write: (key: string, row: StoredRow) => void) => void) {
-      const copy = new Map(table);
-      work((key, row) => {
-        copy.set(key, row);
-      });
-      table.clear();
-      for (const [k, v] of copy) table.set(k, v);
+    /**
+     * Runs `work`, which queues writes, each with the version it expects. At commit every queued
+     * row must still have that version, or nothing is written; only the queued rows change.
+     */
+    transaction(work: (write: (row: StoredRow, expected: number) => void) => void) {
+      const queued: Array<{ row: StoredRow; expected: number }> = [];
+      work((row, expected) => queued.push({ row, expected }));
+      for (const { row, expected } of queued) {
+        if (read(row.tenantId, row.id)?.version !== expected) {
+          throw new Error(`${row.id} changed since it was checked`);
+        }
+      }
+      for (const { row } of queued) table.set(rowKey(row.tenantId, row.id), row);
       commits += 1;
     },
   };
@@ -78,7 +89,7 @@ export type Store = ReturnType<typeof createStore>;
 /** Hooks a test uses to act between the check and the write. */
 export interface CancelHooks {
   readonly afterCheck?: () => void;
-  readonly beforeWrite?: (key: string) => void;
+  readonly beforeWrite?: (row: StoredRow) => void;
 }
 
 // #region cancel all or none
@@ -88,33 +99,29 @@ export function cancelOrder(
   orderId: string,
   hooks: CancelHooks = {},
 ) {
-  const orderKey = `${tenantId}:${orderId}`;
-  const lineKeys = store.linesOf(tenantId, orderId);
-  const read = [orderKey, ...lineKeys].map((key) => ({ key, row: store.read(key) as StoredRow }));
+  const orderRow = store.read(tenantId, orderId);
+  if (!orderRow) return undefined;
+  const read = [orderRow, ...store.linesOf(tenantId, orderId)];
 
   // 1. Check the event against the order and each line, with no write.
   const checked = transitionAll(
-    read.map(({ key, row }, i) =>
+    read.map((row, i) =>
       i === 0
-        ? subject(order, row.status as "OPEN", {}, key)
-        : subject(orderLine, row.status as "PICKING", {}, key),
+        ? subject(order, row.status as "OPEN", {}, row.id)
+        : subject(orderLine, row.status as "PICKING", {}, row.id),
     ),
     "CANCEL",
   );
   if (!checked.ok) return checked; // { ok: false, at, key, failure }: nothing was written
   hooks.afterCheck?.();
 
-  // 2. Write every row in one transaction. A row that changed since the read throws, and the
-  //    transaction rolls back every write before it.
+  // 2. Queue every write with the version it was checked at, in one transaction. A row that
+  //    changed since the read fails the commit, and the transaction writes nothing.
   store.transaction((write) => {
     checked.results.forEach((success, i) => {
-      const { key, row } = read[i] as { key: string; row: StoredRow };
-      hooks.beforeWrite?.(key);
-      const now = store.read(key);
-      if (now?.version !== row.version || now.status !== success.from) {
-        throw new Error(`${key} changed since it was checked`);
-      }
-      write(key, { ...row, status: success.to, version: row.version + 1 });
+      const row = read[i] as StoredRow;
+      hooks.beforeWrite?.(row);
+      write({ ...row, status: success.to, version: row.version + 1 }, row.version);
     });
   });
   return checked; // { ok: true, results: [one success per row] }

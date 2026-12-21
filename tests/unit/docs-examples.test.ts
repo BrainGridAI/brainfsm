@@ -285,14 +285,14 @@ describe("FSM-27 R13: each docs block of transitionAll equals its example source
 
   it("FSM-27 AC19.2: the example cancels kernos:o-1 and both lines in one commit", async () => {
     const ex = await import("../../docs/examples/order-cancel-all.js");
-    const store = ex.createStore({
-      "kernos:o-1": { status: "OPEN", version: 1 },
-      "kernos:l-1": { status: "PICKING", version: 1, orderId: "o-1" },
-      "kernos:l-2": { status: "PICKING", version: 1, orderId: "o-1" },
-    });
+    const store = ex.createStore([
+      { tenantId: "kernos", id: "o-1", status: "OPEN", version: 1 },
+      { tenantId: "kernos", id: "l-1", status: "PICKING", version: 1, orderId: "o-1" },
+      { tenantId: "kernos", id: "l-2", status: "PICKING", version: 1, orderId: "o-1" },
+    ]);
     expect(ex.cancelOrder(store, "kernos", "o-1")).toMatchObject({ ok: true });
     expect(store.commits()).toBe(1);
-    expect([...store.table.values()].map((r) => r.status)).toEqual([
+    expect(["o-1", "l-1", "l-2"].map((id) => store.read("kernos", id)?.status)).toEqual([
       "CANCELLED",
       "CANCELLED",
       "CANCELLED",

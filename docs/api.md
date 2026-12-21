@@ -523,33 +523,29 @@ export function cancelOrder(
   orderId: string,
   hooks: CancelHooks = {},
 ) {
-  const orderKey = `${tenantId}:${orderId}`;
-  const lineKeys = store.linesOf(tenantId, orderId);
-  const read = [orderKey, ...lineKeys].map((key) => ({ key, row: store.read(key) as StoredRow }));
+  const orderRow = store.read(tenantId, orderId);
+  if (!orderRow) return undefined;
+  const read = [orderRow, ...store.linesOf(tenantId, orderId)];
 
   // 1. Check the event against the order and each line, with no write.
   const checked = transitionAll(
-    read.map(({ key, row }, i) =>
+    read.map((row, i) =>
       i === 0
-        ? subject(order, row.status as "OPEN", {}, key)
-        : subject(orderLine, row.status as "PICKING", {}, key),
+        ? subject(order, row.status as "OPEN", {}, row.id)
+        : subject(orderLine, row.status as "PICKING", {}, row.id),
     ),
     "CANCEL",
   );
   if (!checked.ok) return checked; // { ok: false, at, key, failure }: nothing was written
   hooks.afterCheck?.();
 
-  // 2. Write every row in one transaction. A row that changed since the read throws, and the
-  //    transaction rolls back every write before it.
+  // 2. Queue every write with the version it was checked at, in one transaction. A row that
+  //    changed since the read fails the commit, and the transaction writes nothing.
   store.transaction((write) => {
     checked.results.forEach((success, i) => {
-      const { key, row } = read[i] as { key: string; row: StoredRow };
-      hooks.beforeWrite?.(key);
-      const now = store.read(key);
-      if (now?.version !== row.version || now.status !== success.from) {
-        throw new Error(`${key} changed since it was checked`);
-      }
-      write(key, { ...row, status: success.to, version: row.version + 1 });
+      const row = read[i] as StoredRow;
+      hooks.beforeWrite?.(row);
+      write({ ...row, status: success.to, version: row.version + 1 }, row.version);
     });
   });
   return checked; // { ok: true, results: [one success per row] }

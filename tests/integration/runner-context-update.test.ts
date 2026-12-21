@@ -481,15 +481,15 @@ describe("FSM-27 R4: a replay of what the runner committed gives the stored cont
 });
 
 describe("FSM-27 R5: the host writes all subjects or none in one transaction", () => {
-  const rows = (l2: string) => ({
-    "kernos:o-1": { status: "OPEN", version: 1 },
-    "kernos:l-1": { status: "PICKING", version: 1, orderId: "o-1" },
-    "kernos:l-2": { status: l2, version: 1, orderId: "o-1" },
-    "rival:o-1": { status: "OPEN", version: 1 },
-    "rival:l-1": { status: "PICKING", version: 1, orderId: "o-1" },
-  });
+  const rows = (l2: string) => [
+    { tenantId: "kernos", id: "o-1", status: "OPEN", version: 1 },
+    { tenantId: "kernos", id: "l-1", status: "PICKING", version: 1, orderId: "o-1" },
+    { tenantId: "kernos", id: "l-2", status: l2, version: 1, orderId: "o-1" },
+    { tenantId: "rival", id: "o-1", status: "OPEN", version: 1 },
+    { tenantId: "rival", id: "l-1", status: "PICKING", version: 1, orderId: "o-1" },
+  ];
   const statuses = (store: OrderStore) =>
-    ["kernos:o-1", "kernos:l-1", "kernos:l-2"].map((k) => store.read(k)?.status);
+    ["o-1", "l-1", "l-2"].map((id) => store.read("kernos", id)?.status);
 
   const cases: Array<{
     name: string;
@@ -513,11 +513,17 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       commits: 0,
     },
     {
-      name: "another writer ships kernos:l-2 after the check and before the write",
+      name: "another writer ships kernos l-2 after the check and before the write",
       l2: "PICKING",
       hooks: (store) => ({
         afterCheck: () => {
-          store.table.set("kernos:l-2", { status: "SHIPPED", version: 2, orderId: "o-1" });
+          store.set({
+            tenantId: "kernos",
+            id: "l-2",
+            status: "SHIPPED",
+            version: 2,
+            orderId: "o-1",
+          });
         },
       }),
       after: ["OPEN", "PICKING", "SHIPPED"],
@@ -527,18 +533,18 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       name: "the write of the second row throws",
       l2: "PICKING",
       hooks: () => ({
-        beforeWrite: (key) => {
-          if (key === "kernos:l-1") throw new Error("disk full");
+        beforeWrite: (row) => {
+          if (row.id === "l-1") throw new Error("disk full");
         },
       }),
       after: ["OPEN", "PICKING", "PICKING"],
       commits: 0,
     },
     {
-      name: "another writer adds the line kernos:l-3 after the check",
+      name: "another writer adds the line kernos l-3 after the check",
       l2: "PICKING",
       hooks: (store) => ({
-        afterCheck: () => store.addLine("kernos:l-3", "kernos:o-1", "o-1"),
+        afterCheck: () => store.addLine("kernos", "l-3", "o-1"),
       }),
       after: ["OPEN", "PICKING", "PICKING"],
       commits: 0,
@@ -553,8 +559,8 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       else run();
       expect(statuses(store)).toEqual(c.after);
       expect(store.commits()).toBe(c.commits);
-      expect(store.read("rival:o-1")?.status).toBe("OPEN");
-      expect(store.read("rival:l-1")?.status).toBe("PICKING");
+      expect(store.read("rival", "o-1")?.status).toBe("OPEN");
+      expect(store.read("rival", "l-1")?.status).toBe("PICKING");
     });
   });
 
@@ -563,9 +569,36 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
     expect(cancelOrder(store, "kernos", "o-1")).toMatchObject({
       ok: false,
       at: 2,
-      key: "kernos:l-2",
+      key: "l-2",
       failure: { reason: "NO_TRANSITION" },
     });
+  });
+
+  it("FSM-27 AC10: a tenant whose id starts with another tenant's id keeps its rows (FND14)", () => {
+    const store = createOrderStore([
+      ...rows("PICKING"),
+      { tenantId: "kernos:west", id: "l-1", status: "PICKING", version: 1, orderId: "o-1" },
+      { tenantId: "kernos:west", id: "o-1", status: "OPEN", version: 1 },
+    ]);
+    expect(cancelOrder(store, "kernos", "o-1")).toMatchObject({ ok: true });
+    expect(statuses(store)).toEqual(["CANCELLED", "CANCELLED", "CANCELLED"]);
+    expect(store.read("kernos:west", "l-1")?.status).toBe("PICKING");
+    expect(store.read("kernos:west", "o-1")?.status).toBe("OPEN");
+    expect(cancelOrder(store, "kernos", "west:o-1")).toBeUndefined();
+  });
+
+  it("FSM-27 AC10: a line added during the write rolls the transaction back and stays (FND15)", () => {
+    const store = createOrderStore(rows("PICKING"));
+    const run = () =>
+      cancelOrder(store, "kernos", "o-1", {
+        beforeWrite: (row) => {
+          if (row.id === "l-1") store.addLine("kernos", "l-3", "o-1");
+        },
+      });
+    expect(run).toThrowError(Error);
+    expect(statuses(store)).toEqual(["OPEN", "PICKING", "PICKING"]);
+    expect(store.read("kernos", "l-3")?.status).toBe("PICKING");
+    expect(store.commits()).toBe(0);
   });
 });
 
