@@ -208,7 +208,10 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
     ) {
       return true;
     }
-    if (ts.isImportSpecifier(p) || ts.isBindingElement(p)) return true;
+    if (ts.isImportSpecifier(p)) return true;
+    // In a binding element only the bound name and the property name are names; a default value
+    // (`{ load = req }`) is a use of the value (FND57).
+    if (ts.isBindingElement(p)) return p.name === n || p.propertyName === n;
     // A check of the value is no escape: `x !== undefined`, `!x`, `typeof x`.
     if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) return true;
     if (ts.isTypeOfExpression(p)) return true;
@@ -363,6 +366,9 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(calls(`${req} use(req);`)).toContain("req<escaped>");
     expect(calls(`${req} function get() { return req; }`)).toContain("req<escaped>");
     expect(calls(`${req} const list = [req];`)).toContain("req<escaped>");
+    // FND57: a destructuring default is a use of the value too.
+    expect(calls(`${req} const { load = req } = {}; load("left-pad");`)).toContain("req<escaped>");
+    expect(calls(`${req} function f({ load = req } = {}) {}`)).toContain("req<escaped>");
     // A type position and a property name are not a use of the value.
     expect(
       calls("type T = { createRequire?: (from: string) => unknown }; const x = m.createRequire;"),
