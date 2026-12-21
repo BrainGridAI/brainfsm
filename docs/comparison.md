@@ -331,8 +331,9 @@ export async function runResearchWorkflow(
   const committed = await step.run("cas-claim-run", claimStep);
   for (const intent of committed.intents) {
     if (intent.type !== "START_PROVIDERS") continue;
-    // One key per commit and intent: the tenant, the entity, the replaced token, the intent id.
-    const key = JSON.stringify(["kernos", "run_42", committed.token, intent.id]);
+    // One key per commit and intent: the machine, the tenant, the entity, the replaced token and
+    // the intent id.
+    const key = JSON.stringify(["researchRun", "kernos", "run_42", committed.token, intent.id]);
     await step.run(`start-providers-${intent.id}-${committed.token}`, () => startProviders(key));
   }
 }

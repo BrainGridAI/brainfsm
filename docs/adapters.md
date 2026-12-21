@@ -578,6 +578,8 @@ interface WorkflowRunReceipt {
   token?: string;
   /** Absent on a receipt that the 0.1.x recipe stored before the upgrade. */
   intentIds?: readonly string[];
+  /** The machine name. Absent on a receipt that the 0.1.x or 0.2.x recipe stored. */
+  machine?: string;
 }
 
 interface WorkflowRunRow {
@@ -625,7 +627,8 @@ export async function executeWorkflowSteps(
 ): Promise<void> {
   // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
   // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects,
-  // token: String(params.token), intentIds: params.intents.map((intent) => intent.id) }`
+  // token: String(params.token), intentIds: params.intents.map((intent) => intent.id),
+  // machine: workflowEntityMachine.name }`
   // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
   const runner = createRunner(workflowEntityMachine, {
     adapter,
@@ -655,17 +658,19 @@ export async function executeWorkflowSteps(
     return stored;
   });
 
-  // A receipt stored by the 0.1.x recipe has no token and no intent ids. It replays with the
-  // 0.1.x step ids and keys, so a delivery made before the upgrade is not made again.
-  const { token, intentIds } = receipt;
+  // Each receipt replays with the key of the recipe that stored it, so a delivery made before an
+  // upgrade is not made again. A 0.1.x receipt has no token and no intent ids. A 0.2.x receipt
+  // has both and no machine name.
+  const { token, intentIds, machine } = receipt;
   for (const intentId of intentIds ?? receipt.effects) {
     await step.run(`effect-${intentId}-${receipt.version}`, async () => {
       // Key downstream calls as each effect handler does: the machine name, the whole entity key,
       // the replaced token and the intent id. Two effects with one tag stay apart, and so do two
       // tenants and two machines.
-      return intentIds && token !== undefined
-        ? JSON.stringify([workflowEntityMachine.name, key.tenantId, key.id, token, intentId])
-        : `${key.id}:${intentId}:${receipt.version}`;
+      if (!intentIds || token === undefined) return `${key.id}:${intentId}:${receipt.version}`;
+      return machine === undefined
+        ? JSON.stringify([key.tenantId, key.id, token, intentId])
+        : JSON.stringify([machine, key.tenantId, key.id, token, intentId]);
     });
   }
 }

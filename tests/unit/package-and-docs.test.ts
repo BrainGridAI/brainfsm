@@ -158,13 +158,11 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const esmRunner = await import(pathToFileURL(join(ROOT, "dist", "runner", "index.mjs")).href);
     const esmTesting = await import(pathToFileURL(join(ROOT, "dist", "testing", "index.mjs")).href);
     const esmMermaid = await import(pathToFileURL(join(ROOT, "dist", "mermaid", "index.mjs")).href);
-    const esmFlow = await import(pathToFileURL(join(ROOT, "dist", "flow", "index.mjs")).href);
 
     const cjsCore = requireFromTest(join(ROOT, "dist", "index.cjs"));
     const cjsRunner = requireFromTest(join(ROOT, "dist", "runner", "index.cjs"));
     const cjsTesting = requireFromTest(join(ROOT, "dist", "testing", "index.cjs"));
     const cjsMermaid = requireFromTest(join(ROOT, "dist", "mermaid", "index.cjs"));
-    const cjsFlow = requireFromTest(join(ROOT, "dist", "flow", "index.cjs"));
 
     expect(typeof esmCore.defineMachine).toBe("function");
     expect(typeof esmRunner.createRunner).toBe("function");
@@ -174,8 +172,6 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(typeof cjsRunner.createRunner).toBe("function");
     expect(typeof cjsTesting.verifyMachine).toBe("function");
     expect(typeof cjsMermaid.toMermaid).toBe("function");
-    expect(typeof esmFlow.replay).toBe("function");
-    expect(typeof cjsFlow.replay).toBe("function");
 
     // Cross-realm interop: build machine with ESM, run inside CJS runner, CJS verifier, and CJS Mermaid!
     const esmMachine = esmCore.defineMachine({
@@ -1015,6 +1011,7 @@ export const r = createRunner(m, {
         effects: readonly string[];
         token?: string;
         intentIds?: readonly string[];
+        machine?: string;
       },
     };
     const wfAdapter = {
@@ -1051,6 +1048,7 @@ export const r = createRunner(m, {
             effects: p.effects,
             token: String(p.token),
             intentIds: p.intents.map((intent) => intent.id),
+            machine: "workflowEntity",
           },
         };
         return { applied: true, row: dbRow };
@@ -1110,6 +1108,29 @@ export const r = createRunner(m, {
     );
     expect(casCommits).toBe(1);
     expect(effectRuns).toEqual(["run-1:EMIT_STARTED:1"]);
+
+    // A receipt that the 0.2.x recipe stored (a token and intent ids, no machine name) replays
+    // with the 0.2.x key, so a delivery made before the upgrade is deduplicated downstream.
+    checkpoints.clear();
+    effectRuns.length = 0;
+    dbRow = {
+      ...dbRow,
+      lastReceipt: {
+        stepId: "cas-queued-to-running",
+        version: 1,
+        effects: ["EMIT_STARTED"],
+        token: "0",
+        intentIds: ["QUEUED:START:0#0"],
+      },
+    };
+    await wfMod.exports.executeWorkflowSteps(
+      stepTools,
+      wfAdapter,
+      { tenantId: "t-1", id: "run-1" },
+      7,
+    );
+    expect(casCommits).toBe(1);
+    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
   });
 
   it("FSM-1 AC19.2: README.md documents the 5 production failure modes, 60s quickstart, and 9-contender measured benchmark table with exact versions", () => {
@@ -1536,7 +1557,6 @@ export const pBad2 = docRunner.dispatch("d1", mixedEv);
       expect(tv?.runner).toEqual(["./dist/runner/index.d.mts"]);
       expect(tv?.testing).toEqual(["./dist/testing/index.d.mts"]);
       expect(tv?.mermaid).toEqual(["./dist/mermaid/index.d.mts"]);
-      expect(tv?.flow).toEqual(["./dist/flow/index.d.mts"]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

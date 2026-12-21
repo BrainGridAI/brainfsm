@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -388,5 +389,39 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       .map((f) => readFileSync(f, "utf8"))
       .join("\n");
     expect(K3_RE.test(flowDts)).toBe(false);
+  });
+  it("FSM-27 AC20: the flow entrypoint loads through ESM, CommonJS and typesVersions", async () => {
+    const esmFlow = await import(pathToFileURL(join(ROOT, "dist", "flow", "index.mjs")).href);
+    const cjsFlow = createRequire(import.meta.url)(join(ROOT, "dist", "flow", "index.cjs"));
+    expect(typeof esmFlow.replay).toBe("function");
+    expect(typeof cjsFlow.replay).toBe("function");
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      typesVersions: Record<string, Record<string, string[]>>;
+    };
+    expect(pkg.typesVersions["*"]?.flow).toEqual(["./dist/flow/index.d.mts"]);
+  });
+
+  it("FSM-27 AC19: every key formula of token and intent id names the machine (FND37)", () => {
+    // A formula is a bracketed list that ends with a token and an intent id. Each must start with
+    // the machine name, so two machines that reach one rule id at one token never share a key.
+    const files = [
+      ...walk(join(ROOT, "src")),
+      ...walk(join(ROOT, "docs")).filter((f) => !f.endsWith("changelog.md")),
+      join(ROOT, "README.md"),
+    ].filter((f) => /\.(ts|md)$/.test(f));
+    const formula = /\[([^[\]\n]*?)\btoken,\s*intent\.id\]/g;
+    const missing: string[] = [];
+    let count = 0;
+    for (const file of files) {
+      for (const m of readFileSync(file, "utf8").matchAll(formula)) {
+        count += 1;
+        const head = (m[1] ?? "").trim();
+        if (!/^(?:machine|\w+Machine)\.name\b|^"(?:researchRun|workflowEntity|order)"/.test(head)) {
+          missing.push(`${relative(ROOT, file)}: ${m[0]}`);
+        }
+      }
+    }
+    expect(count).toBeGreaterThanOrEqual(5);
+    expect(missing).toEqual([]);
   });
 });

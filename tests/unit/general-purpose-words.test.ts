@@ -44,6 +44,7 @@ const GUARDED_FILES = [
   "tests/unit/flow-all.test.ts",
   "tests/unit/flow-deadlines.test.ts",
   "tests/unit/package-surface.test.ts",
+  "tests/unit/own-descriptor-fields.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -380,6 +381,7 @@ const FSM27_CREATED = [
   "tests/unit/flow-all.test.ts",
   "tests/unit/flow-deadlines.test.ts",
   "tests/unit/package-surface.test.ts",
+  "tests/unit/own-descriptor-fields.test.ts",
   "tests/integration/runner-context-update.test.ts",
   "tests/support/results-recorder.ts",
 ];

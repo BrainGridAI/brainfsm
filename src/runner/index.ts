@@ -162,7 +162,8 @@ export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>, Token = u
  * Runs once per intent of a committed transition, in order. `intent` is the typed effect with its
  * stable id, and `token` is the token the write replaced: the same for each delivery of one
  * commit. When the adapter never reuses a token for an entity (a version that only goes up),
- * `[key, token, intent.id]` keys an idempotent side effect; with no token it does not.
+ * `[machine.name, key, token, intent.id]` keys an idempotent side effect; with no token it does
+ * not. The machine name keeps two machines apart that reach one rule id at one token.
  */
 export type EffectHandler<
   State extends string,
