@@ -95,19 +95,22 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
   const creators = new Set(["createRequire"]);
   const requirers = new Set(["require"]);
-  const bindings: Array<[string, ts.Expression]> = [];
+  // Each binding: the bound name, where its value comes from, and whether the whitelist allows it:
+  // an import specifier, a `const` declaration, or an assignment that is a whole statement.
+  const bindings: Array<[string, ts.Expression, boolean]> = [];
   const collect = (node: ts.Node) => {
     // `import { createRequire as make }` and `import { require as r }` bind an alias too.
     if (ts.isImportSpecifier(node)) {
-      bindings.push([node.name.text, node.propertyName ?? node.name]);
+      bindings.push([node.name.text, node.propertyName ?? node.name, true]);
     }
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      if (ts.isIdentifier(node.name)) bindings.push([node.name.text, node.initializer]);
+      const isConst = (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      if (ts.isIdentifier(node.name)) bindings.push([node.name.text, node.initializer, isConst]);
       else if (ts.isObjectBindingPattern(node.name)) {
         for (const el of node.name.elements) {
           const key = el.propertyName ?? el.name;
           if (ts.isIdentifier(el.name) && (ts.isIdentifier(key) || ts.isStringLiteral(key))) {
-            bindings.push([el.name.text, key]);
+            bindings.push([el.name.text, key, isConst]);
           }
         }
       }
@@ -117,7 +120,7 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isIdentifier(node.left)
     ) {
-      bindings.push([node.left.text, node.right]);
+      bindings.push([node.left.text, node.right, ts.isExpressionStatement(node.parent)]);
     }
     ts.forEachChild(node, collect);
   };
@@ -176,25 +179,28 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
   };
   visit(sf);
 
-  // A require-like name may only be called or bound to another name. Any other use of its value
-  // (an object property, an argument, a return value, an array item) lets it escape the scan, so
-  // it is listed as `<name><escaped>` (FND56).
+  // A whitelist (FND56 to FND59): a require-like name may only be called, bound by an allowed
+  // binding, or checked. Every other use of its value (an object property, an argument, a return
+  // value, an array item, a default, an assignment inside an expression, a `let` binding) is
+  // listed as `<name><escaped>`.
   const aliasLeaves = new Set<ts.Node>();
-  for (const [name, init] of bindings) {
-    if (creators.has(name) || requirers.has(name))
+  for (const [name, init, allowed] of bindings) {
+    if (allowed && (creators.has(name) || requirers.has(name))) {
       for (const leaf of leavesOf(init)) aliasLeaves.add(leaf);
+    }
   }
   const isNamePosition = (n: ts.Identifier): boolean => {
     const p = n.parent;
     if (!p) return true;
     if (ts.isPropertyAccessExpression(p) && p.name === n) return true;
     if (ts.isCallExpression(p) && p.expression === n) return true;
+    // The target of an assignment is a name only when the assignment is a whole statement.
     if (
       ts.isBinaryExpression(p) &&
       p.left === n &&
       p.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
-      return true;
+      return ts.isExpressionStatement(p.parent);
     }
     if (
       (ts.isVariableDeclaration(p) ||
@@ -369,7 +375,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     const srcDir = join(ROOT, "src");
     const problems: string[] = [];
     const requireFiles: string[] = [];
-    for (const file of walk(srcDir).filter((f) => f.endsWith(".ts"))) {
+    for (const file of walk(srcDir)) {
       const rel = relative(ROOT, file);
       const { specs, requireCalls } = specifiersOf(file);
       if (requireCalls.length > 0) requireFiles.push(`${rel}: ${requireCalls.join(",")}`);
@@ -432,6 +438,10 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     // FND57: a destructuring default is a use of the value too.
     expect(calls(`${req} const { load = req } = {}; load("left-pad");`)).toContain("req<escaped>");
     expect(calls(`${req} function f({ load = req } = {}) {}`)).toContain("req<escaped>");
+    // FND59: an assignment inside an expression, and a `let` binding, are not on the whitelist.
+    expect(calls(`${req} let r: typeof req; (r = req)("left-pad");`)).toContain("req<escaped>");
+    expect(calls(`${req} let r = req; r("left-pad");`)).toContain("req<escaped>");
+    expect(calls(`${req} let r; r = req; r("x");`)).not.toContain("req<escaped>");
     // A type position and a property name are not a use of the value.
     expect(
       calls("type T = { createRequire?: (from: string) => unknown }; const x = m.createRequire;"),
@@ -468,7 +478,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
 
   it("FSM-27 AC20: every mention of a module loader in src/ is pinned by file and count (FND58)", () => {
     const pins: Record<string, Record<string, number>> = {};
-    for (const file of walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts"))) {
+    for (const file of walk(join(ROOT, "src"))) {
       const counts = loaderMentionsOf(file);
       if (Object.keys(counts).length > 0) pins[relative(ROOT, file)] = counts;
     }
@@ -679,5 +689,13 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(result.results[0]).toMatchObject({ nextCtx: { closed: true } });
     expect(Object.hasOwn(result.results[1] as object, "nextCtx")).toBe(false);
     expect(result.results[2]).toMatchObject({ nextCtx: null });
+  });
+  it("FSM-27 AC20: every file under src/ is a .ts file, so both scans read all of them (FND60)", () => {
+    const others = walk(join(ROOT, "src"))
+      .map((f) => relative(ROOT, f))
+      .filter((f) => !f.endsWith(".ts") || f.endsWith(".d.ts"));
+    expect(others).toEqual([]);
+    // The reported file would be read: the walk no longer filters by extension.
+    expect(specifiersOf("src/flow/helper.mts", 'import "left-pad";').specs).toEqual(["left-pad"]);
   });
 });
