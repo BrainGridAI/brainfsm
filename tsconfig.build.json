@@ -8,6 +8,12 @@
     "declarationMap": false,
     "removeComments": true
   },
-  "include": ["src/index.ts", "src/core/**/*.ts", "src/runner/**/*.ts", "src/mermaid/**/*.ts"],
+  "include": [
+    "src/index.ts",
+    "src/core/**/*.ts",
+    "src/runner/**/*.ts",
+    "src/mermaid/**/*.ts",
+    "src/flow/**/*.ts"
+  ],
   "exclude": ["**/*.test.ts", "node_modules", "dist"]
 }

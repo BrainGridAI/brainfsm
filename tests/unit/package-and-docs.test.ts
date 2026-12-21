@@ -105,7 +105,7 @@ function stripFencedAndInlineCode(markdown: string): string {
 }
 
 /** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-10 D5). */
-const K1 = 4128;
+const K1 = 4352;
 
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
   it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", {
@@ -117,7 +117,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     };
     expect(Object.keys(pkg.dependencies ?? {})).toHaveLength(0);
     expect(Object.keys(pkg.exports)).toEqual(
-      expect.arrayContaining([".", "./runner", "./testing", "./mermaid"]),
+      expect.arrayContaining([".", "./runner", "./testing", "./mermaid", "./flow"]),
     );
 
     // 1. Compile isomorphic source files programmatically with types: [] (zero @types/node).
@@ -126,6 +126,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       ...walkFiles(join(ROOT, "src", "core")).filter((f) => f.endsWith(".ts")),
       ...walkFiles(join(ROOT, "src", "runner")).filter((f) => f.endsWith(".ts")),
       ...walkFiles(join(ROOT, "src", "mermaid")).filter((f) => f.endsWith(".ts")),
+      ...walkFiles(join(ROOT, "src", "flow")).filter((f) => f.endsWith(".ts")),
     ];
 
     const program = ts.createProgram(isomorphicFiles, {
@@ -433,9 +434,9 @@ export const r = createRunner(m, {
     // The comparison names brainfsm by the package.json version, and one bracket holds each note.
     const comparison = readFileSync(join(ROOT, "docs/comparison.md"), "utf8");
     const labels = [...comparison.matchAll(/`brainfsm` \(`([^`]+)`\)/g)].map((m) => m[1]);
-    expect(labels.length).toBeGreaterThan(0);
-    for (const label of labels) expect(label).toBe(brain.version);
-    expect(comparison).not.toMatch(/\) \(`/);
+    // The section heading and the matrix header each name the version: both labels must match.
+    expect(labels).toEqual([brain.version, brain.version]);
+    expect(comparison).not.toMatch(/`brainfsm` \(`[^`]+`\) \(`/);
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));
@@ -574,6 +575,7 @@ export const r = createRunner(m, {
         "@braingrid/brainfsm/runner": ["./src/runner/index.ts"],
         "@braingrid/brainfsm/testing": ["./src/testing/index.ts"],
         "@braingrid/brainfsm/mermaid": ["./src/mermaid/index.ts"],
+        "@braingrid/brainfsm/flow": ["./src/flow/index.ts"],
       },
     };
 
@@ -684,7 +686,7 @@ export const r = createRunner(m, {
     const apiRows = apiSummarySection
       .split("\n")
       .filter((line) => line.startsWith("| `@braingrid/brainfsm"));
-    expect(apiRows).toHaveLength(4);
+    expect(apiRows).toHaveLength(5);
     const apiCheckLines: string[] = [];
     for (const row of apiRows) {
       const cells = row.split("|").map((c) => c.trim());
@@ -1009,6 +1011,7 @@ export const r = createRunner(m, {
         effects: readonly string[];
         token?: string;
         intentIds?: readonly string[];
+        machine?: string;
       },
     };
     const wfAdapter = {
@@ -1045,6 +1048,7 @@ export const r = createRunner(m, {
             effects: p.effects,
             token: String(p.token),
             intentIds: p.intents.map((intent) => intent.id),
+            machine: "workflowEntity",
           },
         };
         return { applied: true, row: dbRow };
@@ -1084,7 +1088,9 @@ export const r = createRunner(m, {
     );
     expect(casCommits).toBe(1);
     // The key holds the token that the commit replaced (version 0), as each effect handler gets.
-    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
+    expect(effectRuns).toEqual([
+      JSON.stringify(["workflowEntity", "t-1", "run-1", "0", "QUEUED:START:0#0"]),
+    ]);
 
     // A receipt that the 0.1.x recipe stored replays with the 0.1.x key, so a delivery made before
     // the upgrade is deduplicated downstream.

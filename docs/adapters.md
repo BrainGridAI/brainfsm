@@ -25,11 +25,11 @@ export type CasWriteResult<State extends string, Ctx, Token, Row> =
 Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `AdapterFor<typeof myMachine, Key, Token, Row>`, alongside `EffectsFor<typeof myMachine, Key, Row, Token>` for `effects` handler maps):
 
 1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` (or `undefined`) when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
-2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`).
+2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`). Write `input.nextCtx` as the new context in the same statement. It is the value the branch `update` returned, or the loaded `input.ctx` itself when the branch has no `update`, so an adapter that always writes `input.nextCtx` never loses a field. A `null` next context is written as `null`. On a retry after a lost write, the runner calls `update` again on the context it loaded again, so `input.nextCtx` never comes from a lost read.
    - If `1` row updated, return `{ applied: true, row: updatedRow }` (with an explicit `row` property).
    - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` on retry attempts (`attempt < maxAttempts`) or whenever `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
 
-Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound.
+Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound. The caller must not change it either while `dispatch` runs. When a key comes from an object that other code can change, pass a copy (`{ tenantId: key.tenantId, id: key.id }`), as `fireDeadline` in [docs/api.md](./api.md) does.
 
 ## Pattern 1: Status-Only CAS vs Versioned CAS
 
@@ -76,7 +76,7 @@ if (!result.ok && result.reason === "OWNERSHIP_LOST") {
 - Set mirror timestamps (`completed_at = CASE WHEN $6 THEN NOW() ELSE completed_at END` when `input.effects.includes("PUBLISH_REPORT")`).
 - Insert transactional outbox rows (`INSERT INTO outbox_events ...`) inside the same ACID commit as the `UPDATE` statement, one per intent, while keeping fast in-process notifications (`revalidateTag`, WebSocket broadcast) in `createRunner` `effects` handlers.
 
-Key each outbox row on the entity key, the token that the write replaced (`input.token`) and `intent.id`, with an injective encoding of the whole tuple, for example `JSON.stringify([key, token, intent.id])` where the key and the token are strings. An adapter with another key or token type maps each to a string that it never reuses for another value. The key is the same for each delivery of one commit and different for two commits only when the adapter never reuses a token for an entity: a version column that only goes up does this. Each `effects` handler gets the same `intent` and `token`, so it can use the same key. When two machines share an outbox or a downstream service, put the machine name in the entity key too: two machines can reach the same rule id, such as `PENDING:APPROVE:0#0`, at the same token. [docs/api.md](./api.md#an-outbox-in-the-same-write-intents-in-compareandset) shows a worked example.
+Key each outbox row on the machine name, the entity key, the token that the write replaced (`input.token`) and `intent.id`, with an injective encoding of the whole tuple, for example `JSON.stringify([machine.name, key, token, intent.id])` where the key and the token are strings. An adapter with another key or token type maps each to a string that it never reuses for another value. The key is the same for each delivery of one commit and different for two commits only when the adapter never reuses a token for an entity: a version column that only goes up does this. Each `effects` handler gets the same `intent` and `token`, so it can use the same key. The machine name keeps two machines apart that share an outbox or a downstream service: two machines can reach the same rule id, such as `PENDING:APPROVE:0#0`, at the same token. The runner has no request id of its own. When your host retries one request (a queue message or an HTTP call with its own id), keep that id in your own table to drop a second delivery of the request; the intent key only drops a second delivery of one commit. [docs/api.md](./api.md#an-outbox-in-the-same-write-intents-in-compareandset) shows a worked example.
 
 A row whose stored status the machine does not declare makes `dispatch` reject with `UnknownStateError`, with no write and no effect: keep legacy states in `transitions` during a migration (Pattern 6).
 
@@ -121,6 +121,17 @@ Each staged `run` thunk rejects with `EffectsFailedError` when a post-commit eff
 
 If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` runs on every committed transition (even when `effects` is `[]`, because it also stages the `"Transition committed"` log) and must register synchronously (`(run: () => Promise<void>) => void`): throwing or returning a `Promise` or generator iterator from `deferEffects` disarms the staged thunk (any later call to `run()` resolves `undefined` as a no-op) and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async or generator return). On autocommit adapters (`pool.query`), the CAS write has already landed and its staged commit log and effects are skipped if `deferEffects` fails; rollback on a `deferEffects` throw occurs only when `compareAndSet` ran inside an open SQL transaction, so reconcile out-of-band (transactional outbox or idempotent re-dispatch) on autocommit and wrap background schedulers in a block (`deferEffects: (run) => { void queue.add(run); }`) so `deferEffects` returns `void`.
 
+### All or none with `transitionAll`
+
+When one action must move several rows of one or more machines, such as an order and each of its lines, check them first with `transitionAll` from `@braingrid/brainfsm/flow`, then write every success in one transaction of your own store:
+
+1. Read each row with its state and version, scoped by tenant (`WHERE tenant_id = $1 AND order_id = $2`).
+2. Call `transitionAll([subject(order, row.status, ctx, key), ...lines], "CANCEL")`. A refusal names the row (`at`, `key`) and its `failure`; write nothing. Keep the tenant and the id as separate values in each key and in each query (`JSON.stringify([tenantId, id])`, never `` `${tenantId}:${id}` ``), so two tenants never share a key.
+3. In one transaction, write each success with a version check on its row (`UPDATE ... WHERE tenant_id = $1 AND id = $2 AND status = $from AND version = $version`). When an update matches `0` rows, throw so the transaction rolls back every write before it. When a success has `nextCtx` (its branch has an `update`), write `success.nextCtx` as the new context in the same statement; a `null` next context is written as `null`. A success with no `nextCtx` keeps the context you read: unlike the runner's `input.nextCtx`, it is absent when the branch has no `update`.
+4. When a new child row changes the result (a line added after the check), add `1` to the parent's version when you add the child, so the parent's version check fails.
+
+`brainfsm` runs no effect and logs nothing for these rows. Run your effects after `COMMIT`, as for Pattern 4. [docs/api.md](./api.md#one-event-several-records-subject-transitionall) shows a worked example that the test suite runs.
+
 ## Pattern 5: Unknown-Commit Network Timeouts
 
 If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `@braingrid/brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.
@@ -128,7 +139,7 @@ If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP
 Handle transport timeouts explicitly:
 
 1. Let the `ETIMEDOUT` error surface to your caller or job queue retry policy.
-2. Make external effects idempotent by keying outbound webhooks, emails, or workflow triggers on the entity key, the replaced token and the intent id (`Idempotency-Key: ["run_123","5","QUEUED:CLAIM:0#0"]`). Each handler gets `intent` and `token`; two effects with one tag in one commit have different intent ids.
+2. Make external effects idempotent by keying outbound webhooks, emails, or workflow triggers on the machine name, the entity key, the replaced token and the intent id (`Idempotency-Key: ["job","run_123","5","QUEUED:CLAIM:0#0"]`). Each handler gets `intent` and `token`; two effects with one tag in one commit have different intent ids. An effect that a 0.2.x worker sent before the upgrade keeps its 0.2.x key `[key, token, intent.id]`: store which key form each receipt used, so a retry after the upgrade is not delivered twice. The durable recipe below shows it.
 3. On retry, reload the row (`load(key)`) or include an `applied_op_id` column on the entity row so a retried worker sees whether its write already landed before re-dispatching.
 
 ## Pattern 6: Schema Evolution and Rolling Deploys
@@ -567,6 +578,8 @@ interface WorkflowRunReceipt {
   token?: string;
   /** Absent on a receipt that the 0.1.x recipe stored before the upgrade. */
   intentIds?: readonly string[];
+  /** The machine name. Absent on a receipt that the 0.1.x or 0.2.x recipe stored. */
+  machine?: string;
 }
 
 interface WorkflowRunRow {
@@ -614,7 +627,8 @@ export async function executeWorkflowSteps(
 ): Promise<void> {
   // `adapter.compareAndSet` enforces `WHERE status = from AND version = token AND lease_token = row.leaseToken`
   // and persists `lastReceipt = { stepId: "cas-queued-to-running", version: nextVersion, effects: params.effects,
-  // token: String(params.token), intentIds: params.intents.map((intent) => intent.id) }`
+  // token: String(params.token), intentIds: params.intents.map((intent) => intent.id),
+  // machine: workflowEntityMachine.name }`
   // in the same atomic SQL write so a worker crash before step checkpointing replays without NO_TRANSITION.
   const runner = createRunner(workflowEntityMachine, {
     adapter,
@@ -644,16 +658,19 @@ export async function executeWorkflowSteps(
     return stored;
   });
 
-  // A receipt stored by the 0.1.x recipe has no token and no intent ids. It replays with the
-  // 0.1.x step ids and keys, so a delivery made before the upgrade is not made again.
-  const { token, intentIds } = receipt;
+  // Each receipt replays with the key of the recipe that stored it, so a delivery made before an
+  // upgrade is not made again. A 0.1.x receipt has no token and no intent ids. A 0.2.x receipt
+  // has both and no machine name.
+  const { token, intentIds, machine } = receipt;
   for (const intentId of intentIds ?? receipt.effects) {
     await step.run(`effect-${intentId}-${receipt.version}`, async () => {
-      // Key downstream calls as each effect handler does: the whole entity key, the replaced
-      // token and the intent id. Two effects with one tag stay apart, and so do two tenants.
-      return intentIds && token !== undefined
+      // Key downstream calls as each effect handler does: the machine name, the whole entity key,
+      // the replaced token and the intent id. Two effects with one tag stay apart, and so do two
+      // tenants and two machines.
+      if (!intentIds || token === undefined) return `${key.id}:${intentId}:${receipt.version}`;
+      return machine === undefined
         ? JSON.stringify([key.tenantId, key.id, token, intentId])
-        : `${key.id}:${intentId}:${receipt.version}`;
+        : JSON.stringify([machine, key.tenantId, key.id, token, intentId]);
     });
   }
 }

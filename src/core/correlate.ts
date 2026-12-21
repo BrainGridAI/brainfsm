@@ -34,7 +34,11 @@ export type CorrelationPrimitive = string | number | boolean | null;
 export const MAX_CORRELATION_KEYS = 32;
 
 const getProto = Object.getPrototypeOf;
-const getDesc = Object.getOwnPropertyDescriptor;
+/** An own property descriptor with no prototype: `value` and `get` are read from it alone. */
+const getDesc = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
+  const d = Object.getOwnPropertyDescriptor(o as object, k);
+  return d && Object.setPrototypeOf(d, null);
+};
 const SKIP_KEYS: ReadonlySet<string> = new Set<string>([
   ...PROTECTED_KEYS,
   "__proto__",

@@ -9,7 +9,11 @@ import type {
 } from "./types.js";
 
 const freeze = Object.freeze;
-const gpd = Object.getOwnPropertyDescriptor;
+/** An own property descriptor with no prototype: `value` and `get` are read from it alone. */
+const gpd = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
+  const d = Object.getOwnPropertyDescriptor(o as object, k);
+  return d && Object.setPrototypeOf(d, null);
+};
 const INTERNAL_SYMBOL = Symbol.for("brainfsm.internal");
 const wsHas = WeakSet.prototype.has;
 const MACHINE_REGISTRY = gpd(defineMachine, INTERNAL_SYMBOL)?.value as WeakSet<object>;
