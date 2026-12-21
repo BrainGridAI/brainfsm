@@ -219,3 +219,15 @@ describe("FSM-27 RR2 fixes: transitionAll reads the list length as an own number
     expect(result.ok).toBe(true);
   });
 });
+
+describe("FSM-27 RR3 fixes: transitionAll refuses a negative length", () => {
+  it("FSM-27 AC9.6: a proxy whose own length is -1 is a TypeError, not an empty success (FND49)", () => {
+    const list = new Proxy([subject(order, "CANCELLED", {}, "o-1")], {
+      getOwnPropertyDescriptor: (target, key) => {
+        const d = Reflect.getOwnPropertyDescriptor(target, key);
+        return key === "length" && d ? { ...d, value: -1 } : d;
+      },
+    });
+    expect(() => transitionAll(list, "CANCEL")).toThrowError(TypeError);
+  });
+});
