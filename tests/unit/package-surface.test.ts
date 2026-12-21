@@ -97,6 +97,10 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
   const requirers = new Set(["require"]);
   const bindings: Array<[string, ts.Expression]> = [];
   const collect = (node: ts.Node) => {
+    // `import { createRequire as make }` and `import { require as r }` bind an alias too.
+    if (ts.isImportSpecifier(node)) {
+      bindings.push([node.name.text, node.propertyName ?? node.name]);
+    }
     if (ts.isVariableDeclaration(node) && node.initializer) {
       if (ts.isIdentifier(node.name)) bindings.push([node.name.text, node.initializer]);
       else if (ts.isObjectBindingPattern(node.name)) {
@@ -274,6 +278,12 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(calls('let r; r = (globalThis as any).require ?? other; r("x");')).toEqual(['r("x")']);
     expect(calls('module["require"]("x");')).toEqual(['require("x")']);
     expect(calls('const x = load; x("y");')).toEqual([]);
+    // FND50: a renamed import of createRequire is an alias.
+    expect(
+      calls(
+        'import { createRequire as make } from "node:module"; const r = make(here); r("left-pad");',
+      ),
+    ).toEqual(["make()", 'r("left-pad")']);
   });
 
   it("FSM-27 AC20: each entrypoint's option and config fields are the 0.2.0 ones plus update", () => {
