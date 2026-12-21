@@ -272,6 +272,15 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(calls(`${req} export { req as load3 };`)).toContain("req<exported>");
     expect(calls(`${req} export default req;`)).toContain("req<exported>");
     expect(calls(`${req} export const other = 1;`)).not.toContain("req<exported>");
+    // FND11: a name bound at any depth of a destructuring pattern is exported too.
+    const nested = (pattern: string, value: string, name: string) =>
+      calls(`${req} export let ${pattern} = ${value}; ${name} = req;`);
+    expect(nested("{ nested: { load4 } }", "{ nested: { load4: 0 } }", "load4")).toContain(
+      "load4<exported>",
+    );
+    expect(nested("[[load5]]", "[[0]]", "load5")).toContain("load5<exported>");
+    expect(nested("{ a: [{ load6 = 0 }] }", "{ a: [{}] }", "load6")).toContain("load6<exported>");
+    expect(nested("[, ...load7]", "[0]", "load7")).toContain("load7<exported>");
   });
 
   it("FSM-27 AC20: each entrypoint's option and config fields are the 0.2.0 ones plus update", () => {

@@ -77,12 +77,19 @@ describe("the guard tests refuse what they guard against", () => {
     const file = "tests/unit/package-surface.test.ts";
     const name = "every import in src/ resolves inside src/";
     expect(runInCopy(file, name, () => {})).toBe(0);
-    const status = runInCopy(file, name, (dir) => {
-      const path = join(dir, "src", "testing", "scanner-ts-erase.ts");
-      const anchor = "      const mod = req(";
-      replaceOnce(path, anchor, `      exportedLoad = req;\n${anchor}`);
-      writeFileSync(path, `${readFileSync(path, "utf8")}\nexport let exportedLoad: unknown;\n`);
-    });
-    expect(status).toBe(1);
-  }, 120_000);
+    // A direct export (FND9) and a name deep in a destructuring pattern (FND11).
+    const declarations = [
+      "export let exportedLoad: unknown;",
+      "export let { nested: { exportedLoad } } = { nested: { exportedLoad: undefined as unknown } };",
+    ];
+    for (const declaration of declarations) {
+      const status = runInCopy(file, name, (dir) => {
+        const path = join(dir, "src", "testing", "scanner-ts-erase.ts");
+        const anchor = "      const mod = req(";
+        replaceOnce(path, anchor, `      exportedLoad = req;\n${anchor}`);
+        writeFileSync(path, `${readFileSync(path, "utf8")}\n${declaration}\n`);
+      });
+      expect([declaration, status]).toEqual([declaration, 1]);
+    }
+  }, 180_000);
 });

@@ -229,32 +229,42 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
   // An alias that the module exports leaves the file: another file imports it with fresh alias
   // sets and would call it unseen. Each exported alias is listed as `<name><exported>` (FND9).
   const exported = new Set<string>();
-  for (const st of sf.statements) {
-    const isExport = (ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined)?.some(
+  // Every name a binding pattern binds, at any depth (FND11).
+  const bindNames = (name: ts.BindingName) => {
+    if (ts.isIdentifier(name)) {
+      exported.add(name.text);
+      return;
+    }
+    for (const el of name.elements) if (ts.isBindingElement(el)) bindNames(el.name);
+  };
+  // The scan reads emitted JavaScript, so a namespace or an `export import` is already plain
+  // code here. Each declaration with an `export` modifier, each local `export { }` list and each
+  // `export default` is collected.
+  const collectExports = (node: ts.Node) => {
+    const isExport = (ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined)?.some(
       (m) => m.kind === ts.SyntaxKind.ExportKeyword,
     );
-    if (isExport && ts.isVariableStatement(st)) {
-      for (const d of st.declarationList.declarations) {
-        if (ts.isIdentifier(d.name)) exported.add(d.name.text);
-        else
-          for (const el of d.name.elements)
-            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) exported.add(el.name.text);
+    if (isExport && ts.isVariableStatement(node)) {
+      for (const d of node.declarationList.declarations) bindNames(d.name);
+    } else if (
+      isExport &&
+      (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name)
+    ) {
+      exported.add(node.name.text);
+    } else if (ts.isExportDeclaration(node) && !node.moduleSpecifier && node.exportClause) {
+      if (ts.isNamedExports(node.exportClause)) {
+        for (const el of node.exportClause.elements)
+          exported.add((el.propertyName ?? el.name).text);
       }
-    }
-    if (isExport && (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) {
-      exported.add(st.name.text);
-    }
-    if (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause) {
-      if (ts.isNamedExports(st.exportClause)) {
-        for (const el of st.exportClause.elements) exported.add((el.propertyName ?? el.name).text);
-      }
-    }
-    if (ts.isExportAssignment(st)) {
-      for (const leaf of leavesOf(st.expression)) {
+    } else if (ts.isExportAssignment(node)) {
+      for (const leaf of leavesOf(node.expression)) {
         if (ts.isIdentifier(leaf)) exported.add(leaf.text);
       }
     }
-  }
+  };
+  for (const st of sf.statements) collectExports(st);
   for (const name of [...creators, ...requirers]) {
     if (exported.has(name)) requireCalls.push(`${name}<exported>`);
   }
