@@ -39,6 +39,7 @@ const GUARDED_FILES = [
   "tests/unit/context-update.test.ts",
   "tests/integration/runner-context-update.test.ts",
   "tests/support/results-recorder.ts",
+  "tests/support/require-scan.ts",
   "tests/unit/flow-replay.test.ts",
   "tests/unit/context-update-types.test.ts",
   "tests/unit/flow-all.test.ts",
@@ -443,6 +444,7 @@ const FSM27_CREATED = [
   "tests/support/runner-diagnostics-calls.ts",
   "tests/integration/runner-context-update.test.ts",
   "tests/support/results-recorder.ts",
+  "tests/support/require-scan.ts",
 ];
 
 describe("FSM-27 R12: the word guard covers the new files and every extension", () => {

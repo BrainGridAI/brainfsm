@@ -1,0 +1,262 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+/**
+ * Lists the module specifiers and require calls of a source file (FSM-27 R14). The package
+ * surface test reads every file of `src/` through it.
+ */
+
+/** Unwraps parentheses, casts, `!`, `??`, `||`, `&&` and `?:` to the expressions a value comes from. */
+const leavesOf = (e: ts.Expression): ts.Expression[] => {
+  if (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isSatisfiesExpression(e)
+  ) {
+    return leavesOf(e.expression);
+  }
+  if (ts.isConditionalExpression(e)) return [...leavesOf(e.whenTrue), ...leavesOf(e.whenFalse)];
+  if (
+    ts.isBinaryExpression(e) &&
+    [
+      ts.SyntaxKind.QuestionQuestionToken,
+      ts.SyntaxKind.BarBarToken,
+      ts.SyntaxKind.AmpersandAmpersandToken,
+      ts.SyntaxKind.CommaToken,
+    ].includes(e.operatorToken.kind)
+  ) {
+    return [...leavesOf(e.left), ...leavesOf(e.right)];
+  }
+  return [e];
+};
+
+/** The name an identifier, a property read or an element read with a string key gives. */
+const nameOf = (e: ts.Expression): string => {
+  const [leaf] = leavesOf(e);
+  if (!leaf) return "";
+  if (ts.isIdentifier(leaf) || ts.isStringLiteral(leaf)) return leaf.text;
+  if (ts.isPropertyAccessExpression(leaf)) return leaf.name.text;
+  if (ts.isElementAccessExpression(leaf) && ts.isStringLiteralLike(leaf.argumentExpression)) {
+    return leaf.argumentExpression.text;
+  }
+  return "";
+};
+
+/**
+ * The JavaScript the TypeScript compiler emits for one source file, parsed as JavaScript. The
+ * compiler removes every type position (annotations, casts, type arguments, instantiation
+ * expressions, `implements` clauses, type-only imports), so a scan of this tree sees only code
+ * that runs, and needs no rule for any type syntax (FND62).
+ */
+const emittedOf = (file: string, text: string): ts.SourceFile => {
+  const js = ts.transpileModule(text, {
+    fileName: file,
+    reportDiagnostics: false,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  return ts.createSourceFile(`${file}.js`, js, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+};
+
+/**
+ * Every module specifier and require-like call of one source file. The specifiers come from the
+ * source, so a type-only import is listed too. The require scan reads the emitted JavaScript
+ * (`emittedOf`). A name assigned from `createRequire`, from `require`, from a call of a
+ * `createRequire` alias or from another alias is an alias too, and each call through one is
+ * listed with its argument (`<computed>` when the argument is not a string literal).
+ */
+export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
+  const sf = emittedOf(file, text);
+  const creators = new Set(["createRequire"]);
+  const requirers = new Set(["require"]);
+  // Each binding: the bound name, where its value comes from, and whether the whitelist allows it:
+  // an import specifier, a `const` declaration, or an assignment that is a whole statement.
+  const bindings: Array<[string, ts.Expression, boolean]> = [];
+  const collect = (node: ts.Node) => {
+    // `import { createRequire as make }` and `import { require as r }` bind an alias too.
+    if (ts.isImportSpecifier(node)) {
+      bindings.push([node.name.text, node.propertyName ?? node.name, true]);
+    }
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const isConst = (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      if (ts.isIdentifier(node.name)) bindings.push([node.name.text, node.initializer, isConst]);
+      else if (ts.isObjectBindingPattern(node.name)) {
+        for (const el of node.name.elements) {
+          const key = el.propertyName ?? el.name;
+          if (ts.isIdentifier(el.name) && (ts.isIdentifier(key) || ts.isStringLiteral(key))) {
+            bindings.push([el.name.text, key, isConst]);
+          }
+        }
+      }
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)
+    ) {
+      bindings.push([node.left.text, node.right, ts.isExpressionStatement(node.parent)]);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, init] of bindings) {
+      for (const leaf of leavesOf(init)) {
+        const from = ts.isCallExpression(leaf) ? "" : nameOf(leaf);
+        const madeBy = ts.isCallExpression(leaf) ? nameOf(leaf.expression) : "";
+        const target = creators.has(from)
+          ? creators
+          : requirers.has(from) || creators.has(madeBy)
+            ? requirers
+            : undefined;
+        if (target && !target.has(name)) {
+          target.add(name);
+          grew = true;
+        }
+      }
+    }
+  }
+  const specs: string[] = [];
+  const requireCalls: string[] = [];
+  const visitSpecs = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      specs.push(node.moduleSpecifier.text);
+    }
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      const lit = node.argument.literal;
+      if (ts.isStringLiteral(lit)) specs.push(lit.text);
+    }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const e = node.moduleReference.expression;
+      if (ts.isStringLiteral(e)) specs.push(e.text);
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = node.arguments[0];
+      specs.push(arg && ts.isStringLiteral(arg) ? arg.text : "<computed>");
+    }
+    ts.forEachChild(node, visitSpecs);
+  };
+  visitSpecs(source);
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const name = nameOf(node.expression);
+      const arg = node.arguments[0];
+      if (creators.has(name)) requireCalls.push(`${name}()`);
+      else if (requirers.has(name)) {
+        requireCalls.push(
+          `${name}(${arg && ts.isStringLiteralLike(arg) ? JSON.stringify(arg.text) : "<computed>"})`,
+        );
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  // A whitelist (FND56 to FND59): a require-like name may only be called, bound by an allowed
+  // binding, or checked. Every other use of its value (an object property, an argument, a return
+  // value, an array item, a default, an assignment inside an expression, a `let` binding) is
+  // listed as `<name><escaped>`.
+  const aliasLeaves = new Set<ts.Node>();
+  for (const [name, init, allowed] of bindings) {
+    if (allowed && (creators.has(name) || requirers.has(name))) {
+      for (const leaf of leavesOf(init)) aliasLeaves.add(leaf);
+    }
+  }
+  const isNamePosition = (n: ts.Identifier): boolean => {
+    const p = n.parent;
+    if (!p) return true;
+    if (ts.isPropertyAccessExpression(p) && p.name === n) return true;
+    if (ts.isCallExpression(p) && p.expression === n) return true;
+    // The target of an assignment is a name only when the assignment is a whole statement.
+    if (
+      ts.isBinaryExpression(p) &&
+      p.left === n &&
+      p.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      return ts.isExpressionStatement(p.parent);
+    }
+    if (
+      (ts.isVariableDeclaration(p) ||
+        ts.isParameter(p) ||
+        ts.isPropertyDeclaration(p) ||
+        ts.isPropertyAssignment(p) ||
+        ts.isFunctionDeclaration(p)) &&
+      p.name === n
+    ) {
+      return true;
+    }
+    if (ts.isImportSpecifier(p)) return true;
+    // In a binding element only the bound name and the property name are names; a default value
+    // (`{ load = req }`) is a use of the value (FND57).
+    if (ts.isBindingElement(p)) return p.name === n || p.propertyName === n;
+    // A check of the value is no escape: `x !== undefined`, `!x`, `typeof x`.
+    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) return true;
+    if (ts.isTypeOfExpression(p)) return true;
+    if (
+      ts.isBinaryExpression(p) &&
+      [
+        ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsEqualsToken,
+        ts.SyntaxKind.EqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsToken,
+      ].includes(p.operatorToken.kind)
+    ) {
+      return true;
+    }
+    // The emitted JavaScript has no type position, so every other mention is a use of the value,
+    // a class `extends` expression (FND61) and an instantiation expression (FND62) included.
+    return false;
+  };
+  const escapes = (node: ts.Node) => {
+    if (
+      ts.isIdentifier(node) &&
+      (creators.has(node.text) || requirers.has(node.text)) &&
+      !aliasLeaves.has(node) &&
+      !isNamePosition(node)
+    ) {
+      requireCalls.push(`${node.text}<escaped>`);
+    }
+    ts.forEachChild(node, escapes);
+  };
+  escapes(sf);
+
+  // An alias that the module exports leaves the file: another file imports it with fresh alias
+  // sets and would call it unseen. Each exported alias is listed as `<name><exported>` (FND9).
+  const exported = new Set<string>();
+  for (const st of sf.statements) {
+    const isExport = (ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined)?.some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+    );
+    if (isExport && ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) exported.add(d.name.text);
+        else
+          for (const el of d.name.elements)
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) exported.add(el.name.text);
+      }
+    }
+    if (isExport && (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) {
+      exported.add(st.name.text);
+    }
+    if (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause) {
+      if (ts.isNamedExports(st.exportClause)) {
+        for (const el of st.exportClause.elements) exported.add((el.propertyName ?? el.name).text);
+      }
+    }
+    if (ts.isExportAssignment(st)) {
+      for (const leaf of leavesOf(st.expression)) {
+        if (ts.isIdentifier(leaf)) exported.add(leaf.text);
+      }
+    }
+  }
+  for (const name of [...creators, ...requirers]) {
+    if (exported.has(name)) requireCalls.push(`${name}<exported>`);
+  }
+  return { specs, requireCalls };
+};
