@@ -282,6 +282,34 @@ describe("FSM-27 R1: return the context a branch computes", () => {
     expect(paymentMachine.validEvents("PENDING", ctx)).toEqual(["AUTHORIZE", "DECLINE", "TIMEOUT"]);
   });
 
+  it("FSM-27 AC1: the docs say validEvents lists a payload event whose update faults (FND5)", () => {
+    const m = defineMachine({
+      name: "payment",
+      context: context<{ attempts: number }>(),
+      events: { AUTHORIZE: payload<{ amount: number }>() },
+      initial: "PENDING",
+      transitions: {
+        PENDING: {
+          AUTHORIZE: [
+            {
+              to: "AUTHORIZED",
+              update: () => {
+                throw new Error("boom");
+              },
+            },
+          ],
+        },
+        AUTHORIZED: {},
+      },
+    });
+    // The payload is not known yet, so the update does not run and the event stays listed.
+    expect(m.validEvents("PENDING", { attempts: 0 })).toEqual(["AUTHORIZE"]);
+    const api = readFileSync(join(ROOT, "docs", "api.md"), "utf8").replace(/\s+/g, " ");
+    expect(api).toContain(
+      "it lists an event declared with `payload()` without running its guard or its update",
+    );
+  });
+
   it("FSM-27 AC1: a shared block branch with an update gives nextCtx from each source state", () => {
     const m = defineMachine({
       name: "document",
