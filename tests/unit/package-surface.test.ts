@@ -500,14 +500,6 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "req<escaped>",
     );
     expect(calls(`${req} class A extends req("left-pad").Base {}`)).toContain('req("left-pad")');
-    // FND9: an alias that the module exports leaves the file, in every export form.
-    expect(calls(`${req} export let load: (n: string) => unknown; load = req;`)).toContain(
-      "load<exported>",
-    );
-    expect(calls(`${req} export const load2 = req;`)).toContain("load2<exported>");
-    expect(calls(`${req} export { req as load3 };`)).toContain("req<exported>");
-    expect(calls(`${req} export default req;`)).toContain("req<exported>");
-    expect(calls(`${req} export const other = 1;`)).not.toContain("req<exported>");
     // FND62: an instantiation expression is a use of the value. The emitted JavaScript drops its
     // type arguments, so the scan sees the alias it binds and the value it passes.
     expect(calls(`${req} const r2 = req<string>; r2("left-pad");`)).toContain('r2("left-pad")');
@@ -521,6 +513,19 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(
       calls("type T = { createRequire?: (from: string) => unknown }; const x = m.createRequire;"),
     ).toEqual([]);
+  });
+
+  it("FSM-27 AC20: a require alias that the module exports is listed as exported (FND9)", () => {
+    const calls = (text: string) => specifiersOf("bad.ts", text).requireCalls;
+    const req = 'const req = createRequire(here); req("typescript");';
+    // An alias that the module exports leaves the file, in every export form.
+    expect(calls(`${req} export let load: (n: string) => unknown; load = req;`)).toContain(
+      "load<exported>",
+    );
+    expect(calls(`${req} export const load2 = req;`)).toContain("load2<exported>");
+    expect(calls(`${req} export { req as load3 };`)).toContain("req<exported>");
+    expect(calls(`${req} export default req;`)).toContain("req<exported>");
+    expect(calls(`${req} export const other = 1;`)).not.toContain("req<exported>");
   });
 
   it("FSM-27 AC20: each entrypoint's option and config fields are the 0.2.0 ones plus update", () => {
