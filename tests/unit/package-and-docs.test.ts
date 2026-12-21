@@ -1544,13 +1544,13 @@ export const pBad2 = docRunner.dispatch("d1", mixedEv);
 });
 
 describe("FSM-10 R12: no dependency exists for one host only", () => {
-  /** Host tool names: each must match a whole part of a package name, split at `@ / . _ -`. */
+  /**
+   * Host tool names. AC25 refuses any dependency name that contains one, anywhere in the name, so
+   * the match is a substring on purpose: a near miss such as `toolkit` is refused too.
+   */
   const HOST_PACKAGE_PARTS = new Set(["kit", "skills", "braingrid"]);
   const namesHost = (name: string) =>
-    name
-      .toLowerCase()
-      .split(/[@/._-]+/)
-      .some((part) => HOST_PACKAGE_PARTS.has(part));
+    [...HOST_PACKAGE_PARTS].some((part) => name.toLowerCase().includes(part));
   const DEP_FIELDS = [
     "dependencies",
     "devDependencies",
@@ -1579,11 +1579,11 @@ describe("FSM-10 R12: no dependency exists for one host only", () => {
       devDependencies: { "left-pad": "npm:@acme/kit-runner@1.0.0", "@braingrid/x": "1.0.0" },
     };
     expect(namesOf(probe).filter(namesHost)).toEqual(["@acme/kit-runner", "@braingrid/x"]);
-    // A name that only holds the letters of a host name inside a longer part is no host package.
-    const lookalikes = {
-      devDependencies: { toolkit: "1.0.0", kitten: "1.0.0", skillset: "1.0.0" },
+    // A host name inside a longer name, or in an alias target, is refused too (AC25: "contains").
+    const inside = {
+      devDependencies: { skillsrunner: "1.0.0", "left-pad": "npm:toolkit@1.0.0", lodash: "4.0.0" },
     };
-    expect(namesOf(lookalikes).filter(namesHost)).toEqual([]);
+    expect(namesOf(inside).filter(namesHost)).toEqual(["skillsrunner", "toolkit"]);
   });
 });
 
@@ -1644,11 +1644,13 @@ describe("FSM-10 R3 and R1: the docs name the new error and the guard promise li
     const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
     // FND130: a lookup that throws, and a value that is not a constructor, both stop `then`.
     expect(doc).toContain(
-      "cannot be redefined (for example a frozen one) and whose `then` fails before it attaches a handler: its `constructor` or species lookup throws or gives a value that is not a constructor, or its species constructor throws when `then` calls it",
+      "cannot be redefined (for example a frozen one) and whose `then` fails before it attaches a handler: its `constructor` or species lookup throws or gives a value that is not a constructor, or its species constructor fails when `then` calls it: it throws, or it does not give `then` callable resolve and reject functions. No code",
     );
     expect(doc).toContain("No code can mark that promise handled.");
     // The update paragraph names the same three ways `then` can fail.
-    expect(doc).toContain("or a species constructor that throws), cannot be marked handled");
+    expect(doc).toContain(
+      "or a species constructor that throws or gives no callable resolve and reject functions), cannot be marked handled",
+    );
     expect(doc).not.toContain("so it never raises an unhandled rejection");
   });
 });

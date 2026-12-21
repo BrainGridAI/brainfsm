@@ -267,6 +267,39 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
     ts.forEachChild(node, escapes);
   };
   escapes(sf);
+
+  // An alias that the module exports leaves the file: another file imports it with fresh alias
+  // sets and would call it unseen. Each exported alias is listed as `<name><exported>` (FND9).
+  const exported = new Set<string>();
+  for (const st of sf.statements) {
+    const isExport = (ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined)?.some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+    );
+    if (isExport && ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) exported.add(d.name.text);
+        else
+          for (const el of d.name.elements)
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) exported.add(el.name.text);
+      }
+    }
+    if (isExport && (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) {
+      exported.add(st.name.text);
+    }
+    if (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause) {
+      if (ts.isNamedExports(st.exportClause)) {
+        for (const el of st.exportClause.elements) exported.add((el.propertyName ?? el.name).text);
+      }
+    }
+    if (ts.isExportAssignment(st)) {
+      for (const leaf of leavesOf(st.expression)) {
+        if (ts.isIdentifier(leaf)) exported.add(leaf.text);
+      }
+    }
+  }
+  for (const name of [...creators, ...requirers]) {
+    if (exported.has(name)) requireCalls.push(`${name}<exported>`);
+  }
   return { specs, requireCalls };
 };
 
@@ -467,6 +500,14 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "req<escaped>",
     );
     expect(calls(`${req} class A extends req("left-pad").Base {}`)).toContain('req("left-pad")');
+    // FND9: an alias that the module exports leaves the file, in every export form.
+    expect(calls(`${req} export let load: (n: string) => unknown; load = req;`)).toContain(
+      "load<exported>",
+    );
+    expect(calls(`${req} export const load2 = req;`)).toContain("load2<exported>");
+    expect(calls(`${req} export { req as load3 };`)).toContain("req<exported>");
+    expect(calls(`${req} export default req;`)).toContain("req<exported>");
+    expect(calls(`${req} export const other = 1;`)).not.toContain("req<exported>");
     // FND62: an instantiation expression is a use of the value. The emitted JavaScript drops its
     // type arguments, so the scan sees the alias it binds and the value it passes.
     expect(calls(`${req} const r2 = req<string>; r2("left-pad");`)).toContain('r2("left-pad")');

@@ -258,6 +258,36 @@ describe("FSM-10 R1: the limit of marking a promise handled", () => {
     p.catch(() => {});
   });
 
+  it("FSM-10 AC1: then cannot attach to a frozen promise whose species constructor throws or never calls its executor", () => {
+    let hostile = true;
+    class Throws {
+      constructor() {
+        throw new Error("boom");
+      }
+    }
+    class Silent {}
+    const makers = [Throws, Silent];
+    const tries = makers.map((Maker) => {
+      class P<T> extends Promise<T> {
+        static override get [Symbol.species](): PromiseConstructor {
+          return (hostile ? Maker : Promise) as unknown as PromiseConstructor;
+        }
+      }
+      const p = Object.freeze(P.reject(new Error("guard")));
+      expect(() => Object.defineProperty(p, "constructor", { value: Promise })).toThrow(TypeError);
+      try {
+        Promise.prototype.then.call(p, undefined, () => {});
+        return { p, result: "attached" };
+      } catch {
+        return { p, result: "threw before attaching" };
+      }
+    });
+    expect(tries.map((t) => t.result)).toEqual(Array(2).fill("threw before attaching"));
+    // Clean up: the test, not the library, lets the species pass and handles the promises.
+    hostile = false;
+    for (const t of tries) t.p.catch(() => {});
+  });
+
   it("FSM-10 AC1: no code can replace a non-configurable constructor getter that throws, so then cannot attach", () => {
     let hostile = true;
     const p = Promise.reject(new Error("guard"));
