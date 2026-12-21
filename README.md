@@ -32,8 +32,10 @@
 6. [Ecosystem Comparison Matrix](#ecosystem-comparison-matrix)
 7. [When Not to Use brainfsm](#when-not-to-use-brainfsm)
 8. [Results, Reasons, Rules, and Intents](#results-reasons-rules-and-intents)
-9. [Moving from 0.1.x](#moving-from-01x)
-10. [API Summary](#api-summary)
+9. [Context Updates, Replay, All-or-None, and Deadlines](#context-updates-replay-all-or-none-and-deadlines)
+10. [Moving from 0.2.x](#moving-from-02x)
+11. [Moving from 0.1.x](#moving-from-01x)
+12. [API Summary](#api-summary)
 
 ## What to Tell Your Agent
 
@@ -246,9 +248,9 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 
 ### Runtimes, TypeScript, and Bundle Budget
 
-- **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, and `@braingrid/brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
+- **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, `@braingrid/brainfsm/mermaid`, and `@braingrid/brainfsm/flow` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
-- **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), and `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter).
+- **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter), and `@braingrid/brainfsm/flow` (`replay`, `transitionAll`, `deadlines`). The flow entrypoint is not in the core closure.
 - **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,275` B gzipped. The build fails above `4,352` B.
 
 ## Persistence Adapters
@@ -397,12 +399,31 @@ The full `14`-row matrix across `8` approaches, side-by-side code, and a CAS rac
 | `GUARD_BLOCKED` | Every guard of the cell returned `false`. | `refused`: the rule ids, in order | `GuardBlockedError` |
 | `GUARD_FAULT` | A guard threw or returned a value that is not a boolean. Later branches do not run. | `rule`, `branch`, `cause` | `GuardFaultError` |
 | `MISSING_PAYLOAD` | The event is declared with `payload()` and the payload is `undefined`. No guard runs. | none | `MissingPayloadError` |
+| `UPDATE_FAULT` | The branch `update` threw, returned `undefined` or returned a promise. Later branches do not run. | `rule`, `branch`, `cause` | `UpdateFaultError` |
 | `UNKNOWN_STATE` | The machine does not declare the state. | none | `UnknownStateError` |
 | `UNKNOWN_EVENT` | The machine does not declare the event. | none | `UnknownEventError` |
 
 A rule id names the branch that decided: `<state>:<event>:<id>` for a branch with an `id`, else `<state>:<event>:<index>`. A `:` or `\` in a state or event name is escaped with `\`. Give a branch an `id` (letters, digits, `_`, `.` and `-`, at most 64) to keep its rule id when you reorder branches.
 
 A branch lists each effect as a tag (`"SEND_RECEIPT"`) or as `{ type, data }` with plain data. `effects` stays the list of tags, and `intents` holds `{ type, id, data? }` for each one, with the id `<rule>#<position>`. The data is copied and frozen when the machine is defined. `compareAndSet` gets the intents to write an outbox in the same transaction, and each `effects` handler gets its `intent` and the `token` that the write replaced. [docs/api.md](./docs/api.md#results-reasons-and-rules) has one worked example for each.
+
+## Context Updates, Replay, All-or-None, and Deadlines
+
+- **Update the context on a branch.** A branch takes `update: ({ ctx, event, payload }) => nextCtx`. `transition` returns the value as `nextCtx`, and the runner passes it to `compareAndSet`, to each handler and on the `dispatch` result. Write `update` as a pure, synchronous function that returns a new object.
+- **Replay stored events.** `replay(machine, start, entries)` from `@braingrid/brainfsm/flow` folds stored events through the machine with no effect, and names the first entry that does not apply.
+- **All or none.** `transitionAll([subject(order, ...), subject(orderLine, ...)], "CANCEL")` checks one event against several records and gives every success or the one record that refused. Your own transaction writes all of them or none.
+- **State deadlines.** `deadlines(machine, { PENDING: { after: 1800000, send: "TIMEOUT" } })` checks each deadline against the machine, and `due(state, enteredAt, now)` gives the event to send from times your scheduler observed. No `brainfsm` code reads a clock.
+
+[docs/api.md](./docs/api.md#context-updates-update-and-nextctx) has a worked example for each, and the test suite runs every one.
+
+## Moving from 0.2.x
+
+`0.3.0` changes these results. Each one can break a caller:
+
+1. `TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have the new member `UPDATE_FAULT`, and `assert` and `dispatchOrThrow` can throw `UpdateFaultError`: add them to each exhaustive `switch`.
+2. `defineMachine` refuses a getter or a setter on the branch fields `to`, `guard`, `effects` and `update` with `InvalidMachineDefinitionError`. Write each as a plain property. A proxy branch now sees one `getOwnPropertyDescriptor` call per field.
+3. `compareAndSet` gets `nextCtx` beside `ctx`. Store it: an adapter that ignores it still commits the state, and loses the update. A machine with no `update` passes the loaded `ctx` as `nextCtx`.
+4. Key an outbox row or an idempotency key on `[machine.name, key, token, intent.id]`, so two machines never share a key.
 
 ## Moving from 0.1.x
 
@@ -427,6 +448,9 @@ The functions most apps call:
 | `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. |
 | `assertCorrelatedMachines` | `@braingrid/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
 | `toMermaid` | `@braingrid/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
+| `replay` | `@braingrid/brainfsm/flow` | Folds stored events through a machine with no effect, and names the first refusal. |
+| `subject`, `transitionAll` | `@braingrid/brainfsm/flow` | Checks one event against several records: every success, or the one that refused. |
+| `deadlines` | `@braingrid/brainfsm/flow` | Declares a deadline per state; `due` gives the event to send from observed times. |
 | `safeCorrelate` | `@braingrid/brainfsm` | Copies up to `MAX_CORRELATION_KEYS` (`32`) primitive fields for a log line and drops the `21` `PROTECTED_KEYS`. |
 
 Every export and type, plus usage notes, is in [docs/api.md](./docs/api.md).

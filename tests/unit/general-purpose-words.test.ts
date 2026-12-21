@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -42,6 +42,8 @@ const GUARDED_FILES = [
   "tests/unit/flow-replay.test.ts",
   "tests/unit/context-update-types.test.ts",
   "tests/unit/flow-all.test.ts",
+  "tests/unit/flow-deadlines.test.ts",
+  "tests/unit/package-surface.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -65,6 +67,7 @@ const PACKAGE_NAME_FILES = [
   "docs/examples/order-workflow.ts",
   "docs/examples/payment-retry.ts",
   "docs/examples/order-cancel-all.ts",
+  "docs/examples/document-deadline.ts",
   "docs/testing.md",
   "src/testing/scanner-aliases.ts",
   "src/testing/scanner-rules.ts",
@@ -358,5 +361,74 @@ describe("FSM-10 R10: the library stays general purpose", () => {
       'x.md:1: "stage"',
       'x.md:1: "kit"',
     ]);
+  });
+});
+
+/** The files FSM-27 created that the guard must read. */
+const FSM27_CREATED = [
+  "src/flow/index.ts",
+  "src/flow/replay.ts",
+  "src/flow/all.ts",
+  "src/flow/deadlines.ts",
+  "docs/examples/payment-retry.ts",
+  "docs/examples/order-cancel-all.ts",
+  "docs/examples/document-deadline.ts",
+  "changelog/entries/2026-12-21-01-context-updates-replay-all-or-none-deadlines.ts",
+  "tests/unit/context-update.test.ts",
+  "tests/unit/context-update-types.test.ts",
+  "tests/unit/flow-replay.test.ts",
+  "tests/unit/flow-all.test.ts",
+  "tests/unit/flow-deadlines.test.ts",
+  "tests/unit/package-surface.test.ts",
+  "tests/integration/runner-context-update.test.ts",
+  "tests/support/results-recorder.ts",
+];
+
+describe("FSM-27 R12: the word guard covers the new files and every extension", () => {
+  it("FSM-27 AC18.1: src/flow/index.ts and docs/examples/payment-retry.ts pass as shipped", () => {
+    const tree = readGuardedTree();
+    for (const rel of ["src/flow/index.ts", "docs/examples/payment-retry.ts"]) {
+      expect(tree.has(rel), rel).toBe(true);
+      expect(findHostWords(new Map([[rel, tree.get(rel) ?? ""]]), ALLOW)).toEqual([]);
+    }
+  });
+
+  const withTempFile = (rel: string, text: string) => {
+    const file = join(ROOT, rel);
+    expect(existsSync(file), rel).toBe(false);
+    writeFileSync(file, text);
+    try {
+      return findHostWords(readGuardedTree(), ALLOW);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  };
+
+  it('FSM-27 AC18.2: a temporary docs/notes.txt with "each kit sends" fails, naming the file and "kit"', () => {
+    expect(withTempFile("docs/notes.txt", "each kit sends\n")).toEqual(['docs/notes.txt:1: "kit"']);
+  });
+
+  it('FSM-27 AC18.3: a temporary docs/notes.weird-ext with "a merge of rows" fails, naming the file and "merge"', () => {
+    expect(withTempFile("docs/notes.weird-ext", "a merge of rows\n")).toEqual([
+      'docs/notes.weird-ext:1: "merge"',
+    ]);
+  });
+
+  it("FSM-27 AC18.4: each file this plan created is read by the guard, and passes", () => {
+    const tree = readGuardedTree();
+    for (const rel of FSM27_CREATED) {
+      expect(tree.has(rel), rel).toBe(true);
+      expect(findHostWords(new Map([[rel, tree.get(rel) ?? ""]]), ALLOW), rel).toEqual([]);
+    }
+  });
+
+  it('FSM-27 AC18.5: docs/examples/order-cancel-all.ts plus "the kit" fails, naming "kit" only', () => {
+    const rel = "docs/examples/order-cancel-all.ts";
+    const tree = readGuardedTree();
+    const before = tree.get(rel) ?? "";
+    expect(before).toContain("@braingrid/brainfsm");
+    tree.set(rel, `${before}// the kit\n`);
+    const line = `${before}x`.split("\n").length;
+    expect(findHostWords(tree, ALLOW)).toEqual([`${rel}:${line}: "kit"`]);
   });
 });

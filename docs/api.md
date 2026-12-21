@@ -10,6 +10,7 @@ The [README](../README.md#api-summary) lists the functions most apps call. This 
 | `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
+| `@braingrid/brainfsm/flow` | `replay`, `subject`, `transitionAll`, `deadlines`; types `ReplayEntry`, `ReplayFailure`, `ReplayResult`, `ReplayStep`, `Subject`, `TransitionAllResult`, `Deadline`, `DeadlineRecord`, `DeadlineTable` |
 
 ## Usage Notes
 
@@ -552,4 +553,106 @@ export function cancelOrder(
   });
   return checked; // { ok: true, results: [one success per row] }
 }
+```
+
+## State deadlines (`deadlines`, `of`, `due`)
+
+`deadlines(machine, { STATE: { after, send } })` from `@braingrid/brainfsm/flow` declares, per
+state, the event to send after `after` milliseconds in that state. It checks each entry against the
+machine and returns a frozen table: the state is declared and not terminal, `send` is declared,
+takes no payload and has an edge from that state, and `after` is an integer from `1` to
+`Number.MAX_SAFE_INTEGER`. A failed check, a getter, a key other than `after` and `send`, or a
+record or entry that is not a plain object throws `InvalidMachineDefinitionError`.
+
+`table.of(state)` returns a frozen copy of the state's deadline, or `undefined`.
+`table.due(state, enteredAt, now)` returns the `send` event when `now - enteredAt >= after`, and
+`undefined` before that, when `now` is before `enteredAt`, or when the state has no deadline. It
+throws `RangeError` for a time that is not a finite number. The table never reads a clock: your
+scheduler passes both times, and a test controls time with plain numbers.
+
+When you dispatch the due event, pass `isOwned` that accepts only the token you observed with
+`enteredAt`. A row that left the state, or left and came back, has a new token, so a stale
+deadline does not move it.
+
+The example below comes from [`examples/document-deadline.ts`](./examples/document-deadline.ts),
+which the test suite runs.
+
+<!-- example: document deadline -->
+
+```ts
+export const documentMachine = defineMachine({
+  name: "document",
+  events: { SUBMIT: null, EXPIRE: null },
+  initial: "DRAFT",
+  terminal: ["SUBMITTED", "EXPIRED"],
+  transitions: {
+    DRAFT: { SUBMIT: [{ to: "SUBMITTED" }], EXPIRE: [{ to: "EXPIRED" }] },
+    SUBMITTED: {},
+    EXPIRED: {},
+  },
+});
+
+const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+export const documentDeadlines = deadlines(documentMachine, {
+  DRAFT: { after: SEVEN_DAYS, send: "EXPIRE" },
+});
+
+export const draftDeadline = documentDeadlines.of("DRAFT");
+// draftDeadline: { after: 604800000, send: "EXPIRE" }
+export const notYet = documentDeadlines.due("DRAFT", 0, SEVEN_DAYS - 1);
+// notYet: undefined
+export const expire = documentDeadlines.due("DRAFT", 0, SEVEN_DAYS);
+// expire: "EXPIRE"
+```
+
+### Fire a due deadline
+
+<!-- example: fire a due deadline -->
+
+```ts
+const runner = createRunner(documentMachine, {
+  adapter: {
+    async load(key: { tenantId: string; documentId: string }) {
+      const row = rows.get(rowId(key));
+      return row ? { state: row.status, ctx: {}, token: row.version, row } : null;
+    },
+    async compareAndSet(input) {
+      const row = rows.get(rowId(input.key));
+      if (!row || row.status !== input.from || row.version !== input.token) {
+        return { applied: false as const };
+      }
+      const next = { status: input.to, version: row.version + 1, enteredAt: row.enteredAt };
+      rows.set(rowId(input.key), next);
+      return { applied: true as const, row: next };
+    },
+  },
+});
+
+/** Fires the deadline of one row from the times and the token the host observed. */
+export async function fireDeadline(
+  key: { tenantId: string; documentId: string },
+  observed: { status: "DRAFT" | "SUBMITTED" | "EXPIRED"; version: number; enteredAt: number },
+  now: number,
+) {
+  const event = documentDeadlines.due(observed.status, observed.enteredAt, now);
+  if (!event) return undefined;
+  // Move the row only while it still holds the token the deadline was computed from: a row that
+  // left the state, or left and came back, has a new token, and is not moved.
+  return runner.dispatch(key, event, {
+    isOwned: (snapshot) => snapshot.token !== undefined && snapshot.token === observed.version,
+  });
+}
+
+export const fired = await fireDeadline(
+  { tenantId: "kernos", documentId: "doc-1" },
+  { status: "DRAFT", version: 3, enteredAt: 0 },
+  SEVEN_DAYS,
+);
+// fired: { ok: true, to: "EXPIRED", ... }
+export const staleAgain = await fireDeadline(
+  { tenantId: "kernos", documentId: "doc-1" },
+  { status: "DRAFT", version: 3, enteredAt: 0 },
+  SEVEN_DAYS,
+);
+// staleAgain: { ok: false, reason: "OWNERSHIP_LOST" }: the row is at token 4 now
 ```

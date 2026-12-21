@@ -299,3 +299,58 @@ describe("FSM-27 R13: each docs block of transitionAll equals its example source
     ]);
   });
 });
+
+const DEADLINE_FILE = "docs/examples/document-deadline.ts";
+/** The worked examples of FSM-27 R13 for deadlines. */
+const DEADLINE_EXAMPLES = ["document deadline", "fire a due deadline"] as const;
+
+describe("FSM-27 R13: each docs block of deadlines equals its example source", async () => {
+  const ex = await import("../../docs/examples/document-deadline.js");
+
+  it("FSM-27 AC19.deadlines: each deadline example has one block equal to its one region", () => {
+    const deadlineSource = readFileSync(join(ROOT, DEADLINE_FILE), "utf8");
+    expect(compareExamples(deadlineSource, docs, DEADLINE_EXAMPLES)).toEqual([]);
+  });
+
+  it("FSM-27 AC19.deadlines: of, due and the fired deadline give the values the docs print", () => {
+    expect(ex.draftDeadline).toEqual({ after: 604_800_000, send: "EXPIRE" });
+    expect(ex.notYet).toBeUndefined();
+    expect(ex.expire).toBe("EXPIRE");
+    expect(ex.fired).toMatchObject({ ok: true, to: "EXPIRED" });
+    expect(ex.staleAgain).toMatchObject({ ok: false, reason: "OWNERSHIP_LOST" });
+    expect(ex.rows.get('["kernos","doc-1"]')).toEqual({
+      status: "EXPIRED",
+      version: 4,
+      enteredAt: 0,
+    });
+  });
+});
+
+/** The APIs each example file's regions must call (FSM-27 AC19), by file. */
+const EXAMPLE_APIS: Record<string, readonly RegExp[]> = {
+  "docs/examples/payment-retry.ts": [
+    /\bupdate: /,
+    /\bnextCtx\b/,
+    /"UPDATE_FAULT"/,
+    /\bUpdateFaultError\b/,
+    /\breplay\(/,
+  ],
+  "docs/examples/order-cancel-all.ts": [/\bsubject\(/, /\btransitionAll\(/],
+  "docs/examples/document-deadline.ts": [/\bdeadlines\(/, /\.of\(/, /\.due\(/],
+  "docs/examples/order-workflow.ts": [
+    /\[orderMachine\.name, tenantId, orderId, input\.token, intent\.id\]/,
+  ],
+};
+
+describe("FSM-27 R13: every new API has a worked example", () => {
+  for (const [file, apis] of Object.entries(EXAMPLE_APIS)) {
+    it(`FSM-27 AC19: the regions of ${file} call each of its APIs, and the docs link the file`, () => {
+      const { regions, problems } = readRegions(readFileSync(join(ROOT, file), "utf8"));
+      expect(problems).toEqual([]);
+      const text = [...regions.values()].flat().join("\n");
+      for (const api of apis) expect(text, String(api)).toMatch(api);
+      const name = file.replace("docs/", "./");
+      if (file !== EXAMPLES_FILE) expect(docs).toContain(`(${name})`);
+    });
+  }
+});

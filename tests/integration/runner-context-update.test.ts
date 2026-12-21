@@ -5,7 +5,7 @@ import {
   createStore as createOrderStore,
   type Store as OrderStore,
 } from "../../docs/examples/order-cancel-all.js";
-import { replay } from "../../src/flow/index.js";
+import { deadlines, replay } from "../../src/flow/index.js";
 import { context, defineMachine, payload, UpdateFaultError } from "../../src/index.js";
 import { createRunner, type FsmLogger } from "../../src/runner/index.js";
 import { encode, fixtureSection } from "../support/results-recorder.js";
@@ -565,6 +565,111 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       at: 2,
       key: "kernos:l-2",
       failure: { reason: "NO_TRANSITION" },
+    });
+  });
+});
+
+describe("FSM-27 R6: the host fires the due event through the runner", () => {
+  const table = deadlines(paymentWith(), { PENDING: { after: 1_800_000, send: "TIMEOUT" } });
+  const pending = { attempts: 0, amount: 0 };
+  const setRow = (store: ReturnType<typeof createStore>, state: string, version: number, log = 0) =>
+    store.table.set("kernos:pay-1", {
+      key: "kernos:pay-1",
+      state,
+      ctx: pending,
+      version,
+      log: Array.from({ length: log }, () => ({ event: "TIMEOUT", payload: undefined })),
+    });
+  const timeouts = (store: ReturnType<typeof createStore>) =>
+    (store.table.get("kernos:pay-1") as Row).log.filter((l) => l.event === "TIMEOUT").length;
+
+  const cases: Array<{
+    now: string;
+    arrange: (store: ReturnType<typeof createStore>) => void;
+    noToken?: boolean;
+    result: Record<string, unknown>;
+    after: string;
+    applied?: number;
+  }> = [
+    {
+      now: 'in "PENDING" at token 3',
+      arrange: (s) => setRow(s, "PENDING", 3),
+      result: { ok: true, to: "FAILED" },
+      after: "FAILED",
+      applied: 1,
+    },
+    {
+      now: 'in "AUTHORIZED" at token 4',
+      arrange: (s) => setRow(s, "AUTHORIZED", 4),
+      result: { ok: false, reason: "OWNERSHIP_LOST" },
+      after: "AUTHORIZED",
+      applied: 0,
+    },
+    {
+      now: 'in "PENDING" at token 5 (left and came back)',
+      arrange: (s) => setRow(s, "PENDING", 5),
+      result: { ok: false, reason: "OWNERSHIP_LOST" },
+      after: "PENDING",
+      applied: 0,
+    },
+    {
+      now: 'in "PENDING" at token 3, and a second worker at token 3 commits first',
+      arrange: (s) => {
+        setRow(s, "PENDING", 3);
+        s.beforeWrite.push(() => setRow(s, "FAILED", 4, 1));
+      },
+      result: { ok: false, reason: "OWNERSHIP_LOST" },
+      after: "FAILED",
+      applied: 1,
+    },
+    {
+      now: 'in "FAILED" at token 4, after this same observation committed and its answer was lost',
+      arrange: (s) => setRow(s, "FAILED", 4, 1),
+      result: { ok: false, reason: "OWNERSHIP_LOST" },
+      after: "FAILED",
+      applied: 1,
+    },
+    {
+      now: 'in "PENDING" with no token, observed with no token',
+      arrange: (s) => setRow(s, "PENDING", 3),
+      noToken: true,
+      result: { ok: false, reason: "OWNERSHIP_LOST" },
+      after: "PENDING",
+      applied: 0,
+    },
+  ];
+
+  cases.forEach((c, i) => {
+    it(`FSM-27 AC13.${i + 1}: the row is ${c.now}`, async () => {
+      const store = createStore([
+        { key: "kernos:pay-1", state: "PENDING", ctx: pending },
+        { key: "rival:pay-1", state: "PENDING", ctx: pending },
+      ]);
+      c.arrange(store);
+      const observedToken = c.noToken ? undefined : 3;
+      const adapter = c.noToken
+        ? {
+            ...store.adapter,
+            load: async (key: string) => {
+              const s = await store.adapter.load(key);
+              return s && { state: s.state, ctx: s.ctx, row: s.row };
+            },
+          }
+        : store.adapter;
+      const runner = createRunner(paymentWith(), {
+        adapter: adapter as never,
+        maxAttempts: 2,
+        effects: { NOTIFY: () => {}, RECEIPT: () => {} },
+      });
+      const event = table.due("PENDING", 0, 1_800_000);
+      expect(event).toBe("TIMEOUT");
+      const result = await runner.dispatch("kernos:pay-1", event as "TIMEOUT", {
+        isOwned: (snapshot) => snapshot.token !== undefined && snapshot.token === observedToken,
+      });
+      expect(result).toMatchObject(c.result);
+      expect(store.table.get("kernos:pay-1")?.state).toBe(c.after);
+      expect(timeouts(store)).toBe(c.applied);
+      expect(store.table.get("rival:pay-1")?.state).toBe("PENDING");
     });
   });
 });

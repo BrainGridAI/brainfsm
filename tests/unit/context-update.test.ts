@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { orderMachine } from "../../docs/examples/order-workflow.js";
 import { paymentMachine } from "../../docs/examples/payment-retry.js";
+import { deadlines, replay, subject, transitionAll } from "../../src/flow/index.js";
 import {
   type AnyMachine,
   context,
@@ -572,5 +573,98 @@ describe("FSM-27 R11: a branch field that is a getter is refused", () => {
     })();
     expect(reads).toBe(0);
     expect(result).toMatchObject({ ok: true, to: "FAILED" });
+  });
+});
+
+describe("FSM-27 R8: pure calls stay silent, read no clock, and results stay frozen", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("FSM-27 AC14: the new pure calls are silent, clock-free and frozen", () => {
+    let correlated = 0;
+    const machine = defineMachine({
+      name: "payment",
+      context: context<PaymentCtx>(),
+      events: {
+        AUTHORIZE: payload<{ amount: number }>(),
+        DECLINE: null,
+        CAPTURE: null,
+        TIMEOUT: null,
+      },
+      initial: "PENDING",
+      terminal: ["CAPTURED", "FAILED"],
+      transitions: {
+        PENDING: {
+          AUTHORIZE: [
+            {
+              id: "authorize",
+              to: "AUTHORIZED",
+              update: ({ ctx, payload: p }) => ({ ...ctx, amount: p.amount }),
+              effects: ["NOTIFY"],
+            },
+          ],
+          DECLINE: [
+            {
+              id: "retry",
+              to: "PENDING",
+              guard: ({ ctx }) => ctx.attempts < 2,
+              update: ({ ctx }) => ({ ...ctx, attempts: ctx.attempts + 1 }),
+            },
+            { id: "give-up", to: "FAILED" },
+          ],
+          TIMEOUT: [{ to: "FAILED" }],
+        },
+        AUTHORIZED: { CAPTURE: [{ to: "CAPTURED", effects: ["RECEIPT"] }] },
+        CAPTURED: {},
+        FAILED: {},
+      },
+      correlate: (ctx) => {
+        correlated += 1;
+        return { attempts: ctx.attempts };
+      },
+    });
+    const clock = () => {
+      throw new Error("a clock was read");
+    };
+    vi.spyOn(Date, "now").mockImplementation(clock);
+    vi.spyOn(performance, "now").mockImplementation(clock);
+    vi.stubGlobal("Date", new Proxy(Date, { construct: clock, apply: clock }));
+    const consoleSpies = (["log", "info", "warn", "error", "debug", "trace"] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}),
+    );
+
+    const ctx = { attempts: 0, amount: 0 };
+    const frozen: unknown[] = [];
+    frozen.push(machine.transition("PENDING", "DECLINE", ctx));
+    frozen.push(machine.assert("PENDING", "AUTHORIZE", ctx, { amount: 1 }));
+    expect(machine.can("PENDING", "DECLINE", ctx)).toBe(true);
+    frozen.push(machine.validEvents("PENDING", ctx));
+    const replayed = replay(machine, { state: "PENDING", ctx }, [
+      { event: "DECLINE" },
+      { event: "DECLINE" },
+      { event: "AUTHORIZE", payload: { amount: 4200 } },
+      { event: "CAPTURE" },
+    ]);
+    expect(replayed.ok).toBe(true);
+    frozen.push(replayed, replayed.steps, ...replayed.steps);
+    const subjects = [
+      subject(machine, "PENDING", ctx, "pay-1"),
+      subject(machine, "PENDING", ctx, "pay-2"),
+      subject(machine, "AUTHORIZED", ctx, "pay-3"),
+    ];
+    frozen.push(...subjects);
+    const all = transitionAll(subjects, "TIMEOUT");
+    expect(all.ok).toBe(false);
+    const someOk = transitionAll(subjects.slice(0, 2), "TIMEOUT");
+    frozen.push(all, someOk, someOk.ok && someOk.results);
+    const table = deadlines(machine, { PENDING: { after: 1000, send: "TIMEOUT" } });
+    frozen.push(table, table.of("PENDING"));
+    expect(table.due("PENDING", 0, 1000)).toBe("TIMEOUT");
+
+    expect(correlated).toBe(0);
+    for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+    for (const value of frozen) expect(Object.isFrozen(value)).toBe(true);
   });
 });

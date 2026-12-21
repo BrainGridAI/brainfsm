@@ -690,7 +690,7 @@ export const r = createRunner(m, {
     const apiRows = apiSummarySection
       .split("\n")
       .filter((line) => line.startsWith("| `@braingrid/brainfsm"));
-    expect(apiRows).toHaveLength(4);
+    expect(apiRows).toHaveLength(5);
     const apiCheckLines: string[] = [];
     for (const row of apiRows) {
       const cells = row.split("|").map((c) => c.trim());

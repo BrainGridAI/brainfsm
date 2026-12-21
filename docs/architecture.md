@@ -1,13 +1,16 @@
 # Architecture
 
-`brainfsm` separates pure state-machine evaluation from database persistence across four tree-shakeable entrypoints:
+`brainfsm` separates pure state-machine evaluation from database persistence across five tree-shakeable entrypoints:
 
 | Subpath | Environment | Purpose |
 | --- | --- | --- |
 | `@braingrid/brainfsm` | Browser, Edge, Node (`"types": []`) | `defineMachine`, `context`, `payload`, `BrainFsmError` hierarchy |
 | `@braingrid/brainfsm/runner` | Browser, Edge, Node (`"types": []`) | `createRunner` Compare-And-Set engine, `isOwned` fences, `deferEffects` |
 | `@braingrid/brainfsm/mermaid` | Browser, Edge, Node (`"types": []`) | `inspectGraph` and `toMermaid` `stateDiagram-v2` renderer |
+| `@braingrid/brainfsm/flow` | Browser, Edge, Node (`"types": []`) | `replay`, `subject`, `transitionAll`, `deadlines`: pure functions over a machine, with no storage, no clock and no logger |
 | `@braingrid/brainfsm/testing` | Node CI & unit suites | `analyzeMachine`, `verifyMachine`, `scanCorrelatedMachines`, `assertCorrelatedMachines` |
+
+The flow entrypoint uses only the public `transition` of a machine that `defineMachine` made, so it is not in the core closure and costs the core nothing. `replay` reads the list's `length` one time and each entry when it gets to it; `transitionAll` copies its list once and stops at the first refusal; `deadlines` keeps frozen copies of its entries and never reads a clock.
 
 See [README.md](../README.md) for quickstart usage, [docs/adapters.md](./adapters.md) for database adapter contracts, and [docs/comparison.md](./comparison.md) for benchmarks and side-by-side comparisons.
 

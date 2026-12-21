@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { paymentMachine } from "../../docs/examples/payment-retry.js";
 import { type ReplayEntry, replay } from "../../src/flow/index.js";
-import { context, defineMachine, payload } from "../../src/index.js";
+import { context, defineMachine } from "../../src/index.js";
 
 type Entry = ReplayEntry<typeof paymentMachine>;
 const start = { state: "PENDING" as const, ctx: { attempts: 0, amount: 0 } };

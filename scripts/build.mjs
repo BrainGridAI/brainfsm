@@ -351,9 +351,15 @@ function emitVariant(rootFiles, outDistDir, options, jsExt, dtsExt) {
   }
 }
 
-function measureTransitiveMjsClosureGzip(entryFile) {
+/**
+ * Walks every static import and re-export of an `.mjs` entry and measures the gzipped closure.
+ * Returns the bytes and the visited module paths, in visit order, so a test can check which files
+ * the core closure holds.
+ */
+export function measureTransitiveMjsClosureGzip(entryFile) {
   const visited = new Set();
   const ordered = [];
+  const files = [];
 
   function visit(filePath) {
     const abs = resolve(filePath);
@@ -368,11 +374,12 @@ function measureTransitiveMjsClosureGzip(entryFile) {
       }
     }
     ordered.push(content);
+    files.push(abs);
   }
 
   visit(entryFile);
   const combined = ordered.join("\n");
-  return gzipSync(Buffer.from(combined, "utf8"), { level: 9 }).byteLength;
+  return { bytes: gzipSync(Buffer.from(combined, "utf8"), { level: 9 }).byteLength, files };
 }
 
 function main() {
@@ -542,7 +549,7 @@ function main() {
       "d.cts",
     );
 
-    const coreGzipBytes = measureTransitiveMjsClosureGzip(join(stagedDistDir, "index.mjs"));
+    const coreGzipBytes = measureTransitiveMjsClosureGzip(join(stagedDistDir, "index.mjs")).bytes;
     if (coreGzipBytes > K1_MAX_GZIP_BYTES) {
       throw new Error(
         `K1 bundle ceiling exceeded: dist/index.mjs transitive closure is ${coreGzipBytes} B gzipped (max ${K1_MAX_GZIP_BYTES} B)`,
@@ -601,10 +608,13 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`${msg}\n`);
-  process.exit(1);
+// Build only when run as a script: a test imports this file to reuse the closure walk.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`${msg}\n`);
+    process.exit(1);
+  }
 }
