@@ -324,6 +324,24 @@ describe("FSM-27 R13: each docs block of deadlines equals its example source", a
       enteredAt: 0,
     });
   });
+
+  it("FSM-27 AC19.3: fireDeadline checks the token it was called with, not a later change", async () => {
+    ex.rows.set('["kernos","doc-2"]', { status: "DRAFT", version: 7, enteredAt: 0 });
+    const observed = { status: "DRAFT" as const, version: 6, enteredAt: 0 };
+    const pending = ex.fireDeadline(
+      { tenantId: "kernos", documentId: "doc-2" },
+      observed,
+      604_800_000,
+    );
+    // The caller changes its object after the call starts and before the row is loaded.
+    observed.version = 7;
+    await expect(pending).resolves.toMatchObject({ ok: false, reason: "OWNERSHIP_LOST" });
+    expect(ex.rows.get('["kernos","doc-2"]')).toEqual({
+      status: "DRAFT",
+      version: 7,
+      enteredAt: 0,
+    });
+  });
 });
 
 /** The APIs each example file's regions must call (FSM-27 AC19), by file. */
