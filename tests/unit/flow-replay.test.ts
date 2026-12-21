@@ -331,3 +331,23 @@ describe("FSM-27 R4: a replay refuses a bad start or a bad list", () => {
     expect(() => replayRaw([], { state: "PENDING" })).toThrowError(TypeError);
   });
 });
+
+describe("FSM-27 RR1 fixes: replay reads only an own nextCtx", () => {
+  it("FSM-27 AC6: an inherited nextCtx getter neither runs nor replaces the context (FND18)", () => {
+    let reads = 0;
+    Object.defineProperty(Object.prototype, "nextCtx", {
+      configurable: true,
+      get() {
+        reads += 1;
+        return null;
+      },
+    });
+    try {
+      const result = replay(paymentMachine, start, [{ event: "TIMEOUT" }]);
+      expect(result).toMatchObject({ ok: true, state: "FAILED", ctx: { attempts: 0, amount: 0 } });
+      expect(reads).toBe(0);
+    } finally {
+      delete (Object.prototype as { nextCtx?: unknown }).nextCtx;
+    }
+  });
+});

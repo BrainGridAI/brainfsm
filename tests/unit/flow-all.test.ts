@@ -184,3 +184,18 @@ describe("FSM-27 R5: one event is checked against an order and its lines", () =>
     });
   });
 });
+
+describe("FSM-27 RR1 fixes: a subject key is read as an own property only", () => {
+  it("FSM-27 AC9: two subjects with no key pass while Object.prototype.key is set (FND19)", () => {
+    Object.defineProperty(Object.prototype, "key", { configurable: true, value: "inherited" });
+    try {
+      const a = subject(order, "OPEN", {});
+      const b = subject(orderLine, "SHIPPED", {});
+      const result = transitionAll([a, subject(order, "OPEN", {}), b], "CANCEL");
+      expect(result).toMatchObject({ ok: false, at: 2, failure: { reason: "NO_TRANSITION" } });
+      expect(result.ok === false && result.key).toBeUndefined();
+    } finally {
+      delete (Object.prototype as { key?: unknown }).key;
+    }
+  });
+});

@@ -154,7 +154,7 @@ export function replay<M extends AnyMachine>(
     if (!res.ok) return stop(at, res as ReplayFailure<M>);
     steps.push(freeze({ event, from: state, to: res.to, rule: res.rule }));
     state = res.to as State;
-    if ("nextCtx" in res) ctx = res.nextCtx as Ctx;
+    if (Object.hasOwn(res, "nextCtx")) ctx = res.nextCtx as Ctx;
   }
   return freeze({ ok: true as const, state, ctx, steps: freeze(steps) });
 }

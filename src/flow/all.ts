@@ -83,9 +83,11 @@ export function transitionAll(
       const item: unknown = d && "value" in d ? d.value : undefined;
       if (typeof item !== "object" || item === null || !MADE.has(item)) throw 0;
       const s = item as Subject;
-      if (s.key !== undefined) {
-        if (keys.has(s.key)) throw 0;
-        keys.add(s.key);
+      // A subject without a key has no own key: an inherited one is never read.
+      const key = Object.hasOwn(s, "key") ? s.key : undefined;
+      if (key !== undefined) {
+        if (keys.has(key)) throw 0;
+        keys.add(key);
       }
       list.push(s);
     }
@@ -105,7 +107,10 @@ export function transitionAll(
         p: unknown,
       ) => TransitionResult<string, string, string>
     )(s.state, event, s.ctx, payload);
-    if (!res.ok) return freeze({ ok: false as const, at, key: s.key, failure: res });
+    if (!res.ok) {
+      const key = Object.hasOwn(s, "key") ? s.key : undefined;
+      return freeze({ ok: false as const, at, key, failure: res });
+    }
     results.push(res);
   }
   return freeze({ ok: true as const, results: freeze(results) });

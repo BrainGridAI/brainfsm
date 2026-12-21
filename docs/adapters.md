@@ -660,10 +660,11 @@ export async function executeWorkflowSteps(
   const { token, intentIds } = receipt;
   for (const intentId of intentIds ?? receipt.effects) {
     await step.run(`effect-${intentId}-${receipt.version}`, async () => {
-      // Key downstream calls as each effect handler does: the whole entity key, the replaced
-      // token and the intent id. Two effects with one tag stay apart, and so do two tenants.
+      // Key downstream calls as each effect handler does: the machine name, the whole entity key,
+      // the replaced token and the intent id. Two effects with one tag stay apart, and so do two
+      // tenants and two machines.
       return intentIds && token !== undefined
-        ? JSON.stringify([key.tenantId, key.id, token, intentId])
+        ? JSON.stringify([workflowEntityMachine.name, key.tenantId, key.id, token, intentId])
         : `${key.id}:${intentId}:${receipt.version}`;
     });
   }

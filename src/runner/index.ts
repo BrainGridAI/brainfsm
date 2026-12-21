@@ -1154,7 +1154,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
 
       // R3: the key test keeps a `null` next context; no update means the loaded context.
-      const nextCtx = ("nextCtx" in evalRes ? evalRes.nextCtx : snapshot.ctx) as Ctx;
+      // Only an own nextCtx is an update: a key inherited from a prototype is never read.
+      const nextCtx = (Object.hasOwn(evalRes, "nextCtx") ? evalRes.nextCtx : snapshot.ctx) as Ctx;
       let casApplied = false;
       let casRow: Row = undefined as Row;
       let normalizedCasCurrent: LoadedSnapshot<State, Ctx, Token, Row> | null | undefined;

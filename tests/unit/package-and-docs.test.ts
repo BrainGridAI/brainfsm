@@ -1090,7 +1090,9 @@ export const r = createRunner(m, {
     );
     expect(casCommits).toBe(1);
     // The key holds the token that the commit replaced (version 0), as each effect handler gets.
-    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
+    expect(effectRuns).toEqual([
+      JSON.stringify(["workflowEntity", "t-1", "run-1", "0", "QUEUED:START:0#0"]),
+    ]);
 
     // A receipt that the 0.1.x recipe stored replays with the 0.1.x key, so a delivery made before
     // the upgrade is deduplicated downstream.

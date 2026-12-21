@@ -673,3 +673,23 @@ describe("FSM-27 R6: the host fires the due event through the runner", () => {
     });
   });
 });
+
+describe("FSM-27 RR1 fixes: an inherited nextCtx is never an update", () => {
+  it("FSM-27 AC4: an inherited Object.prototype.nextCtx does not replace the loaded context (FND17)", async () => {
+    const loaded = { attempts: 2, amount: 0 };
+    const store = createStore([{ key: "kernos:pay-1", state: "PENDING", ctx: loaded }]);
+    const runner = createRunner(paymentWithoutUpdates, {
+      adapter: store.adapter as never,
+      effects: { NOTIFY: () => {}, RECEIPT: () => {} },
+    });
+    Object.defineProperty(Object.prototype, "nextCtx", { configurable: true, value: null });
+    try {
+      const result = await runner.dispatch("kernos:pay-1", "TIMEOUT");
+      expect(result.ok && result.nextCtx).toBe(loaded);
+      expect(store.casInputs[0]?.nextCtx).toBe(loaded);
+      expect(store.table.get("kernos:pay-1")?.ctx).toBe(loaded);
+    } finally {
+      delete (Object.prototype as { nextCtx?: unknown }).nextCtx;
+    }
+  });
+});

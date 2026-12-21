@@ -306,8 +306,9 @@ A branch can compute the next context with `update`. The core calls it one time,
 frozen input a guard gets (`ctx`, `event`, `payload`), after the guard of that branch returned
 `true`, or at once when the branch has no guard. The success then carries the return value as
 `nextCtx`. A branch with no `update` gives no `nextCtx` key, and the same frozen result as in
-0.2.0. `can` runs the update as `transition` does, and `validEvents(state, ctx)` does not list an
-event whose update faults.
+0.2.0. `can` runs the update as `transition` does. `validEvents(state, ctx)` does not list an
+event with no payload whose update faults; it lists an event declared with `payload()` without
+running its guard or its update, as in 0.2.0, because the payload is not known yet.
 
 Write `update` as a pure, synchronous function of its input that returns a new object. The core
 does not copy, freeze or check the value. An update that changes `ctx` in place changes the
