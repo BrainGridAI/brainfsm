@@ -9,6 +9,7 @@ import { deadlines, replay } from "../../src/flow/index.js";
 import { context, defineMachine, payload, UpdateFaultError } from "../../src/index.js";
 import { createRunner, type FsmLogger } from "../../src/runner/index.js";
 import { encode, fixtureSection } from "../support/results-recorder.js";
+import { runnerDiagnosticsRecord } from "../support/runner-diagnostics-calls.js";
 
 interface PaymentCtx {
   readonly attempts: number;
@@ -162,15 +163,55 @@ const runnerRecord = async () => {
   };
 };
 
-/** Drops the new `nextCtx` field (R3) so a 0.3.0 runner output compares with 0.2.0. */
-const withoutNextCtx = (v: unknown): unknown => {
-  if (Array.isArray(v)) return v.map(withoutNextCtx);
-  if (v && typeof v === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) if (k !== "nextCtx") out[k] = withoutNextCtx(x);
-    return out;
+/** The runner output that a 0.3.0 runner gives, and the recorded 0.2.0 one. */
+interface RunnerOutput {
+  results?: Record<string, unknown>;
+  calls?: Record<string, unknown>;
+  logs: unknown;
+  casInputs: unknown;
+  handled: unknown;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * Compares a 0.3.0 runner output with the recorded 0.2.0 one (R3, R10). Each success,
+ * compareAndSet input and handler input must have `nextCtx` at its top level, and equal the
+ * recorded value without it. Each failure and each thrown error must have no `nextCtx` at any
+ * depth, and equal the recorded value as it is. Log records are equal as they are.
+ */
+const expectRecordedPlusNextCtx = (actual: RunnerOutput, recorded: RunnerOutput, where: string) => {
+  const withNext = (v: unknown, label: string) => {
+    expect(isRecord(v) && Object.hasOwn(v, "nextCtx"), `${label}: has nextCtx`).toBe(true);
+    const { nextCtx: _drop, ...rest } = v as Record<string, unknown>;
+    return rest;
+  };
+  const calls = (actual.results ?? actual.calls) as Record<string, Record<string, unknown>>;
+  const recordedCalls = (recorded.results ?? recorded.calls) as Record<string, unknown>;
+  expect(Object.keys(calls).sort(), where).toEqual(Object.keys(recordedCalls).sort());
+  for (const [label, outcome] of Object.entries(calls)) {
+    const returned = outcome.returned;
+    if (isRecord(returned) && returned.ok === true) {
+      expect({ returned: withNext(returned, `${where} ${label}`) }, `${where} ${label}`).toEqual(
+        recordedCalls[label],
+      );
+    } else {
+      expect(JSON.stringify(outcome), `${where} ${label}: no nextCtx`).not.toContain('"nextCtx"');
+      expect(outcome, `${where} ${label}`).toEqual(recordedCalls[label]);
+    }
   }
-  return v;
+  expect(actual.logs, `${where} logs`).toEqual(recorded.logs);
+  const inputs = actual.casInputs as unknown[];
+  expect(
+    inputs.map((v, i) => withNext(v, `${where} compareAndSet input ${i}`)),
+    `${where} compareAndSet inputs`,
+  ).toEqual(recorded.casInputs);
+  const handled = actual.handled as unknown[];
+  expect(
+    handled.map((v, i) => withNext(v, `${where} handler input ${i}`)),
+    `${where} handler inputs`,
+  ).toEqual(recorded.handled);
 };
 
 describe("FSM-27 R10: the runner keeps its 0.2.0 results for a machine with no update", () => {
@@ -178,10 +219,40 @@ describe("FSM-27 R10: the runner keeps its 0.2.0 results for a machine with no u
     const actual = await runnerRecord();
     const recorded = fixtureSection("runner", actual) as typeof actual;
     expect(recorded, "run with BRAINFSM_RECORD=1 on 0.2.0 to record").toBeDefined();
-    expect(withoutNextCtx(actual.results)).toEqual(recorded.results);
-    expect(actual.logs).toEqual(recorded.logs);
-    expect(withoutNextCtx(actual.casInputs)).toEqual(recorded.casInputs);
-    expect(withoutNextCtx(actual.handled)).toEqual(recorded.handled);
+    expectRecordedPlusNextCtx(actual, recorded, "payment");
+  });
+
+  it("FSM-27 AC16.runner: the runner calls of runner-diagnostics equal 0.2.0 plus nextCtx (FND34)", async () => {
+    const actual = await runnerDiagnosticsRecord();
+    const recorded = fixtureSection("runnerDiagnostics", actual) as typeof actual | undefined;
+    expect(recorded, "run with BRAINFSM_RECORD=1 on 0.2.0 to record").toBeDefined();
+    if (!recorded) return;
+    expect(Object.keys(actual)).toEqual(Object.keys(recorded));
+    for (const [name, record] of Object.entries(actual)) {
+      expectRecordedPlusNextCtx(record, recorded[name] as RunnerOutput, name);
+    }
+  });
+
+  it("FSM-27 AC16.runner: a failure that carries nextCtx fails the comparison (FND35)", () => {
+    const recorded: RunnerOutput = {
+      results: { fault: { returned: { ok: false, reason: "GUARD_FAULT" } } },
+      logs: [],
+      casInputs: [],
+      handled: [],
+    };
+    const leaked: RunnerOutput = {
+      ...recorded,
+      results: { fault: { returned: { ok: false, reason: "GUARD_FAULT", nextCtx: {} } } },
+    };
+    const nested: RunnerOutput = {
+      ...recorded,
+      results: {
+        fault: { threw: { $error: "GuardFaultError", fields: { nextCtx: {} } } },
+      },
+    };
+    expect(() => expectRecordedPlusNextCtx(recorded, recorded, "control")).not.toThrow();
+    expect(() => expectRecordedPlusNextCtx(leaked, recorded, "leaked")).toThrow(/no nextCtx/);
+    expect(() => expectRecordedPlusNextCtx(nested, recorded, "nested")).toThrow(/no nextCtx/);
   });
 });
 

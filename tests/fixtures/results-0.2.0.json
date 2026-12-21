@@ -20551,5 +20551,1699 @@
         "token": 3
       }
     ]
+  },
+  "runnerDiagnostics": {
+    "AC10 commit with a rule": {
+      "calls": {
+        "dispatch": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": [],
+            "rule": "A:GO:approve",
+            "intents": [],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "B",
+              "version": 1
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> B",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": [],
+            "rule": "A:GO:approve",
+            "attempts": 1
+          }
+        }
+      ],
+      "casInputs": [
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 0,
+          "event": "GO",
+          "effects": [],
+          "intents": [],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 0
+          },
+          "attempt": 1
+        }
+      ],
+      "handled": []
+    },
+    "AC2.1 guard fault": {
+      "calls": {
+        "dispatch": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": {
+              "$error": "Error",
+              "message": "boom",
+              "cause": {
+                "$undefined": true
+              },
+              "fields": {}
+            }
+          }
+        },
+        "dispatchOrThrow": {
+          "threw": {
+            "$error": "GuardFaultError",
+            "message": "[probe] Guard fault \"A:GO:0\" on \"GO\" from \"A\"",
+            "cause": {
+              "$error": "Error",
+              "message": "boom",
+              "cause": {
+                "$undefined": true
+              },
+              "fields": {}
+            },
+            "fields": {
+              "code": "GUARD_FAULT",
+              "name": "GuardFaultError",
+              "machineName": "probe",
+              "from": "A",
+              "event": "GO",
+              "rule": "A:GO:0",
+              "branch": 0
+            }
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "error",
+          "message": "[probe] Transition guard fault",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "attempts": 1,
+            "error": "boom"
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Transition guard fault",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "attempts": 1,
+            "error": "boom"
+          }
+        }
+      ],
+      "casInputs": [],
+      "handled": []
+    },
+    "AC2.2 guard blocked": {
+      "calls": {
+        "dispatch": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_BLOCKED",
+            "refused": ["A:GO:0"]
+          }
+        },
+        "dispatchOrThrow": {
+          "threw": {
+            "$error": "GuardBlockedError",
+            "message": "[probe] Guard blocked \"GO\" from \"A\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "GUARD_BLOCKED",
+              "name": "GuardBlockedError",
+              "machineName": "probe",
+              "from": "A",
+              "event": "GO"
+            }
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "warn",
+          "message": "[probe] Guard blocked from \"A\" on \"GO\"",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "attempts": 1
+          }
+        },
+        {
+          "level": "warn",
+          "message": "[probe] Guard blocked from \"A\" on \"GO\"",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "attempts": 1
+          }
+        }
+      ],
+      "casInputs": [],
+      "handled": []
+    },
+    "AC18 guard fault values": {
+      "calls": {
+        "AC18.1": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": {
+              "$error": "Error",
+              "message": "boom",
+              "cause": {
+                "$undefined": true
+              },
+              "fields": {}
+            }
+          }
+        },
+        "AC18.2": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": "x"
+          }
+        },
+        "AC18.3": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": {
+              "self": {
+                "$cycle": true
+              }
+            }
+          }
+        },
+        "AC18.4": {
+          "returned": {
+            "$unencodable": true
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "error",
+          "message": "[probe] Transition guard fault",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "attempts": 1,
+            "error": "boom"
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Transition guard fault",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "attempts": 1,
+            "error": "x"
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Transition guard fault",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "attempts": 1,
+            "error": "[object Object]"
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Transition guard fault",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "attempts": 1,
+            "error": "[unprintable thrown value]"
+          }
+        }
+      ],
+      "casInputs": [],
+      "handled": []
+    },
+    "AC18 rejecting logger sinks": {
+      "calls": {
+        "throwing then getter": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": {
+              "$error": "Error",
+              "message": "boom",
+              "cause": {
+                "$undefined": true
+              },
+              "fields": {}
+            }
+          }
+        },
+        "then and constructor getters": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": {
+              "$error": "Error",
+              "message": "boom",
+              "cause": {
+                "$undefined": true
+              },
+              "fields": {}
+            }
+          }
+        },
+        "async then override": {
+          "returned": {
+            "ok": false,
+            "from": "A",
+            "event": "GO",
+            "attempts": 1,
+            "reason": "GUARD_FAULT",
+            "rule": "A:GO:0",
+            "branch": 0,
+            "cause": {
+              "$error": "Error",
+              "message": "boom",
+              "cause": {
+                "$undefined": true
+              },
+              "fields": {}
+            }
+          }
+        }
+      },
+      "logs": [],
+      "casInputs": [],
+      "handled": []
+    },
+    "AC4 missing payload": {
+      "calls": {
+        "AC4.1 dispatch": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "AC4.1 dispatchOrThrow": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "AC4.2 dispatch": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "AC4.2 dispatchOrThrow": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "AC4.3 dispatch": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "AC4.3 dispatchOrThrow": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        }
+      },
+      "logs": [],
+      "casInputs": [],
+      "handled": []
+    },
+    "AC4 options": {
+      "calls": {
+        "inherited payload": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": ["SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "B",
+              "version": 1
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "options 5": {
+          "threw": {
+            "$error": "InvalidRunnerConfigError",
+            "message": "[probe] dispatch options must be an object when provided",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "INVALID_RUNNER_CONFIG",
+              "name": "InvalidRunnerConfigError"
+            }
+          }
+        },
+        "isOwned 1": {
+          "threw": {
+            "$error": "InvalidRunnerConfigError",
+            "message": "[probe] isOwned must be a function when provided",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "INVALID_RUNNER_CONFIG",
+              "name": "InvalidRunnerConfigError"
+            }
+          }
+        },
+        "NOPE with 5": {
+          "threw": {
+            "$error": "InvalidRunnerConfigError",
+            "message": "[probe] dispatch options must be an object when provided",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "INVALID_RUNNER_CONFIG",
+              "name": "InvalidRunnerConfigError"
+            }
+          }
+        },
+        "NOPE": {
+          "threw": {
+            "$error": "UnknownEventError",
+            "message": "[probe] UNKNOWN_EVENT \"NOPE\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "UNKNOWN_EVENT",
+              "name": "UnknownEventError",
+              "machineName": "probe",
+              "event": "NOPE",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "GO with no payload": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[probe] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        },
+        "constructor": {
+          "threw": {
+            "$error": "UnknownEventError",
+            "message": "[probe] UNKNOWN_EVENT \"constructor\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "UNKNOWN_EVENT",
+              "name": "UnknownEventError",
+              "machineName": "probe",
+              "event": "constructor",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> B",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": ["SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        }
+      ],
+      "casInputs": [
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 0,
+          "event": "GO",
+          "effects": ["SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 0
+          },
+          "attempt": 1
+        }
+      ],
+      "handled": [
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "B",
+            "version": 1
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0"
+          },
+          "token": 0
+        }
+      ]
+    },
+    "AC6 unknown stored state": {
+      "calls": {
+        "AC6.1": {
+          "threw": {
+            "$error": "UnknownStateError",
+            "message": "[probe] UNKNOWN_STATE \"Z\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "UNKNOWN_STATE",
+              "name": "UnknownStateError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": "Z"
+            }
+          }
+        },
+        "AC6.2": {
+          "threw": {
+            "$error": "UnknownStateError",
+            "message": "[probe] UNKNOWN_STATE \"Z\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "UNKNOWN_STATE",
+              "name": "UnknownStateError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": "Z"
+            }
+          }
+        },
+        "AC6.3": {
+          "threw": {
+            "$error": "UnknownStateError",
+            "message": "[probe] UNKNOWN_STATE \"Z [order] Transition committed: A ->(GO)-> B\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "UNKNOWN_STATE",
+              "name": "UnknownStateError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": "Z [order] Transition committed: A ->(GO)-> B"
+            }
+          }
+        },
+        "AC6.4": {
+          "threw": {
+            "$error": "UnknownStateError",
+            "message": "[probe] UNKNOWN_STATE \"Z [order] Transition committed: A ->(GO)-> B\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "UNKNOWN_STATE",
+              "name": "UnknownStateError",
+              "machineName": "probe",
+              "event": "GO",
+              "from": "Z [order] Transition committed: A ->(GO)-> B"
+            }
+          }
+        },
+        "malformed snapshot": {
+          "threw": {
+            "$error": "TypeError",
+            "message": "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {}
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "error",
+          "message": "[probe] Adapter failed",
+          "meta": {
+            "machineName": "probe",
+            "event": "GO",
+            "attempts": 1,
+            "error": "[probe] UNKNOWN_STATE \"Z\""
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Adapter failed",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "attempts": 1,
+            "error": "[probe] UNKNOWN_STATE \"Z\""
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Adapter failed",
+          "meta": {
+            "machineName": "probe",
+            "event": "GO",
+            "attempts": 1,
+            "error": "[probe] UNKNOWN_STATE \"Z [order] Transition committed: A ->(GO)-> B\""
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Adapter failed",
+          "meta": {
+            "runId": "r1",
+            "machineName": "probe",
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "attempts": 1,
+            "error": "[probe] UNKNOWN_STATE \"Z [order] Transition committed: A ->(GO)-> B\""
+          }
+        },
+        {
+          "level": "error",
+          "message": "[probe] Adapter failed",
+          "meta": {
+            "machineName": "probe",
+            "event": "GO",
+            "attempts": 1,
+            "error": "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined"
+          }
+        }
+      ],
+      "casInputs": [
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 0,
+          "event": "GO",
+          "effects": ["SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 0
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 0,
+          "event": "GO",
+          "effects": ["SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 0
+          },
+          "attempt": 1
+        }
+      ],
+      "handled": []
+    },
+    "AC4.4 null payload": {
+      "calls": {
+        "payload null": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": [],
+            "rule": "A:GO:0",
+            "intents": [],
+            "row": {},
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "no payload": {
+          "threw": {
+            "$error": "MissingPayloadError",
+            "message": "[nullPayload] MISSING_PAYLOAD \"GO\"",
+            "cause": {
+              "$undefined": true
+            },
+            "fields": {
+              "code": "MISSING_PAYLOAD",
+              "name": "MissingPayloadError",
+              "machineName": "nullPayload",
+              "event": "GO",
+              "from": {
+                "$undefined": true
+              }
+            }
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "info",
+          "message": "[nullPayload] Transition committed: A ->(GO)-> B",
+          "meta": {
+            "machineName": "nullPayload",
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": [],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        }
+      ],
+      "casInputs": [
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 1,
+          "event": "GO",
+          "effects": [],
+          "intents": [],
+          "ctx": {},
+          "payload": null,
+          "row": {},
+          "attempt": 1
+        }
+      ],
+      "handled": []
+    },
+    "AC14 one commit and one lost write": {
+      "calls": {
+        "winner": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": ["SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0",
+                "data": {
+                  "table": "orders"
+                }
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "B",
+              "version": 8
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "loser": {
+          "returned": {
+            "ok": false,
+            "reason": "CONFLICT",
+            "event": "GO",
+            "attempts": 1
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> B",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "B",
+            "event": "GO",
+            "effects": ["SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        },
+        {
+          "level": "warn",
+          "message": "[probe] Transition conflict exhausted",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "attempts": 1
+          }
+        }
+      ],
+      "casInputs": [
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0",
+              "data": {
+                "table": "orders"
+              }
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0",
+              "data": {
+                "table": "orders"
+              }
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        }
+      ],
+      "handled": [
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "B",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "B",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0",
+            "data": {
+              "table": "orders"
+            }
+          },
+          "token": 7
+        }
+      ]
+    },
+    "AC19 deferred and retried commits": {
+      "calls": {
+        "AC19.1 deferred": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              },
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#1"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "A",
+              "version": 8
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "AC19.1 run": {
+          "returned": {
+            "$undefined": true
+          }
+        },
+        "AC19.2": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              },
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#1"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "A",
+              "version": 8
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "AC19.3 competitor": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              },
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#1"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "A",
+              "version": 8
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "AC19.3 retrying": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              },
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#1"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "A",
+              "version": 9
+            },
+            "attempts": 2,
+            "effectErrors": []
+          }
+        },
+        "AC19.4 first": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              },
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#1"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "A",
+              "version": 8
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        },
+        "AC19.4 second": {
+          "returned": {
+            "ok": true,
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "intents": [
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#0"
+              },
+              {
+                "type": "SAVE",
+                "id": "A:GO:0#1"
+              }
+            ],
+            "row": {
+              "key": "kernos:row-1",
+              "state": "A",
+              "version": 9
+            },
+            "attempts": 1,
+            "effectErrors": []
+          }
+        }
+      },
+      "logs": [
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> A",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        },
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> A",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        },
+        {
+          "level": "warn",
+          "message": "[probe] Retryable CAS contention on \"GO\"",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "event": "GO",
+            "attempts": 1
+          }
+        },
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> A",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 2
+          }
+        },
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> A",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        },
+        {
+          "level": "info",
+          "message": "[probe] Transition committed: A ->(GO)-> A",
+          "meta": {
+            "machineName": "probe",
+            "from": "A",
+            "to": "A",
+            "event": "GO",
+            "effects": ["SAVE", "SAVE"],
+            "rule": "A:GO:0",
+            "attempts": 1
+          }
+        }
+      ],
+      "casInputs": [
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 8,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempt": 2
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 7,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 7
+          },
+          "attempt": 1
+        },
+        {
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "token": 8,
+          "event": "GO",
+          "effects": ["SAVE", "SAVE"],
+          "intents": [
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#0"
+            },
+            {
+              "type": "SAVE",
+              "id": "A:GO:0#1"
+            }
+          ],
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempt": 1
+        }
+      ],
+      "handled": [
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0"
+          },
+          "token": 7
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#1"
+          },
+          "token": 7
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0"
+          },
+          "token": 7
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#1"
+          },
+          "token": 7
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 9
+          },
+          "attempts": 2,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0"
+          },
+          "token": 8
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 9
+          },
+          "attempts": 2,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#1"
+          },
+          "token": 8
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0"
+          },
+          "token": 7
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 8
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#1"
+          },
+          "token": 7
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 9
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#0"
+          },
+          "token": 8
+        },
+        {
+          "effect": "SAVE",
+          "key": "kernos:row-1",
+          "from": "A",
+          "to": "A",
+          "event": "GO",
+          "ctx": {},
+          "payload": {},
+          "row": {
+            "key": "kernos:row-1",
+            "state": "A",
+            "version": 9
+          },
+          "attempts": 1,
+          "intent": {
+            "type": "SAVE",
+            "id": "A:GO:0#1"
+          },
+          "token": 8
+        }
+      ]
+    }
   }
 }
