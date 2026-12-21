@@ -47,10 +47,94 @@ const K3_RE = new RegExp(
   "iu",
 );
 
-/** Every module specifier and require-like call of one source file. */
-const specifiersOf = (file: string) => {
-  const text = readFileSync(file, "utf8");
+/** Unwraps parentheses, casts, `!`, `??`, `||`, `&&` and `?:` to the expressions a value comes from. */
+const leavesOf = (e: ts.Expression): ts.Expression[] => {
+  if (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isSatisfiesExpression(e)
+  ) {
+    return leavesOf(e.expression);
+  }
+  if (ts.isConditionalExpression(e)) return [...leavesOf(e.whenTrue), ...leavesOf(e.whenFalse)];
+  if (
+    ts.isBinaryExpression(e) &&
+    [
+      ts.SyntaxKind.QuestionQuestionToken,
+      ts.SyntaxKind.BarBarToken,
+      ts.SyntaxKind.AmpersandAmpersandToken,
+      ts.SyntaxKind.CommaToken,
+    ].includes(e.operatorToken.kind)
+  ) {
+    return [...leavesOf(e.left), ...leavesOf(e.right)];
+  }
+  return [e];
+};
+
+/** The name an identifier, a property read or an element read with a string key gives. */
+const nameOf = (e: ts.Expression): string => {
+  const [leaf] = leavesOf(e);
+  if (!leaf) return "";
+  if (ts.isIdentifier(leaf)) return leaf.text;
+  if (ts.isPropertyAccessExpression(leaf)) return leaf.name.text;
+  if (ts.isElementAccessExpression(leaf) && ts.isStringLiteralLike(leaf.argumentExpression)) {
+    return leaf.argumentExpression.text;
+  }
+  return "";
+};
+
+/**
+ * Every module specifier and require-like call of one source file. A name assigned from
+ * `createRequire`, from `require`, from a call of a `createRequire` alias or from another alias is
+ * an alias too, and each call through one is listed with its argument (`<computed>` when the
+ * argument is not a string literal).
+ */
+const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
+  const creators = new Set(["createRequire"]);
+  const requirers = new Set(["require"]);
+  const bindings: Array<[string, ts.Expression]> = [];
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      if (ts.isIdentifier(node.name)) bindings.push([node.name.text, node.initializer]);
+      else if (ts.isObjectBindingPattern(node.name)) {
+        for (const el of node.name.elements) {
+          const key = el.propertyName ?? el.name;
+          if (ts.isIdentifier(el.name) && (ts.isIdentifier(key) || ts.isStringLiteral(key))) {
+            bindings.push([el.name.text, ts.factory.createIdentifier(key.text)]);
+          }
+        }
+      }
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)
+    ) {
+      bindings.push([node.left.text, node.right]);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, init] of bindings) {
+      for (const leaf of leavesOf(init)) {
+        const from = ts.isCallExpression(leaf) ? "" : nameOf(leaf);
+        const madeBy = ts.isCallExpression(leaf) ? nameOf(leaf.expression) : "";
+        const target = creators.has(from)
+          ? creators
+          : requirers.has(from) || creators.has(madeBy)
+            ? requirers
+            : undefined;
+        if (target && !target.has(name)) {
+          target.add(name);
+          grew = true;
+        }
+      }
+    }
+  }
   const specs: string[] = [];
   const requireCalls: string[] = [];
   const visit = (node: ts.Node) => {
@@ -74,20 +158,50 @@ const specifiersOf = (file: string) => {
         const arg = node.arguments[0];
         specs.push(arg && ts.isStringLiteral(arg) ? arg.text : "<computed>");
       }
-      const callee = node.expression;
-      const name = ts.isIdentifier(callee)
-        ? callee.text
-        : ts.isPropertyAccessExpression(callee)
-          ? callee.name.text
-          : "";
+      const name = nameOf(node.expression);
       const arg = node.arguments[0];
-      if (name === "require" || name === "createRequire") requireCalls.push(name);
-      else if (arg && ts.isStringLiteral(arg) && arg.text === "typescript") requireCalls.push(name);
+      if (creators.has(name)) requireCalls.push(`${name}()`);
+      else if (requirers.has(name)) {
+        requireCalls.push(
+          `${name}(${arg && ts.isStringLiteralLike(arg) ? JSON.stringify(arg.text) : "<computed>"})`,
+        );
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return { specs, requireCalls };
+};
+
+/** The public option and config types of each entrypoint, and the fields each one has. */
+const optionFieldsOf = () => {
+  const entries = ["index", "runner/index", "testing/index", "mermaid/index", "flow/index"];
+  const files = entries.map((e) => join(ROOT, "src", `${e}.ts`));
+  const program = ts.createProgram(files, {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true,
+    noEmit: true,
+  });
+  const checker = program.getTypeChecker();
+  const out: Record<string, Record<string, string[]>> = {};
+  for (const [i, file] of files.entries()) {
+    const sf = program.getSourceFile(file);
+    const mod = sf && checker.getSymbolAtLocation(sf);
+    if (!mod) throw new Error(`no module for ${file}`);
+    const fields: Record<string, string[]> = {};
+    for (const sym of checker.getExportsOfModule(mod)) {
+      if (!/(Options|Config|Branch)$/.test(sym.name)) continue;
+      const target = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym;
+      fields[sym.name] = checker
+        .getPropertiesOfType(checker.getDeclaredTypeOfSymbol(target))
+        .map((p) => p.name)
+        .sort();
+    }
+    out[entries[i] as string] = fields;
+  }
+  return out;
 };
 
 describe("FSM-27 R14: no dependency or option exists for one host only", () => {
@@ -140,7 +254,53 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     }
     expect(problems).toEqual([]);
     // The one require alias: the scanner loads the optional typescript peer through createRequire.
-    expect(requireFiles).toEqual(["src/testing/scanner-ts-erase.ts: createRequire,req"]);
+    expect(requireFiles).toEqual([
+      'src/testing/scanner-ts-erase.ts: createRequire(),req("typescript")',
+    ]);
+  });
+
+  it("FSM-27 AC20: a require call through an alias, or with a computed name, is listed", () => {
+    const calls = (text: string) => specifiersOf("bad.ts", text).requireCalls;
+    expect(calls('const r = require; r("left-pad");')).toEqual(['r("left-pad")']);
+    expect(calls('const r = require; const q = r; q("left-pad");')).toEqual(['q("left-pad")']);
+    expect(
+      calls("const make = createRequire; const req = make(here); const r2 = req; r2(name);"),
+    ).toEqual(["make()", "r2(<computed>)"]);
+    expect(calls('const { createRequire: cr } = mod; const r = cr(here); r("x");')).toEqual([
+      "cr()",
+      'r("x")',
+    ]);
+    expect(calls('let r; r = (globalThis as any).require ?? other; r("x");')).toEqual(['r("x")']);
+    expect(calls('module["require"]("x");')).toEqual(['require("x")']);
+    expect(calls('const x = load; x("y");')).toEqual([]);
+  });
+
+  it("FSM-27 AC20: each entrypoint's option and config fields are the 0.2.0 ones plus update", () => {
+    expect(optionFieldsOf()).toEqual({
+      index: {
+        MachineConfig: [
+          "context",
+          "correlate",
+          "events",
+          "initial",
+          "name",
+          "shared",
+          "terminal",
+          "transitions",
+        ],
+        TransitionBranch: ["effects", "guard", "id", "to", "update"],
+      },
+      "runner/index": {
+        DispatchOptions: ["deferEffects", "isOwned", "payload"],
+        RunnerConfig: ["adapter", "effects", "logger", "maxAttempts"],
+      },
+      "testing/index": {
+        CorrelatedMachinesOptions: ["exclude", "include", "rootDir"],
+        VerifyMachineOptions: ["allowUnreachable"],
+      },
+      "mermaid/index": { MermaidOptions: ["direction"] },
+      "flow/index": {},
+    });
   });
 
   it("FSM-27 AC20: the package exports and each entrypoint's runtime API equal Contracts plus 0.2.0", async () => {
