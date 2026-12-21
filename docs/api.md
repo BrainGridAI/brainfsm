@@ -466,3 +466,90 @@ export const stopped = replay(paymentMachine, { state: "PENDING", ctx: fresh }, 
 // stopped: { ok: false, at: 1, failure: { reason: "NO_TRANSITION", ... }, state: "PENDING", ctx: { attempts: 1, amount: 0 } }
 // No effect ran: replay calls no handler, no correlate and no logger.
 ```
+
+## One event, several records (`subject`, `transitionAll`)
+
+`transitionAll(subjects, event, payload?)` from `@braingrid/brainfsm/flow` checks one event
+against several records, such as an order and each of its lines. Make each record with
+`subject(machine, state, ctx, key?)`. `transitionAll` checks the subjects in order, each through
+its own machine, and returns `ok` with one success per subject, or stops at the first refusal and
+returns `ok: false` with its position `at`, its `key` and the `failure`. A later subject is never
+checked after a refusal. An empty list gives `ok` with no results.
+
+`transitionAll` writes nothing. Write every success in one transaction of your own store, with a
+version check on each row, so a row that changed after the check rolls the transaction back.
+A list that is not an array, an item not made by `subject`, a hole, a getter, or two subjects
+with the same `key` throws `TypeError` before any guard runs. `subject` throws `TypeError` for a
+machine not made by `defineMachine` or a `key` that is not a string. A subject whose machine does
+not declare the event refuses with `UNKNOWN_EVENT`.
+
+The examples below come from [`examples/order-cancel-all.ts`](./examples/order-cancel-all.ts),
+which the test suite runs.
+
+<!-- example: order and line machines -->
+
+```ts
+export const order = defineMachine({
+  name: "order",
+  events: { CANCEL: null },
+  initial: "OPEN",
+  terminal: ["CANCELLED"],
+  transitions: { OPEN: { CANCEL: [{ to: "CANCELLED" }] }, CANCELLED: {} },
+});
+
+export const orderLine = defineMachine({
+  name: "orderLine",
+  events: { CANCEL: null },
+  initial: "PICKING",
+  terminal: ["SHIPPED", "CANCELLED"],
+  transitions: {
+    PICKING: { CANCEL: [{ to: "CANCELLED" }] },
+    SHIPPED: {},
+    CANCELLED: {},
+  },
+});
+```
+
+### Cancel all or none
+
+<!-- example: cancel all or none -->
+
+```ts
+export function cancelOrder(
+  store: Store,
+  tenantId: string,
+  orderId: string,
+  hooks: CancelHooks = {},
+) {
+  const orderKey = `${tenantId}:${orderId}`;
+  const lineKeys = store.linesOf(tenantId, orderId);
+  const read = [orderKey, ...lineKeys].map((key) => ({ key, row: store.read(key) as StoredRow }));
+
+  // 1. Check the event against the order and each line, with no write.
+  const checked = transitionAll(
+    read.map(({ key, row }, i) =>
+      i === 0
+        ? subject(order, row.status as "OPEN", {}, key)
+        : subject(orderLine, row.status as "PICKING", {}, key),
+    ),
+    "CANCEL",
+  );
+  if (!checked.ok) return checked; // { ok: false, at, key, failure }: nothing was written
+  hooks.afterCheck?.();
+
+  // 2. Write every row in one transaction. A row that changed since the read throws, and the
+  //    transaction rolls back every write before it.
+  store.transaction((write) => {
+    checked.results.forEach((success, i) => {
+      const { key, row } = read[i] as { key: string; row: StoredRow };
+      hooks.beforeWrite?.(key);
+      const now = store.read(key);
+      if (now?.version !== row.version || now.status !== success.from) {
+        throw new Error(`${key} changed since it was checked`);
+      }
+      write(key, { ...row, status: success.to, version: row.version + 1 });
+    });
+  });
+  return checked; // { ok: true, results: [one success per row] }
+}
+```

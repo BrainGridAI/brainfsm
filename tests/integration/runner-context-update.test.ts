@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  type CancelHooks,
+  cancelOrder,
+  createStore as createOrderStore,
+  type Store as OrderStore,
+} from "../../docs/examples/order-cancel-all.js";
 import { replay } from "../../src/flow/index.js";
 import { context, defineMachine, payload, UpdateFaultError } from "../../src/index.js";
 import { createRunner, type FsmLogger } from "../../src/runner/index.js";
@@ -471,5 +477,94 @@ describe("FSM-27 R4: a replay of what the runner committed gives the stored cont
     expect(row.ctx).toEqual({ attempts: 1, amount: 4200 });
     expect(ran).toEqual(["NOTIFY", "RECEIPT"]);
     expect(store.table.get("rival:pay-1")?.log).toEqual([]);
+  });
+});
+
+describe("FSM-27 R5: the host writes all subjects or none in one transaction", () => {
+  const rows = (l2: string) => ({
+    "kernos:o-1": { status: "OPEN", version: 1 },
+    "kernos:l-1": { status: "PICKING", version: 1, orderId: "o-1" },
+    "kernos:l-2": { status: l2, version: 1, orderId: "o-1" },
+    "rival:o-1": { status: "OPEN", version: 1 },
+    "rival:l-1": { status: "PICKING", version: 1, orderId: "o-1" },
+  });
+  const statuses = (store: OrderStore) =>
+    ["kernos:o-1", "kernos:l-1", "kernos:l-2"].map((k) => store.read(k)?.status);
+
+  const cases: Array<{
+    name: string;
+    l2: string;
+    hooks: (store: OrderStore) => CancelHooks;
+    after: string[];
+    commits: number;
+  }> = [
+    {
+      name: "nothing else happens",
+      l2: "PICKING",
+      hooks: () => ({}),
+      after: ["CANCELLED", "CANCELLED", "CANCELLED"],
+      commits: 1,
+    },
+    {
+      name: "l-2 is SHIPPED",
+      l2: "SHIPPED",
+      hooks: () => ({}),
+      after: ["OPEN", "PICKING", "SHIPPED"],
+      commits: 0,
+    },
+    {
+      name: "another writer ships kernos:l-2 after the check and before the write",
+      l2: "PICKING",
+      hooks: (store) => ({
+        afterCheck: () => {
+          store.table.set("kernos:l-2", { status: "SHIPPED", version: 2, orderId: "o-1" });
+        },
+      }),
+      after: ["OPEN", "PICKING", "SHIPPED"],
+      commits: 0,
+    },
+    {
+      name: "the write of the second row throws",
+      l2: "PICKING",
+      hooks: () => ({
+        beforeWrite: (key) => {
+          if (key === "kernos:l-1") throw new Error("disk full");
+        },
+      }),
+      after: ["OPEN", "PICKING", "PICKING"],
+      commits: 0,
+    },
+    {
+      name: "another writer adds the line kernos:l-3 after the check",
+      l2: "PICKING",
+      hooks: (store) => ({
+        afterCheck: () => store.addLine("kernos:l-3", "kernos:o-1", "o-1"),
+      }),
+      after: ["OPEN", "PICKING", "PICKING"],
+      commits: 0,
+    },
+  ];
+
+  cases.forEach((c, i) => {
+    it(`FSM-27 AC10.${i + 1}: ${c.name}`, () => {
+      const store = createOrderStore(rows(c.l2));
+      const run = () => cancelOrder(store, "kernos", "o-1", c.hooks(store));
+      if (c.commits === 0 && c.l2 === "PICKING") expect(run).toThrowError(Error);
+      else run();
+      expect(statuses(store)).toEqual(c.after);
+      expect(store.commits()).toBe(c.commits);
+      expect(store.read("rival:o-1")?.status).toBe("OPEN");
+      expect(store.read("rival:l-1")?.status).toBe("PICKING");
+    });
+  });
+
+  it("FSM-27 AC10: a refused check returns the subject that refused, and writes nothing", () => {
+    const store = createOrderStore(rows("SHIPPED"));
+    expect(cancelOrder(store, "kernos", "o-1")).toMatchObject({
+      ok: false,
+      at: 2,
+      key: "kernos:l-2",
+      failure: { reason: "NO_TRANSITION" },
+    });
   });
 });

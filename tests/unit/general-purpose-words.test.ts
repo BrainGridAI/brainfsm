@@ -41,6 +41,7 @@ const GUARDED_FILES = [
   "tests/support/results-recorder.ts",
   "tests/unit/flow-replay.test.ts",
   "tests/unit/context-update-types.test.ts",
+  "tests/unit/flow-all.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -63,6 +64,7 @@ const PACKAGE_NAME_FILES = [
   "docs/comparison.md",
   "docs/examples/order-workflow.ts",
   "docs/examples/payment-retry.ts",
+  "docs/examples/order-cancel-all.ts",
   "docs/testing.md",
   "src/testing/scanner-aliases.ts",
   "src/testing/scanner-rules.ts",

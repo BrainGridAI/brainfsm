@@ -121,6 +121,17 @@ Each staged `run` thunk rejects with `EffectsFailedError` when a post-commit eff
 
 If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.transaction` rejects before `committedCallbacks` is returned: both rows roll back, `0` `"Transition committed"` logs emit, and `0` effects run. `deferEffects` runs on every committed transition (even when `effects` is `[]`, because it also stages the `"Transition committed"` log) and must register synchronously (`(run: () => Promise<void>) => void`): throwing or returning a `Promise` or generator iterator from `deferEffects` disarms the staged thunk (any later call to `run()` resolves `undefined` as a no-op) and rejects `dispatch` / `dispatchOrThrow` (`InvalidRunnerConfigError` on async or generator return). On autocommit adapters (`pool.query`), the CAS write has already landed and its staged commit log and effects are skipped if `deferEffects` fails; rollback on a `deferEffects` throw occurs only when `compareAndSet` ran inside an open SQL transaction, so reconcile out-of-band (transactional outbox or idempotent re-dispatch) on autocommit and wrap background schedulers in a block (`deferEffects: (run) => { void queue.add(run); }`) so `deferEffects` returns `void`.
 
+### All or none with `transitionAll`
+
+When one action must move several rows of one or more machines, such as an order and each of its lines, check them first with `transitionAll` from `@braingrid/brainfsm/flow`, then write every success in one transaction of your own store:
+
+1. Read each row with its state and version, scoped by tenant (`WHERE tenant_id = $1 AND order_id = $2`).
+2. Call `transitionAll([subject(order, row.status, ctx, key), ...lines], "CANCEL")`. A refusal names the row (`at`, `key`) and its `failure`; write nothing.
+3. In one transaction, write each success with a version check on its row (`UPDATE ... WHERE tenant_id = $1 AND id = $2 AND status = $from AND version = $version`). When an update matches `0` rows, throw so the transaction rolls back every write before it.
+4. When a new child row changes the result (a line added after the check), add `1` to the parent's version when you add the child, so the parent's version check fails.
+
+`brainfsm` runs no effect and logs nothing for these rows. Run your effects after `COMMIT`, as for Pattern 4. [docs/api.md](./api.md#one-event-several-records-subject-transitionall) shows a worked example that the test suite runs.
+
 ## Pattern 5: Unknown-Commit Network Timeouts
 
 If `adapter.compareAndSet` throws an error (such as `ETIMEDOUT` or a dropped TCP socket after sending `UPDATE`), `@braingrid/brainfsm/runner` does **not** catch and retry `compareAndSet` automatically, because the database may have already committed the write before the connection dropped.

@@ -272,3 +272,30 @@ describe("FSM-27 R13: each payment example runs and gives the result the docs st
     });
   });
 });
+
+const ORDER_CANCEL_FILE = "docs/examples/order-cancel-all.ts";
+/** The worked examples of FSM-27 R13 for transitionAll. */
+const ORDER_CANCEL_EXAMPLES = ["order and line machines", "cancel all or none"] as const;
+
+describe("FSM-27 R13: each docs block of transitionAll equals its example source", () => {
+  it("FSM-27 AC19.all: each order-cancel example has one block equal to its one region", () => {
+    const orderSource = readFileSync(join(ROOT, ORDER_CANCEL_FILE), "utf8");
+    expect(compareExamples(orderSource, docs, ORDER_CANCEL_EXAMPLES)).toEqual([]);
+  });
+
+  it("FSM-27 AC19.all: the example cancels kernos:o-1 and both lines in one commit", async () => {
+    const ex = await import("../../docs/examples/order-cancel-all.js");
+    const store = ex.createStore({
+      "kernos:o-1": { status: "OPEN", version: 1 },
+      "kernos:l-1": { status: "PICKING", version: 1, orderId: "o-1" },
+      "kernos:l-2": { status: "PICKING", version: 1, orderId: "o-1" },
+    });
+    expect(ex.cancelOrder(store, "kernos", "o-1")).toMatchObject({ ok: true });
+    expect(store.commits()).toBe(1);
+    expect([...store.table.values()].map((r) => r.status)).toEqual([
+      "CANCELLED",
+      "CANCELLED",
+      "CANCELLED",
+    ]);
+  });
+});
