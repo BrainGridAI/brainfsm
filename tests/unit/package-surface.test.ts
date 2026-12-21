@@ -195,7 +195,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     // The one require alias: the scanner loads the optional typescript peer through createRequire.
     // The one escape: the directory scan hands Node's createRequire to the typescript loader.
     expect(requireFiles).toEqual([
-      "src/testing/correlate-scanner.ts: createRequire<escaped>",
+      "src/testing/correlate-scanner.ts: createRequire<escaped to registerTypeScriptSearchDir>",
       'src/testing/scanner-ts-erase.ts: createRequire(),req("typescript")',
     ]);
   });
@@ -231,7 +231,21 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "req<escaped>",
     ]);
     expect(calls(`${req} const loaders = { req }; loaders.req("x");`)).toContain("req<escaped>");
-    expect(calls(`${req} use(req);`)).toContain("req<escaped>");
+    expect(calls(`${req} use(req);`)).toContain("req<escaped to use>");
+    // FND12: the entry names the callee, so the escape cannot move to an object property and
+    // still match the pinned list.
+    expect(calls(`${req} const m = { make: req }; reg(m.make);`)).toEqual([
+      "createRequire()",
+      'req("typescript")',
+      "req<escaped>",
+    ]);
+    expect(calls(`${req} reg(req);`)).toEqual([
+      "createRequire()",
+      'req("typescript")',
+      "req<escaped to reg>",
+    ]);
+    expect(calls(`${req} api.reg(1, req);`)).toContain("req<escaped to reg>");
+    expect(calls(`${req} reg((req as never)!);`)).toContain("req<escaped to reg>");
     expect(calls(`${req} function get() { return req; }`)).toContain("req<escaped>");
     expect(calls(`${req} const list = [req];`)).toContain("req<escaped>");
     // FND57: a destructuring default is a use of the value too.
@@ -249,7 +263,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     // FND62: an instantiation expression is a use of the value. The emitted JavaScript drops its
     // type arguments, so the scan sees the alias it binds and the value it passes.
     expect(calls(`${req} const r2 = req<string>; r2("left-pad");`)).toContain('r2("left-pad")');
-    expect(calls(`${req} use(req<string>);`)).toContain("req<escaped>");
+    expect(calls(`${req} use(req<string>);`)).toContain("req<escaped to use>");
     expect(calls(`${req} const m = { load: req<never> }; m.load("x");`)).toContain("req<escaped>");
     // A type argument and an `implements` clause stay type positions.
     expect(calls(`${req} class B extends Object implements Array<typeof req> {}`)).not.toContain(

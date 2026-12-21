@@ -161,7 +161,8 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
   // A whitelist (FND56 to FND59): a require-like name may only be called, bound by an allowed
   // binding, or checked. Every other use of its value (an object property, an argument, a return
   // value, an array item, a default, an assignment inside an expression, a `let` binding) is
-  // listed as `<name><escaped>`.
+  // listed as `<name><escaped>`. A direct argument of a call names the callee, as
+  // `<name><escaped to callee>`, so a pinned escape cannot move to another target (FND12).
   const aliasLeaves = new Set<ts.Node>();
   for (const [name, init, allowed] of bindings) {
     if (allowed && (creators.has(name) || requirers.has(name))) {
@@ -220,7 +221,24 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
       !aliasLeaves.has(node) &&
       !isNamePosition(node)
     ) {
-      requireCalls.push(`${node.text}<escaped>`);
+      // Parentheses, casts, `!` and type arguments around the name do not change the argument.
+      let arg: ts.Node = node;
+      while (
+        ts.isParenthesizedExpression(arg.parent) ||
+        ts.isAsExpression(arg.parent) ||
+        ts.isNonNullExpression(arg.parent) ||
+        ts.isSatisfiesExpression(arg.parent) ||
+        ts.isTypeAssertionExpression(arg.parent) ||
+        ts.isExpressionWithTypeArguments(arg.parent)
+      ) {
+        arg = arg.parent;
+      }
+      const call = arg.parent;
+      const callee =
+        ts.isCallExpression(call) && call.arguments.some((a) => a === arg)
+          ? nameOf(call.expression)
+          : "";
+      requireCalls.push(callee ? `${node.text}<escaped to ${callee}>` : `${node.text}<escaped>`);
     }
     ts.forEachChild(node, escapes);
   };

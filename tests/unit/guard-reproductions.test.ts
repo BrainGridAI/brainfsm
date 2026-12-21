@@ -92,4 +92,22 @@ describe("the guard tests refuse what they guard against", () => {
       expect([declaration, status]).toEqual([declaration, 1]);
     }
   }, 180_000);
+
+  it("FSM-27 AC20: the import guard refuses the pinned createRequire escape moved to an object property", () => {
+    const file = "tests/unit/package-surface.test.ts";
+    const name = "every import in src/ resolves inside src/";
+    // FND12: the escape still reaches the same function, and a second loader calls it too.
+    const status = runInCopy(file, name, (dir) => {
+      replaceOnce(
+        join(dir, "src", "testing", "correlate-scanner.ts"),
+        "  registerTypeScriptSearchDir(rootReal, createRequire);",
+        [
+          "  const loaders = { make: createRequire };",
+          "  registerTypeScriptSearchDir(rootReal, loaders.make);",
+          '  loaders.make(rootReal + "/probe.cjs")("left-pad");',
+        ].join("\n"),
+      );
+    });
+    expect(status).toBe(1);
+  }, 120_000);
 });
