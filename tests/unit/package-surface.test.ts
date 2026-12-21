@@ -244,6 +244,69 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
   return { specs, requireCalls };
 };
 
+/** The names whose every mention in src/ is pinned (FND58). */
+const LOADER_NAMES = new Set([
+  "createRequire",
+  "require",
+  "module",
+  "node:module",
+  "getBuiltinModule",
+]);
+
+/**
+ * The structural pin of one source file (FND58): every identifier, property name and string
+ * literal that names a module loader, counted. An alias of any shape must mention one of these
+ * names where it starts, so a new loader path changes the pin whatever form it takes.
+ */
+const loaderMentionsOf = (file: string, text = readFileSync(file, "utf8")) => {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
+  const counts: Record<string, number> = {};
+  const visit = (node: ts.Node) => {
+    const name =
+      ts.isIdentifier(node) || ts.isPrivateIdentifier(node)
+        ? node.text
+        : ts.isStringLiteralLike(node)
+          ? node.text
+          : undefined;
+    if (name !== undefined && LOADER_NAMES.has(name)) counts[name] = (counts[name] ?? 0) + 1;
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return counts;
+};
+
+/**
+ * The pinned loader mentions of src/ (FND58). Only src/testing/ mentions a loader: the correlation
+ * scanner names them as rules for the code it reads, and the scanner loads the typescript peer.
+ * core, runner, flow and mermaid mention none. A new mention of any shape changes this pin.
+ */
+const PINNED_LOADER_MENTIONS: Record<string, Record<string, number>> = {
+  "src/testing/correlate-scanner.ts": {
+    createRequire: 3,
+    module: 19,
+    "node:module": 1,
+    require: 7,
+  },
+  "src/testing/lex.ts": { module: 1, require: 1 },
+  "src/testing/scanner-aliases.ts": { module: 5, require: 7 },
+  "src/testing/scanner-projection.ts": { module: 9, require: 3 },
+  "src/testing/scanner-rules.ts": {
+    createRequire: 2,
+    getBuiltinModule: 3,
+    module: 2,
+    "node:module": 1,
+    require: 2,
+  },
+  "src/testing/scanner-tokens.ts": { module: 4 },
+  "src/testing/scanner-ts-erase.ts": {
+    createRequire: 8,
+    getBuiltinModule: 2,
+    module: 1,
+    "node:module": 1,
+  },
+  "src/testing/scanner-tsconfig.ts": { module: 7, require: 1 },
+};
+
 /** The public option and config types of each entrypoint, and the fields each one has. */
 const optionFieldsOf = () => {
   const entries = ["index", "runner/index", "testing/index", "mermaid/index", "flow/index"];
@@ -401,6 +464,31 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "mermaid/index": { MermaidOptions: ["direction"] },
       "flow/index": {},
     });
+  });
+
+  it("FSM-27 AC20: every mention of a module loader in src/ is pinned by file and count (FND58)", () => {
+    const pins: Record<string, Record<string, number>> = {};
+    for (const file of walk(join(ROOT, "src")).filter((f) => f.endsWith(".ts"))) {
+      const counts = loaderMentionsOf(file);
+      if (Object.keys(counts).length > 0) pins[relative(ROOT, file)] = counts;
+    }
+    expect(pins).toEqual(PINNED_LOADER_MENTIONS);
+  });
+
+  it("FSM-27 AC20: the pin sees a namespace read of createRequire that the alias scan misses (FND58)", () => {
+    const text =
+      'import * as mod from "node:module"; const [make] = [mod.createRequire] as const; make(here)("left-pad");';
+    expect(loaderMentionsOf("src/testing/example.ts", text)).toEqual({
+      "node:module": 1,
+      createRequire: 1,
+    });
+    // A computed property name still needs the module: its import is counted.
+    expect(
+      loaderMentionsOf(
+        "x.ts",
+        'const m = await import("node:module"); m["create" + "Require"]("x");',
+      ),
+    ).toEqual({ "node:module": 1 });
   });
 
   it("FSM-27 AC20: the package exports and each entrypoint's runtime API equal Contracts plus 0.2.0", async () => {
