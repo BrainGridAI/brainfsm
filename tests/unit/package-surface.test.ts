@@ -249,6 +249,10 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     // different callee from the imported function.
     const imp = 'import { reg } from "./reg.js";';
     expect(calls(`${imp} ${req} reg(req);`)).toContain("req<escaped to reg from ./reg.js>");
+    // FND14: a renamed import reads another export of the same module.
+    expect(calls(`import { other as reg } from "./reg.js"; ${req} reg(req);`)).toContain(
+      "req<escaped to other as reg from ./reg.js>",
+    );
     expect(calls(`${imp} ${req} const hooks = { reg }; hooks.reg(req);`)).toContain(
       "req<escaped to hooks.reg>",
     );

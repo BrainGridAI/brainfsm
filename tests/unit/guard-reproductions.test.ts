@@ -121,5 +121,24 @@ describe("the guard tests refuse what they guard against", () => {
       });
       expect([plant[0], status]).toEqual([plant[0], 1]);
     }
-  }, 180_000);
+    // FND14: the import is renamed, so the pinned name reads another export that loads a package.
+    const status = runInCopy(file, name, (dir) => {
+      replaceOnce(
+        join(dir, "src", "testing", "correlate-scanner.ts"),
+        "  registerTypeScriptSearchDir,\n",
+        "  other as registerTypeScriptSearchDir,\n",
+      );
+      const erase = join(dir, "src", "testing", "scanner-ts-erase.ts");
+      writeFileSync(
+        erase,
+        `${readFileSync(erase, "utf8")}
+export function other(dir: string, make: (s: string) => (id: string) => unknown) {
+  registerTypeScriptSearchDir(dir, make as never);
+  make(dir + "/probe.cjs")("left-pad");
+}
+`,
+      );
+    });
+    expect(["renamed import", status]).toEqual(["renamed import", 1]);
+  }, 240_000);
 });

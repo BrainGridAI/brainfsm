@@ -215,7 +215,8 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
     return false;
   };
   // The callee an escape goes to (FND13). A plain name says where it comes from: `from <module>`
-  // when an import binds it and no other declaration in the file reuses the name, `(local)` when
+  // (with `<export> as` for a renamed import) when an import binds it and no other declaration
+  // in the file reuses the name, `(local)` when
   // the file declares it, and the bare name for a global. Any other callee is its whole text, so
   // a method with the same name as the pinned function does not match it.
   const DECLARES = [
@@ -250,7 +251,9 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
     if (found.length === 1 && only && ts.isImportSpecifier(only) && !only.isTypeOnly) {
       const decl = only.parent.parent.parent;
       if (!decl.importClause?.isTypeOnly && ts.isStringLiteral(decl.moduleSpecifier)) {
-        return `${e.text} from ${decl.moduleSpecifier.text}`;
+        // A renamed import names the export it reads too (FND14).
+        const exportName = only.propertyName ? `${only.propertyName.text} as ` : "";
+        return `${exportName}${e.text} from ${decl.moduleSpecifier.text}`;
       }
     }
     return `${e.text} (local)`;
