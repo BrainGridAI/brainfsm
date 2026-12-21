@@ -75,13 +75,15 @@ export async function fireDeadline(
   observed: { status: "DRAFT" | "SUBMITTED" | "EXPIRED"; version: number; enteredAt: number },
   now: number,
 ) {
-  // Read the token once, with the times, so a later change to `observed` changes nothing.
+  // Copy the key and read the token once, with the times, so a later change to `key` or
+  // `observed` by the caller changes nothing.
+  const row = { tenantId: key.tenantId, documentId: key.documentId };
   const token = observed.version;
   const event = documentDeadlines.due(observed.status, observed.enteredAt, now);
   if (!event) return undefined;
   // Move the row only while it still holds the token the deadline was computed from: a row that
   // left the state, or left and came back, has a new token, and is not moved.
-  return runner.dispatch(key, event, {
+  return runner.dispatch(row, event, {
     isOwned: (snapshot) => snapshot.token !== undefined && snapshot.token === token,
   });
 }

@@ -342,6 +342,26 @@ describe("FSM-27 R13: each docs block of deadlines equals its example source", a
       enteredAt: 0,
     });
   });
+
+  it("FSM-27 AC19.3: fireDeadline moves the row of the key it was called with, not a later change (FND27)", async () => {
+    ex.rows.set('["kernos","doc-3"]', { status: "DRAFT", version: 3, enteredAt: 0 });
+    ex.rows.set('["rival","doc-3"]', { status: "DRAFT", version: 3, enteredAt: 0 });
+    const key = { tenantId: "kernos", documentId: "doc-3" };
+    const pending = ex.fireDeadline(
+      key,
+      { status: "DRAFT", version: 3, enteredAt: 0 },
+      604_800_000,
+    );
+    // The caller changes its key after the call starts and before the row is loaded.
+    key.tenantId = "rival";
+    await expect(pending).resolves.toMatchObject({ ok: true, to: "EXPIRED" });
+    expect(ex.rows.get('["kernos","doc-3"]')).toMatchObject({ status: "EXPIRED", version: 4 });
+    expect(ex.rows.get('["rival","doc-3"]')).toEqual({
+      status: "DRAFT",
+      version: 3,
+      enteredAt: 0,
+    });
+  });
 });
 
 /** The APIs each example file's regions must call (FSM-27 AC19), by file. */

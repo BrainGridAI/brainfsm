@@ -29,7 +29,7 @@ Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `Adap
    - If `1` row updated, return `{ applied: true, row: updatedRow }` (with an explicit `row` property).
    - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` on retry attempts (`attempt < maxAttempts`) or whenever `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
 
-Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound.
+Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound. The caller must not change it either while `dispatch` runs. When a key comes from an object that other code can change, pass a copy (`{ tenantId: key.tenantId, id: key.id }`), as `fireDeadline` in [docs/api.md](./api.md) does.
 
 ## Pattern 1: Status-Only CAS vs Versioned CAS
 
