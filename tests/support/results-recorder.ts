@@ -47,11 +47,13 @@ const treeVersion = (): unknown =>
  * whose `package.json` names `0.2.0`: on any other tree it would write that tree's output over
  * the 0.2.0 baseline, and each comparison would check the output against itself.
  */
-export const fixtureSection = (name: string, actual: unknown, version = treeVersion()): unknown => {
+export const fixtureSection = (name: string, actual: unknown): unknown => {
   const all = existsSync(FIXTURE)
     ? (JSON.parse(readFileSync(FIXTURE, "utf8")) as Record<string, unknown>)
     : {};
   if (isRecording()) {
+    // Read from the tree itself: no caller can name the version it records on.
+    const version = treeVersion();
     if (version !== "0.2.0") {
       throw new Error(
         `BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on ${String(version)}`,

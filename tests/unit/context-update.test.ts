@@ -130,15 +130,22 @@ describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () =>
     const before = readFileSync(file, "utf8");
     vi.stubEnv("BRAINFSM_RECORD", "1");
     try {
-      expect(() => fixtureSection("core", [], "0.3.0")).toThrowError(
-        "BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on 0.3.0",
+      // The version comes from this tree's package.json, which names a version after 0.2.0.
+      const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+        version: string;
+      };
+      expect(version).not.toBe("0.2.0");
+      expect(() => fixtureSection("core", [])).toThrowError(
+        `BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on ${version}`,
       );
+      // A section that exists is refused too, so no section of the recording can be overwritten.
+      expect(() => fixtureSection("runner", {})).toThrowError("only on the 0.2.0 tree");
     } finally {
       vi.unstubAllEnvs();
     }
     expect(readFileSync(file, "utf8")).toBe(before);
     // With record mode off, the recording is read on any tree.
-    expect(fixtureSection("core", [], "0.3.0")).toBeDefined();
+    expect(fixtureSection("core", [])).toBeDefined();
   });
 
   it("FSM-27 AC16: each core result, error, diagram and graph equals the 0.2.0 recording", () => {

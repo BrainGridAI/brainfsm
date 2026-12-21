@@ -1644,9 +1644,11 @@ describe("FSM-10 R3 and R1: the docs name the new error and the guard promise li
     const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
     // FND130: a lookup that throws, and a value that is not a constructor, both stop `then`.
     expect(doc).toContain(
-      "cannot be redefined (for example a frozen one) and whose `constructor` or species lookup throws or gives a value that is not a constructor",
+      "cannot be redefined (for example a frozen one) and whose `then` fails before it attaches a handler: its `constructor` or species lookup throws or gives a value that is not a constructor, or its species constructor throws when `then` calls it",
     );
-    expect(doc).toContain("no code can mark that promise handled");
+    expect(doc).toContain("No code can mark that promise handled.");
+    // The update paragraph names the same three ways `then` can fail.
+    expect(doc).toContain("or a species constructor that throws), cannot be marked handled");
     expect(doc).not.toContain("so it never raises an unhandled rejection");
   });
 });
