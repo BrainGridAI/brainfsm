@@ -1,6 +1,6 @@
 {
   "name": "@braingrid/brainfsm",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency, constant-time finite state machine engine, adapter-based CAS runner, static graph verifier, and Mermaid exporter for TypeScript.",
   "license": "MIT",
   "type": "module",
@@ -26,6 +26,9 @@
       ],
       "mermaid": [
         "./dist/mermaid/index.d.mts"
+      ],
+      "flow": [
+        "./dist/flow/index.d.mts"
       ]
     }
   },
@@ -68,6 +71,16 @@
       "require": {
         "types": "./dist/mermaid/index.d.cts",
         "default": "./dist/mermaid/index.cjs"
+      }
+    },
+    "./flow": {
+      "import": {
+        "types": "./dist/flow/index.d.mts",
+        "default": "./dist/flow/index.mjs"
+      },
+      "require": {
+        "types": "./dist/flow/index.d.cts",
+        "default": "./dist/flow/index.cjs"
       }
     },
     "./package.json": "./package.json"
