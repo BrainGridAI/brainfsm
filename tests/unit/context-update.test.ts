@@ -631,8 +631,15 @@ describe("FSM-27 R8: pure calls stay silent, read no clock, and results stay fro
     vi.spyOn(Date, "now").mockImplementation(clock);
     vi.spyOn(performance, "now").mockImplementation(clock);
     vi.stubGlobal("Date", new Proxy(Date, { construct: clock, apply: clock }));
-    const consoleSpies = (["log", "info", "warn", "error", "debug", "trace"] as const).map((m) =>
-      vi.spyOn(console, m).mockImplementation(() => {}),
+    // Every function on console, so a call to table, dir, assert or count is caught too.
+    const consoleMethods = Object.keys(console).filter(
+      (m) => typeof (console as unknown as Record<string, unknown>)[m] === "function",
+    ) as Array<keyof Console>;
+    expect(consoleMethods).toEqual(
+      expect.arrayContaining(["log", "info", "warn", "error", "debug", "trace", "table", "dir"]),
+    );
+    const consoleSpies = consoleMethods.map((m) =>
+      vi.spyOn(console, m as "log").mockImplementation(() => {}),
     );
 
     const ctx = { attempts: 0, amount: 0 };
