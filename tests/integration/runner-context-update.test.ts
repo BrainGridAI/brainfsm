@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { replay } from "../../src/flow/index.js";
 import { context, defineMachine, payload, UpdateFaultError } from "../../src/index.js";
 import { createRunner, type FsmLogger } from "../../src/runner/index.js";
 import { encode, fixtureSection } from "../support/results-recorder.js";
@@ -435,5 +436,40 @@ describe("FSM-27 R7: write nothing and log once on an update fault", () => {
       expect(((thrown as UpdateFaultError).cause as Error).message).toBe("boom");
       expect(store.table.get("rival:pay-1")?.ctx).toEqual({ attempts: 0, amount: 0 });
     });
+  });
+});
+
+describe("FSM-27 R4: a replay of what the runner committed gives the stored context", () => {
+  it("FSM-27 AC8: replaying the stored events of kernos:pay-1 gives CAPTURED and the stored ctx", async () => {
+    const fresh = { attempts: 0, amount: 0 };
+    const store = createStore([
+      { key: "kernos:pay-1", state: "PENDING", ctx: fresh },
+      { key: "rival:pay-1", state: "PENDING", ctx: fresh },
+    ]);
+    const ran: string[] = [];
+    const machine = paymentWith();
+    const runner = createRunner(machine, {
+      adapter: store.adapter as never,
+      effects: {
+        NOTIFY: () => {
+          ran.push("NOTIFY");
+        },
+        RECEIPT: () => {
+          ran.push("RECEIPT");
+        },
+      },
+    });
+    await runner.dispatchOrThrow("kernos:pay-1", "DECLINE");
+    await runner.dispatchOrThrow("kernos:pay-1", "AUTHORIZE", { payload: { amount: 4200 } });
+    await runner.dispatchOrThrow("kernos:pay-1", "CAPTURE");
+    expect(ran).toEqual(["NOTIFY", "RECEIPT"]);
+
+    const row = store.table.get("kernos:pay-1") as Row;
+    const result = replay(machine, { state: "PENDING", ctx: fresh }, row.log as never);
+    expect(result).toMatchObject({ ok: true, state: "CAPTURED" });
+    expect(result.ctx).toEqual(row.ctx);
+    expect(row.ctx).toEqual({ attempts: 1, amount: 4200 });
+    expect(ran).toEqual(["NOTIFY", "RECEIPT"]);
+    expect(store.table.get("rival:pay-1")?.log).toEqual([]);
   });
 });

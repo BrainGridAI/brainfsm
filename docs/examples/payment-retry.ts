@@ -4,8 +4,11 @@
  * Each `// #region <name>` block is copied word for word into docs/api.md under
  * `<!-- example: <name> -->`, and tests/unit/docs-examples.test.ts runs this file and checks each
  * result against the value the docs print. Apps import from "@braingrid/brainfsm" and
- * "@braingrid/brainfsm/runner"; this file imports the sources so the tests run this tree.
+ * "@braingrid/brainfsm/runner" and "@braingrid/brainfsm/flow"; this file imports the sources so the
+ * tests run this tree.
  */
+
+import { type ReplayEntry, replay } from "../../src/flow/index.js";
 import { context, defineMachine, payload, UpdateFaultError } from "../../src/index.js";
 import { createRunner } from "../../src/runner/index.js";
 
@@ -138,3 +141,21 @@ export const authorized = await runner.dispatch(
 // #endregion
 
 export const storedPayment = db.get('["kernos","pay-1"]')?.payment;
+
+// #region replay
+/** The events stored for pay-2, oldest first, as the host's event table returns them. */
+const storedEvents: ReplayEntry<typeof paymentMachine>[] = [
+  { event: "DECLINE" },
+  { event: "AUTHORIZE", payload: { amount: 4200 } },
+  { event: "CAPTURE" },
+];
+export const rebuilt = replay(paymentMachine, { state: "PENDING", ctx: fresh }, storedEvents);
+// rebuilt: { ok: true, state: "CAPTURED", ctx: { attempts: 1, amount: 4200 }, steps: [3 steps] }
+
+export const stopped = replay(paymentMachine, { state: "PENDING", ctx: fresh }, [
+  { event: "DECLINE" },
+  { event: "CAPTURE" },
+]);
+// stopped: { ok: false, at: 1, failure: { reason: "NO_TRANSITION", ... }, state: "PENDING", ctx: { attempts: 1, amount: 0 } }
+// No effect ran: replay calls no handler, no correlate and no logger.
+// #endregion

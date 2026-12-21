@@ -117,7 +117,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     };
     expect(Object.keys(pkg.dependencies ?? {})).toHaveLength(0);
     expect(Object.keys(pkg.exports)).toEqual(
-      expect.arrayContaining([".", "./runner", "./testing", "./mermaid"]),
+      expect.arrayContaining([".", "./runner", "./testing", "./mermaid", "./flow"]),
     );
 
     // 1. Compile isomorphic source files programmatically with types: [] (zero @types/node).
@@ -126,6 +126,7 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       ...walkFiles(join(ROOT, "src", "core")).filter((f) => f.endsWith(".ts")),
       ...walkFiles(join(ROOT, "src", "runner")).filter((f) => f.endsWith(".ts")),
       ...walkFiles(join(ROOT, "src", "mermaid")).filter((f) => f.endsWith(".ts")),
+      ...walkFiles(join(ROOT, "src", "flow")).filter((f) => f.endsWith(".ts")),
     ];
 
     const program = ts.createProgram(isomorphicFiles, {
@@ -157,11 +158,13 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     const esmRunner = await import(pathToFileURL(join(ROOT, "dist", "runner", "index.mjs")).href);
     const esmTesting = await import(pathToFileURL(join(ROOT, "dist", "testing", "index.mjs")).href);
     const esmMermaid = await import(pathToFileURL(join(ROOT, "dist", "mermaid", "index.mjs")).href);
+    const esmFlow = await import(pathToFileURL(join(ROOT, "dist", "flow", "index.mjs")).href);
 
     const cjsCore = requireFromTest(join(ROOT, "dist", "index.cjs"));
     const cjsRunner = requireFromTest(join(ROOT, "dist", "runner", "index.cjs"));
     const cjsTesting = requireFromTest(join(ROOT, "dist", "testing", "index.cjs"));
     const cjsMermaid = requireFromTest(join(ROOT, "dist", "mermaid", "index.cjs"));
+    const cjsFlow = requireFromTest(join(ROOT, "dist", "flow", "index.cjs"));
 
     expect(typeof esmCore.defineMachine).toBe("function");
     expect(typeof esmRunner.createRunner).toBe("function");
@@ -171,6 +174,8 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(typeof cjsRunner.createRunner).toBe("function");
     expect(typeof cjsTesting.verifyMachine).toBe("function");
     expect(typeof cjsMermaid.toMermaid).toBe("function");
+    expect(typeof esmFlow.replay).toBe("function");
+    expect(typeof cjsFlow.replay).toBe("function");
 
     // Cross-realm interop: build machine with ESM, run inside CJS runner, CJS verifier, and CJS Mermaid!
     const esmMachine = esmCore.defineMachine({
@@ -574,6 +579,7 @@ export const r = createRunner(m, {
         "@braingrid/brainfsm/runner": ["./src/runner/index.ts"],
         "@braingrid/brainfsm/testing": ["./src/testing/index.ts"],
         "@braingrid/brainfsm/mermaid": ["./src/mermaid/index.ts"],
+        "@braingrid/brainfsm/flow": ["./src/flow/index.ts"],
       },
     };
 
@@ -1528,6 +1534,7 @@ export const pBad2 = docRunner.dispatch("d1", mixedEv);
       expect(tv?.runner).toEqual(["./dist/runner/index.d.mts"]);
       expect(tv?.testing).toEqual(["./dist/testing/index.d.mts"]);
       expect(tv?.mermaid).toEqual(["./dist/mermaid/index.d.mts"]);
+      expect(tv?.flow).toEqual(["./dist/flow/index.d.mts"]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -208,6 +208,7 @@ const PAYMENT_EXAMPLES = [
   "update and nextCtx",
   "update faults",
   "nextCtx in compareAndSet",
+  "replay",
 ] as const;
 
 describe("FSM-27 R13: each docs block of a context update equals its example source", () => {
@@ -253,5 +254,21 @@ describe("FSM-27 R13: each payment example runs and gives the result the docs st
       nextCtx: { attempts: 0, amount: 4200 },
     });
     expect(ex.storedPayment).toEqual({ attempts: 0, amount: 4200 });
+  });
+
+  it("FSM-27 AC19.replay: the stored events rebuild CAPTURED, and CAPTURE in PENDING stops at 1", () => {
+    expect(ex.rebuilt).toMatchObject({
+      ok: true,
+      state: "CAPTURED",
+      ctx: { attempts: 1, amount: 4200 },
+    });
+    expect(ex.rebuilt.steps).toHaveLength(3);
+    expect(ex.stopped).toMatchObject({
+      ok: false,
+      at: 1,
+      failure: { reason: "NO_TRANSITION" },
+      state: "PENDING",
+      ctx: { attempts: 1, amount: 0 },
+    });
   });
 });

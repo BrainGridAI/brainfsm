@@ -429,3 +429,40 @@ export const authorized = await runner.dispatch(
 // authorized: { ok: true, to: "AUTHORIZED", nextCtx: { attempts: 0, amount: 4200 }, ... }
 // The row now holds { attempts: 0, amount: 4200 }.
 ```
+
+## Replay stored events (`replay`)
+
+`replay(machine, start, entries)` from `@braingrid/brainfsm/flow` folds a list of stored events
+through a machine, in order, with the machine's own `transition`. Each entry is `{ event }`, plus
+`payload` when the event takes one. The `nextCtx` of a step becomes the context of the next one.
+The result is `ok` with the final `state`, `ctx` and `steps` (one `{ event, from, to, rule }` for
+each entry), or `ok: false` with the position `at` of the first entry that did not apply, its
+`failure`, and the last good `state`, `ctx` and `steps`. `replay` runs only guards and updates:
+no effect handler, no `correlate`, no logger and no clock.
+
+`replay` reads the list's `length` one time, then each entry when it gets to it, so it never reads
+an entry after a refusal. An entry that is not a plain object with an own string `event`, or that
+has a getter, gives the failure `INVALID_ENTRY` at its position, and no getter runs. A start state
+the machine does not declare gives `UNKNOWN_STATE` at `0`. A machine not made by `defineMachine`,
+a start that is not a plain object with own `state` and `ctx`, or a list that is not an array,
+throws `TypeError`.
+
+<!-- example: replay -->
+
+```ts
+/** The events stored for pay-2, oldest first, as the host's event table returns them. */
+const storedEvents: ReplayEntry<typeof paymentMachine>[] = [
+  { event: "DECLINE" },
+  { event: "AUTHORIZE", payload: { amount: 4200 } },
+  { event: "CAPTURE" },
+];
+export const rebuilt = replay(paymentMachine, { state: "PENDING", ctx: fresh }, storedEvents);
+// rebuilt: { ok: true, state: "CAPTURED", ctx: { attempts: 1, amount: 4200 }, steps: [3 steps] }
+
+export const stopped = replay(paymentMachine, { state: "PENDING", ctx: fresh }, [
+  { event: "DECLINE" },
+  { event: "CAPTURE" },
+]);
+// stopped: { ok: false, at: 1, failure: { reason: "NO_TRANSITION", ... }, state: "PENDING", ctx: { attempts: 1, amount: 0 } }
+// No effect ran: replay calls no handler, no correlate and no logger.
+```
