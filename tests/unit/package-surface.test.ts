@@ -232,7 +232,20 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
     ) {
       return true;
     }
-    for (let a: ts.Node | undefined = p; a; a = a.parent) if (ts.isTypeNode(a)) return true;
+    // A type position is a name. The expression of a class `extends` clause is an
+    // ExpressionWithTypeArguments, which TypeScript counts as a type node, but it runs code, so it
+    // is not a type position (FND61). `implements` and interface `extends` run no code.
+    for (let a: ts.Node | undefined = p; a; a = a.parent) {
+      if (
+        ts.isExpressionWithTypeArguments(a) &&
+        ts.isHeritageClause(a.parent) &&
+        a.parent.token === ts.SyntaxKind.ExtendsKeyword &&
+        ts.isClassLike(a.parent.parent)
+      ) {
+        return false;
+      }
+      if (ts.isTypeNode(a)) return true;
+    }
     return false;
   };
   const escapes = (node: ts.Node) => {
@@ -442,6 +455,15 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(calls(`${req} let r: typeof req; (r = req)("left-pad");`)).toContain("req<escaped>");
     expect(calls(`${req} let r = req; r("left-pad");`)).toContain("req<escaped>");
     expect(calls(`${req} let r; r = req; r("x");`)).not.toContain("req<escaped>");
+    // FND61: a class `extends` expression runs code, so it is not a type position.
+    expect(calls(`${req} void class extends req.call(null, "left-pad").Base {};`)).toContain(
+      "req<escaped>",
+    );
+    expect(calls(`${req} class A extends req("left-pad").Base {}`)).toContain('req("left-pad")');
+    // A type argument and an `implements` clause stay type positions.
+    expect(calls(`${req} class B extends Object implements Array<typeof req> {}`)).not.toContain(
+      "req<escaped>",
+    );
     // A type position and a property name are not a use of the value.
     expect(
       calls("type T = { createRequire?: (from: string) => unknown }; const x = m.createRequire;"),
