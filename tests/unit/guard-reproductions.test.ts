@@ -161,4 +161,41 @@ export { other as registerTypeScriptSearchDir };
     });
     expect(["renamed export", renamed]).toEqual(["renamed export", 1]);
   }, 300_000);
+
+  it("FSM-27 AC20: the loader guards refuse any redirect of the pinned function's name", () => {
+    const file = "tests/unit/package-surface.test.ts";
+    // The import guard, the loader mention pin and the text pin of the receiving function.
+    const name =
+      "every import in src/ resolves inside src/|every mention of a module loader|receives a loader";
+    expect(runInCopy(file, name, () => {})).toBe(0);
+    const tail = (exported: string) => `
+function other(dir: string, make?: (s: string) => RequireLike) {
+  original(dir, make);
+  if (make) make(dir + "/probe.cjs")("left-pad");
+}
+${exported}
+`;
+    // FND15: a local binding, a renamed export, and a new function under the pinned name.
+    const plants: Array<[string, string]> = [
+      [
+        "function original(",
+        tail("const registerTypeScriptSearchDir = other;\nexport { registerTypeScriptSearchDir };"),
+      ],
+      ["function original(", tail("export { other as registerTypeScriptSearchDir };")],
+      [
+        "function original(",
+        tail(
+          "export function registerTypeScriptSearchDir(dir: string, make?: (s: string) => RequireLike) {\n  other(dir, make);\n}",
+        ),
+      ],
+    ];
+    for (const [declaration, appended] of plants) {
+      const status = runInCopy(file, name, (dir) => {
+        const erase = join(dir, "src", "testing", "scanner-ts-erase.ts");
+        replaceOnce(erase, "export function registerTypeScriptSearchDir(", declaration);
+        writeFileSync(erase, `${readFileSync(erase, "utf8")}${appended}`);
+      });
+      expect([appended, status]).toEqual([appended, 1]);
+    }
+  }, 300_000);
 });

@@ -52,6 +52,9 @@ const K3_RE = new RegExp(
 /** The names whose every mention in src/ is pinned (FND58). */
 const LOADER_NAMES = new Set([
   "createRequire",
+  // The one function that receives a loader (FND15): each mention of its name is pinned, so no
+  // alias, renamed export or second declaration can make the name stand for another function.
+  "registerTypeScriptSearchDir",
   "require",
   "module",
   "node:module",
@@ -90,6 +93,7 @@ const PINNED_LOADER_MENTIONS: Record<string, Record<string, number>> = {
     createRequire: 3,
     module: 19,
     "node:module": 1,
+    registerTypeScriptSearchDir: 2,
     require: 7,
   },
   "src/testing/lex.ts": { module: 1, require: 1 },
@@ -108,6 +112,7 @@ const PINNED_LOADER_MENTIONS: Record<string, Record<string, number>> = {
     getBuiltinModule: 2,
     module: 1,
     "node:module": 1,
+    registerTypeScriptSearchDir: 1,
   },
   "src/testing/scanner-tsconfig.ts": { module: 7, require: 1 },
 };
@@ -358,6 +363,28 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       if (Object.keys(counts).length > 0) pins[relative(ROOT, file)] = counts;
     }
     expect(pins).toEqual(PINNED_LOADER_MENTIONS);
+  });
+
+  it("FSM-27 AC20: the one function that receives a loader is pinned by its whole text (FND15)", () => {
+    // Its one mention in scanner-ts-erase.ts is this declaration, and the text fixes what it does
+    // with the loader it receives: it only stores it.
+    const file = join(ROOT, "src", "testing", "scanner-ts-erase.ts");
+    const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ES2022, true);
+    const decls = sf.statements.filter(
+      (st): st is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(st) && st.name?.text === "registerTypeScriptSearchDir",
+    );
+    expect(decls.map((d) => d.getText(sf))).toEqual([
+      [
+        "export function registerTypeScriptSearchDir(",
+        "  dir: string,",
+        "  createRequire?: (from: string) => RequireLike,",
+        "): void {",
+        "  if (createRequire !== undefined) registeredCreateRequire = createRequire;",
+        "  if (!typeScriptSearchDirs.includes(dir)) typeScriptSearchDirs.push(dir);",
+        "}",
+      ].join("\n"),
+    ]);
   });
 
   it("FSM-27 AC20: the pin sees a namespace read of createRequire that the alias scan misses (FND58)", () => {
