@@ -525,7 +525,11 @@ export function cancelOrder(
 ) {
   const orderRow = store.read(tenantId, orderId);
   if (!orderRow) return undefined;
-  const read = [orderRow, ...store.linesOf(tenantId, orderId)];
+  // Copy each row as it was read: the check and the expected versions come from these copies,
+  // so a writer that changes a stored row later cannot change what was checked.
+  const read = [orderRow, ...store.linesOf(tenantId, orderId)].map((row) =>
+    Object.freeze({ ...row }),
+  );
 
   // 1. Check the event against the order and each line, with no write.
   const checked = transitionAll(

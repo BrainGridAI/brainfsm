@@ -620,6 +620,20 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       after: ["OPEN", "PICKING", "PICKING"],
       commits: 0,
     },
+    {
+      // FND48: the writer changes the stored row object itself, not a copy of it.
+      name: "another writer ships l-1 in place after the check",
+      l2: "PICKING",
+      hooks: (store) => ({
+        afterCheck: () => {
+          const line = store.read("kernos", "l-1") as { status: string; version: number };
+          line.status = "SHIPPED";
+          line.version += 1;
+        },
+      }),
+      after: ["OPEN", "SHIPPED", "PICKING"],
+      commits: 0,
+    },
   ];
 
   cases.forEach((c, i) => {
