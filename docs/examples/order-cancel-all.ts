@@ -61,9 +61,12 @@ export const createStore = (rows: readonly StoredRow[]) => {
     /** The lines of one order of one tenant, matched on the stored tenant and order ids. */
     linesOf: (tenantId: string, orderId: string) =>
       [...table.values()].filter((row) => row.tenantId === tenantId && row.orderId === orderId),
+    /** Inserts a new line, as a database insert with a primary key does: an id in use is refused. */
     addLine(tenantId: string, id: string, orderId: string) {
+      const o = read(tenantId, orderId);
+      if (!o) throw new Error(`no order ${rowKey(tenantId, orderId)}`);
+      if (table.has(rowKey(tenantId, id))) throw new Error(`duplicate key ${rowKey(tenantId, id)}`);
       table.set(rowKey(tenantId, id), { tenantId, id, status: "PICKING", version: 1, orderId });
-      const o = read(tenantId, orderId) as StoredRow;
       table.set(rowKey(tenantId, orderId), { ...o, version: o.version + 1 });
     },
     /**

@@ -554,6 +554,7 @@ describe("FSM-27 R4: a replay of what the runner committed gives the stored cont
 describe("FSM-27 R5: the host writes all subjects or none in one transaction", () => {
   const rows = (l2: string) => [
     { tenantId: "kernos", id: "o-1", status: "OPEN", version: 1 },
+    { tenantId: "kernos", id: "o-2", status: "OPEN", version: 1 },
     { tenantId: "kernos", id: "l-1", status: "PICKING", version: 1, orderId: "o-1" },
     { tenantId: "kernos", id: "l-2", status: l2, version: 1, orderId: "o-1" },
     { tenantId: "rival", id: "o-1", status: "OPEN", version: 1 },
@@ -634,6 +635,16 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       after: ["OPEN", "SHIPPED", "PICKING"],
       commits: 0,
     },
+    {
+      // FND55: a second insert of l-1, for another order, is refused before the store changes.
+      name: "another writer inserts kernos l-1 again for the order o-2 after the check",
+      l2: "PICKING",
+      hooks: (store) => ({
+        afterCheck: () => store.addLine("kernos", "l-1", "o-2"),
+      }),
+      after: ["OPEN", "PICKING", "PICKING"],
+      commits: 0,
+    },
   ];
 
   cases.forEach((c, i) => {
@@ -644,6 +655,7 @@ describe("FSM-27 R5: the host writes all subjects or none in one transaction", (
       else run();
       expect(statuses(store)).toEqual(c.after);
       expect(store.commits()).toBe(c.commits);
+      expect(store.read("kernos", "l-1")?.orderId).toBe("o-1");
       expect(store.read("rival", "o-1")?.status).toBe("OPEN");
       expect(store.read("rival", "l-1")?.status).toBe("PICKING");
     });
