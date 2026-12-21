@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,6 +140,13 @@ describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () =>
       );
       // A section that exists is refused too, so no section of the recording can be overwritten.
       expect(() => fixtureSection("runner", {})).toThrowError("only on the 0.2.0 tree");
+      // A caller cannot name the version: an extra "0.2.0" argument changes nothing (FND4).
+      const record = fixtureSection as (...args: unknown[]) => unknown;
+      try {
+        expect(() => record("core", [], "0.2.0")).toThrowError("only on the 0.2.0 tree");
+      } finally {
+        if (readFileSync(file, "utf8") !== before) writeFileSync(file, before);
+      }
     } finally {
       vi.unstubAllEnvs();
     }
