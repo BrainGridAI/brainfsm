@@ -86,13 +86,30 @@ const nameOf = (e: ts.Expression): string => {
 };
 
 /**
- * Every module specifier and require-like call of one source file. A name assigned from
- * `createRequire`, from `require`, from a call of a `createRequire` alias or from another alias is
- * an alias too, and each call through one is listed with its argument (`<computed>` when the
- * argument is not a string literal).
+ * The JavaScript the TypeScript compiler emits for one source file, parsed as JavaScript. The
+ * compiler removes every type position (annotations, casts, type arguments, instantiation
+ * expressions, `implements` clauses, type-only imports), so a scan of this tree sees only code
+ * that runs, and needs no rule for any type syntax (FND62).
+ */
+const emittedOf = (file: string, text: string): ts.SourceFile => {
+  const js = ts.transpileModule(text, {
+    fileName: file,
+    reportDiagnostics: false,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  return ts.createSourceFile(`${file}.js`, js, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+};
+
+/**
+ * Every module specifier and require-like call of one source file. The specifiers come from the
+ * source, so a type-only import is listed too. The require scan reads the emitted JavaScript
+ * (`emittedOf`). A name assigned from `createRequire`, from `require`, from a call of a
+ * `createRequire` alias or from another alias is an alias too, and each call through one is
+ * listed with its argument (`<computed>` when the argument is not a string literal).
  */
 const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
+  const sf = emittedOf(file, text);
   const creators = new Set(["createRequire"]);
   const requirers = new Set(["require"]);
   // Each binding: the bound name, where its value comes from, and whether the whitelist allows it:
@@ -145,7 +162,7 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
   }
   const specs: string[] = [];
   const requireCalls: string[] = [];
-  const visit = (node: ts.Node) => {
+  const visitSpecs = (node: ts.Node) => {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
@@ -161,11 +178,15 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
       const e = node.moduleReference.expression;
       if (ts.isStringLiteral(e)) specs.push(e.text);
     }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = node.arguments[0];
+      specs.push(arg && ts.isStringLiteral(arg) ? arg.text : "<computed>");
+    }
+    ts.forEachChild(node, visitSpecs);
+  };
+  visitSpecs(source);
+  const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node)) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        const arg = node.arguments[0];
-        specs.push(arg && ts.isStringLiteral(arg) ? arg.text : "<computed>");
-      }
       const name = nameOf(node.expression);
       const arg = node.arguments[0];
       if (creators.has(name)) requireCalls.push(`${name}()`);
@@ -205,10 +226,8 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
     if (
       (ts.isVariableDeclaration(p) ||
         ts.isParameter(p) ||
-        ts.isPropertySignature(p) ||
         ts.isPropertyDeclaration(p) ||
         ts.isPropertyAssignment(p) ||
-        ts.isMethodSignature(p) ||
         ts.isFunctionDeclaration(p)) &&
       p.name === n
     ) {
@@ -232,20 +251,8 @@ const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
     ) {
       return true;
     }
-    // A type position is a name. The expression of a class `extends` clause is an
-    // ExpressionWithTypeArguments, which TypeScript counts as a type node, but it runs code, so it
-    // is not a type position (FND61). `implements` and interface `extends` run no code.
-    for (let a: ts.Node | undefined = p; a; a = a.parent) {
-      if (
-        ts.isExpressionWithTypeArguments(a) &&
-        ts.isHeritageClause(a.parent) &&
-        a.parent.token === ts.SyntaxKind.ExtendsKeyword &&
-        ts.isClassLike(a.parent.parent)
-      ) {
-        return false;
-      }
-      if (ts.isTypeNode(a)) return true;
-    }
+    // The emitted JavaScript has no type position, so every other mention is a use of the value,
+    // a class `extends` expression (FND61) and an instantiation expression (FND62) included.
     return false;
   };
   const escapes = (node: ts.Node) => {
@@ -460,6 +467,11 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "req<escaped>",
     );
     expect(calls(`${req} class A extends req("left-pad").Base {}`)).toContain('req("left-pad")');
+    // FND62: an instantiation expression is a use of the value. The emitted JavaScript drops its
+    // type arguments, so the scan sees the alias it binds and the value it passes.
+    expect(calls(`${req} const r2 = req<string>; r2("left-pad");`)).toContain('r2("left-pad")');
+    expect(calls(`${req} use(req<string>);`)).toContain("req<escaped>");
+    expect(calls(`${req} const m = { load: req<never> }; m.load("x");`)).toContain("req<escaped>");
     // A type argument and an `implements` clause stay type positions.
     expect(calls(`${req} class B extends Object implements Array<typeof req> {}`)).not.toContain(
       "req<escaped>",
