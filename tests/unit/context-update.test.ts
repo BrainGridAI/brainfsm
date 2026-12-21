@@ -129,28 +129,40 @@ describe("FSM-27 R10: a 0.2.0 machine with valid input keeps its results", () =>
     const file = join(ROOT, "tests", "fixtures", "results-0.2.0.json");
     const before = readFileSync(file, "utf8");
     vi.stubEnv("BRAINFSM_RECORD", "1");
+    // Each refused call is checked, then the recording is compared, and only then restored: a
+    // recorder that writes and then throws the expected error still fails this test (FND6).
+    let after = before;
     try {
       // The version comes from this tree's package.json, which names a version after 0.2.0.
       const { version } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
         version: string;
       };
       expect(version).not.toBe("0.2.0");
-      expect(() => fixtureSection("core", [])).toThrowError(
-        `BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on ${version}`,
-      );
-      // A section that exists is refused too, so no section of the recording can be overwritten.
-      expect(() => fixtureSection("runner", {})).toThrowError("only on the 0.2.0 tree");
-      // A caller cannot name the version: an extra "0.2.0" argument changes nothing (FND4).
-      const record = fixtureSection as (...args: unknown[]) => unknown;
-      try {
-        expect(() => record("core", [], "0.2.0")).toThrowError("only on the 0.2.0 tree");
-      } finally {
-        if (readFileSync(file, "utf8") !== before) writeFileSync(file, before);
+      const calls: Array<[string, () => unknown, string]> = [
+        [
+          "core",
+          () => fixtureSection("core", []),
+          `BRAINFSM_RECORD=1 records results-0.2.0.json only on the 0.2.0 tree, not on ${version}`,
+        ],
+        // A section that exists is refused too, so no section of the recording can be overwritten.
+        ["runner", () => fixtureSection("runner", {}), "only on the 0.2.0 tree"],
+        // A caller cannot name the version: an extra "0.2.0" argument changes nothing (FND4).
+        [
+          "core with 0.2.0",
+          () => (fixtureSection as (...args: unknown[]) => unknown)("core", [], "0.2.0"),
+          "only on the 0.2.0 tree",
+        ],
+      ];
+      for (const [label, call, message] of calls) {
+        expect(call, label).toThrowError(message);
+        after = readFileSync(file, "utf8");
+        expect(after === before, `${label} left the recording as it was`).toBe(true);
       }
     } finally {
       vi.unstubAllEnvs();
+      if (readFileSync(file, "utf8") !== before) writeFileSync(file, before);
     }
-    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(after === before).toBe(true);
     // With record mode off, the recording is read on any tree.
     expect(fixtureSection("core", [])).toBeDefined();
   });
