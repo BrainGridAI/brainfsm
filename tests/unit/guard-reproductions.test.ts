@@ -140,5 +140,25 @@ export function other(dir: string, make: (s: string) => (id: string) => unknown)
       );
     });
     expect(["renamed import", status]).toEqual(["renamed import", 1]);
-  }, 240_000);
+    // FND15: the exporting module renames another function to the pinned name.
+    const renamed = runInCopy(file, name, (dir) => {
+      const erase = join(dir, "src", "testing", "scanner-ts-erase.ts");
+      replaceOnce(
+        erase,
+        "export function registerTypeScriptSearchDir(",
+        "function registerTypeScriptSearchDir(",
+      );
+      writeFileSync(
+        erase,
+        `${readFileSync(erase, "utf8")}
+function other(dir: string, make?: (s: string) => RequireLike) {
+  registerTypeScriptSearchDir(dir, make);
+  if (make) make(dir + "/probe.cjs")("left-pad");
+}
+export { other as registerTypeScriptSearchDir };
+`,
+      );
+    });
+    expect(["renamed export", renamed]).toEqual(["renamed export", 1]);
+  }, 300_000);
 });

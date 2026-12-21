@@ -327,6 +327,36 @@ export const specifiersOf = (file: string, text = readFileSync(file, "utf8")) =>
     }
   };
   for (const st of sf.statements) collectExports(st);
+
+  // An importer pins a function by its export name and module. An export under another name, or
+  // an exported name bound to another value, makes that name stand for a different function, so
+  // each one is listed (FND15). `src/` has none.
+  for (const st of sf.statements) {
+    if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      const from = st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier);
+      for (const el of st.exportClause.elements) {
+        if (el.propertyName && el.propertyName.text !== el.name.text) {
+          const where = from ? ` from ${(st.moduleSpecifier as ts.StringLiteral).text}` : "";
+          requireCalls.push(`${el.propertyName.text}<exported as ${el.name.text}${where}>`);
+        }
+      }
+    }
+    const isExport = (ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined)?.some(
+      (m) => m.kind === ts.SyntaxKind.ExportKeyword,
+    );
+    if (isExport && ts.isVariableStatement(st)) {
+      for (const d of st.declarationList.declarations) {
+        const [leaf] = d.initializer ? leavesOf(d.initializer) : [];
+        if (
+          ts.isIdentifier(d.name) &&
+          leaf &&
+          (ts.isIdentifier(leaf) || ts.isPropertyAccessExpression(leaf))
+        ) {
+          requireCalls.push(`${d.name.text}<exported alias of ${leaf.getText(sf)}>`);
+        }
+      }
+    }
+  }
   for (const name of [...creators, ...requirers]) {
     if (exported.has(name)) requireCalls.push(`${name}<exported>`);
   }
