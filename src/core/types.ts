@@ -53,6 +53,31 @@ export interface GuardInput<Event extends string, Ctx, Payload> {
   readonly payload: Payload;
 }
 
+/**
+ * Data an effect intent may carry: a string, a finite number, a boolean, `null`, a dense array of
+ * plain data, or a plain object of plain data. `defineMachine` copies it and freezes the copy.
+ */
+export type PlainData =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PlainData[]
+  | { readonly [key: string]: PlainData };
+
+/** An effect of a branch: its tag, or an object with the tag as `type` and optional `data`. */
+export type EffectEntry<Effect extends string> =
+  | Effect
+  | { readonly type: Effect; readonly data?: PlainData | undefined };
+
+/** One effect of a committed transition, with a stable id per rule and position. */
+export interface EffectIntent<Effect extends string = string> {
+  readonly type: Effect;
+  /** `<rule>#<position>`: the rule id of the branch and the position of the entry in its list. */
+  readonly id: string;
+  readonly data?: PlainData | undefined;
+}
+
 export interface TransitionBranch<
   State extends string,
   Event extends string,
@@ -61,8 +86,14 @@ export interface TransitionBranch<
   Effect extends string,
 > {
   readonly to: State;
+  /**
+   * Stable name of this branch inside its cell: 1 to 64 ASCII characters, a letter or `_` first,
+   * then letters, digits, `_`, `.` or `-`. The branch's rule id is `<from>:<event>:<id>`, or
+   * `<from>:<event>:<index>` when `id` is absent.
+   */
+  readonly id?: string | undefined;
   readonly guard?: ((input: GuardInput<Event, Ctx, Payload>) => boolean) | undefined;
-  readonly effects?: readonly Effect[] | undefined;
+  readonly effects?: readonly EffectEntry<Effect>[] | undefined;
 }
 
 export interface SharedTransitionBlock<
@@ -127,16 +158,73 @@ export type TransitionSuccess<State extends string, Event extends string, Effect
   readonly event: Event;
   readonly to: State;
   readonly effects: readonly Effect[];
+  /** Rule id of the branch taken: `<from>:<event>:<id|index>`, with `\\` and `:` in names escaped. */
+  readonly rule: string;
+  /** One intent per entry of `effects`, in order, each frozen with its data. */
+  readonly intents: readonly EffectIntent<Effect>[];
 };
 
-export type TransitionFailureReason = "NO_TRANSITION" | "GUARD_BLOCKED";
+export type TransitionFailureReason =
+  | "NO_TRANSITION"
+  | "GUARD_BLOCKED"
+  | "GUARD_FAULT"
+  | "MISSING_PAYLOAD"
+  | "UNKNOWN_STATE"
+  | "UNKNOWN_EVENT";
 
-export type TransitionFailure<State extends string, Event extends string> = {
-  readonly ok: false;
-  readonly from: State;
-  readonly event: Event;
-  readonly reason: TransitionFailureReason;
-};
+export type TransitionFailure<State extends string, Event extends string> =
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** The state and the event are declared, and the cell has no edge. */
+      readonly reason: "NO_TRANSITION";
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** The event is declared with `payload()` and the payload is `undefined`. No guard ran. */
+      readonly reason: "MISSING_PAYLOAD";
+    }
+  | {
+      readonly ok: false;
+      /** The caller's value, echoed as given. */
+      readonly from: State;
+      readonly event: Event;
+      /** The state is not declared. Checked first. */
+      readonly reason: "UNKNOWN_STATE";
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      /** The caller's value, echoed as given. */
+      readonly event: Event;
+      /** The state is declared and the event is not. */
+      readonly reason: "UNKNOWN_EVENT";
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** Each branch has a guard, and each guard returned `false`. */
+      readonly reason: "GUARD_BLOCKED";
+      /** Rule ids of the branches evaluated, in order. */
+      readonly refused: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly from: State;
+      readonly event: Event;
+      /** A guard threw, or returned a value that is not a boolean. No later branch ran. */
+      readonly reason: "GUARD_FAULT";
+      /** Rule id of the faulting branch. */
+      readonly rule: string;
+      /** Index of the faulting branch in its cell. */
+      readonly branch: number;
+      /** The thrown value, or a `TypeError` for a non-boolean result. Not copied and not frozen. */
+      readonly cause: unknown;
+    };
 
 export type TransitionResult<State extends string, Event extends string, Effect extends string> =
   | TransitionSuccess<State, Event, Effect>
@@ -233,18 +321,10 @@ export interface InternalEdgeDescriptor {
   readonly to: string;
   readonly event: string;
   readonly branchIndex: number;
+  readonly rule: string;
   readonly guard: ((input: never) => boolean) | null;
   readonly effects: readonly string[];
   readonly shared: boolean;
-}
-
-export interface InternalEvaluation<
-  State extends string,
-  Event extends string,
-  Effect extends string,
-> {
-  readonly result: TransitionResult<State, Event, Effect>;
-  readonly guardError?: unknown;
 }
 
 export interface MachineInternal<
@@ -261,5 +341,5 @@ export interface MachineInternal<
     event: E,
     ctx: Ctx,
     payload: unknown,
-  ): InternalEvaluation<State, E, Effect>;
+  ): TransitionResult<State, E, Effect>;
 }

@@ -7,8 +7,7 @@
 **State machines for TypeScript that keep your database rows correct when many workers change them at once.**
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![npm: @braingrid/brainfsm v0.1.1](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.1.1-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
-[![CI: kit/merge-ready](https://img.shields.io/badge/CI-kit%2Fmerge--ready-brightgreen)](CLAUDE.md#verification-gates)
+[![npm: @braingrid/brainfsm v0.2.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.2.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
 
 <sub>Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)</sub>
 
@@ -18,7 +17,7 @@
 
 - **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
 - **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
-- **Small and fast.** `0` runtime dependencies. `2,324` B gzipped after tree-shaking, or `3,065` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second) on an Apple Silicon Mac and allocates `0` B.
+- **Small and fast.** `0` runtime dependencies. `3,363` B gzipped after tree-shaking, or `4,108` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second, measured on `0.1.1`) on an Apple Silicon Mac and allocates `0` B.
 - **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
@@ -32,7 +31,9 @@
 5. [Persistence Adapters](#persistence-adapters)
 6. [Ecosystem Comparison Matrix](#ecosystem-comparison-matrix)
 7. [When Not to Use brainfsm](#when-not-to-use-brainfsm)
-8. [API Summary](#api-summary)
+8. [Results, Reasons, Rules, and Intents](#results-reasons-rules-and-intents)
+9. [Moving from 0.1.x](#moving-from-01x)
+10. [API Summary](#api-summary)
 
 ## What to Tell Your Agent
 
@@ -174,7 +175,7 @@ const result = await runRunner.dispatch(
 );
 
 if (!result.ok) {
-  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, or GUARD_BLOCKED
+  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, GUARD_BLOCKED, or GUARD_FAULT
   console.warn("run_42 did not move:", result.reason);
 }
 ```
@@ -207,7 +208,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.1.1` | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`2,324`** | **`3,065`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.2.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,363`** | **`4,108`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -224,6 +225,7 @@ How the numbers were measured:
 - Each latency is the median of `5` passes after a `25,000`-iteration warmup.
 - `Tree-Shaken Gzip` bundles each library's minimal browser machine with `esbuild@0.28.2` and gzip level `9`. `Entry Closure Gzip` bundles the whole root entrypoint with tree-shaking off.
 - Bundle sizes are deterministic. Latency comes from one Apple Silicon host and varies across hardware.
+- The `brainfsm` sizes are measured on the current source, which adds rule ids, typed intents and the new failure reasons to `0.1.1`. Its latency, its throughput, its speed ratios and the hot paths below come from the published `0.1.1` run, and the row says so. The version column is the `package.json` version, which changes only when a version is published.
 
 The full method is in [docs/comparison.md](./docs/comparison.md#benchmark-methodology-and-reproduction).
 
@@ -247,7 +249,7 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 - **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, and `@braingrid/brainfsm/mermaid` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), and `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter).
-- **Bundle budget**: the unbundled `dist/index.mjs` closure is `3,067` B gzipped. The build fails above `3,072` B.
+- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,128` B gzipped. The build fails above `4,128` B.
 
 ## Persistence Adapters
 
@@ -261,7 +263,7 @@ CI compiles every recipe under `tsc --strict`. The `node-postgres` recipe is bel
 - [SQLite (`node:sqlite`)](./docs/adapters.md#sqlite-nodesqlite)
 - [Durable workflow engines (Inngest and Temporal)](./docs/adapters.md#durable-workflow-engines-inngest-and-temporal)
 
-If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by `(entityId, toState, version)` so your own retries stay idempotent.
+If `compareAndSet` throws a transport error such as `ETIMEDOUT`, the runner does not retry, because the write may have committed. Key outbound side effects by the entity key, the replaced token and the intent id (`JSON.stringify([key, token, intent.id])` when the key and the token are strings; map any other type to a string first, as [docs/adapters.md](./docs/adapters.md) shows) so your own retries stay idempotent. Two effects with one tag in one commit have different intent ids. When two machines share an outbox, put the machine name in the key too.
 
 ### `node-postgres` (`pg` with Next.js `after()`)
 
@@ -366,7 +368,7 @@ How `brainfsm` compares with `xstate`, `ts-pattern` plus hand-written SQL, and d
 | | `brainfsm` | `xstate` v5 | `ts-pattern` + hand-written SQL | Workflow engines (`Temporal`, `Inngest`) |
 | --- | --- | --- | --- | --- |
 | Model | Flat state table + CAS runner | Actor statecharts | Pattern matching | Durable workflow replay |
-| Latency per transition | **`13.84` ns** | `2,208.19` to `5,673.79` ns | `251.86` ns | Not measured (network step) |
+| Latency per transition | **`13.84` ns** (`0.1.1` run) | `2,208.19` to `5,673.79` ns | `251.86` ns | Not measured (network step) |
 | Safe concurrent writes | **Built in (`@braingrid/brainfsm/runner`)** | None | Hand-written per table | Step retries, no row CAS |
 | Effects after commit | **Built in (`deferEffects`)** | Actions fire before you save | Hand-written | Durable `step.run` |
 | Trap-state check in CI | **Built in (`verifyMachine`)** | External tools only | None | None |
@@ -383,7 +385,35 @@ The full `14`-row matrix across `8` approaches, side-by-side code, and a CAS rac
 3. **Multi-hour sleeps, cron schedules, human-in-the-loop waits, and crash-resumed workflow orchestration**: use **`Inngest`**, **`Temporal`**, **`Trigger.dev`**, or **`DBOS`**, and call `brainfsm` inside `step.run(...)` to validate and CAS-commit entity status changes.
 4. **General reactive client stores (`sidebarOpen`, filter drafts, optimistic form slices)**: use **`@xstate/store`** or **`zustand`**. They optimize React selector subscriptions rather than finite graph verification or database CAS.
 5. **One-off pure union data mapping with no persisted lifecycle and no graph invariants**: use **`ts-pattern`** or a TypeScript `switch` with `satisfies never`.
-6. **Guaranteed cross-process side-effect delivery across process crashes (`SIGKILL` after SQL commit)**: pair `brainfsm`'s `compareAndSet` (`input.effects`) with a transactional SQL outbox table drained by **`Inngest`**, **`Temporal`**, or a queue worker rather than relying solely on in-process post-commit callbacks.
+6. **Guaranteed cross-process side-effect delivery across process crashes (`SIGKILL` after SQL commit)**: pair `brainfsm`'s `compareAndSet` (`input.intents`, with their ids and data) with a transactional SQL outbox table drained by **`Inngest`**, **`Temporal`**, or a queue worker rather than relying solely on in-process post-commit callbacks.
+
+## Results, Reasons, Rules, and Intents
+
+`machine.transition` returns `{ ok: true, from, to, event, rule, effects, intents }` or `{ ok: false, from, event, reason }`. Each reason has one meaning:
+
+| `reason` | When | Extra fields | `assert` throws |
+| --- | --- | --- | --- |
+| `NO_TRANSITION` | The state declares no edge for the event. | none | `NoTransitionError` |
+| `GUARD_BLOCKED` | Every guard of the cell returned `false`. | `refused`: the rule ids, in order | `GuardBlockedError` |
+| `GUARD_FAULT` | A guard threw or returned a value that is not a boolean. Later branches do not run. | `rule`, `branch`, `cause` | `GuardFaultError` |
+| `MISSING_PAYLOAD` | The event is declared with `payload()` and the payload is `undefined`. No guard runs. | none | `MissingPayloadError` |
+| `UNKNOWN_STATE` | The machine does not declare the state. | none | `UnknownStateError` |
+| `UNKNOWN_EVENT` | The machine does not declare the event. | none | `UnknownEventError` |
+
+A rule id names the branch that decided: `<state>:<event>:<id>` for a branch with an `id`, else `<state>:<event>:<index>`. A `:` or `\` in a state or event name is escaped with `\`. Give a branch an `id` (letters, digits, `_`, `.` and `-`, at most 64) to keep its rule id when you reorder branches.
+
+A branch lists each effect as a tag (`"SEND_RECEIPT"`) or as `{ type, data }` with plain data. `effects` stays the list of tags, and `intents` holds `{ type, id, data? }` for each one, with the id `<rule>#<position>`. The data is copied and frozen when the machine is defined. `compareAndSet` gets the intents to write an outbox in the same transaction, and each `effects` handler gets its `intent` and the `token` that the write replaced. [docs/api.md](./docs/api.md#results-reasons-and-rules) has one worked example for each.
+
+## Moving from 0.1.x
+
+`0.2.0` changes these results. Each one can break a caller:
+
+1. A guard that throws or returns a value that is not a boolean gives `GUARD_FAULT`, not `GUARD_BLOCKED`. `assert` and `dispatchOrThrow` throw `GuardFaultError`, not `GuardBlockedError`.
+2. A payload event called with no payload, or with `undefined`, fails with `MISSING_PAYLOAD`. In `0.1.x`, `transition` could succeed, and `dispatch` threw `InvalidRunnerConfigError` for a missing `payload` option but accepted `undefined`; now `dispatch` rejects with `MissingPayloadError` in both cases. Change a `payload<undefined>()` event to `payload<null>()` and send `null`.
+3. An unknown state or event gives `UNKNOWN_STATE` or `UNKNOWN_EVENT`, not `NO_TRANSITION`. `assert` throws `UnknownStateError` or `UnknownEventError`. A stored row with an undeclared state makes `dispatch` reject with `UnknownStateError`, not `TypeError`. `dispatch` with an undeclared event rejects with `UnknownEventError` before it reads the row.
+4. `TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have new members: add them to each exhaustive `switch`. Results and `inspectGraph` edges have new fields (`rule`, `intents`, `refused`): update fixtures that compare whole objects.
+5. `defineMachine` checks a branch `id`: it must be a unique string data property that matches the id format above.
+6. A `correlate` that returns `rule` or `branch` is refused by the scanner, and the runner drops those keys from its log records.
 
 ## API Summary
 

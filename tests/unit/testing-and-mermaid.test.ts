@@ -3446,6 +3446,8 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         ok: true,
         from: "__proto__",
         to: "DONE",
+        rule: "__proto__:__proto__:0",
+        intents: [],
         event: "__proto__",
         effects: [],
       });
@@ -3454,6 +3456,7 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         reason: "GUARD_BLOCKED",
         from: "__proto__",
         event: "GO",
+        refused: ["__proto__:GO:0"],
       });
 
       // - Mermaid escapes backticks and braces in state labels and inline transition segments
@@ -6437,5 +6440,117 @@ describe("Mermaid exporter, static graph verifier, and source-code correlation s
         }
       }
     });
+  });
+});
+
+describe("FSM-10 R4 and R6: rule ids in the graph, and the scanner reserves the new log keys", () => {
+  it("FSM-10 AC11: inspectGraph names the rule of each edge, and toMermaid prints the same text", () => {
+    const withId = defineMachine({
+      name: "graphRule",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B", id: "approve" }] }, B: {} },
+    });
+    const withoutId = defineMachine({
+      name: "graphRule",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    const edge = inspectGraph(withId).edges.find((e) => e.from === "A" && e.event === "GO");
+    expect(edge).toMatchObject({ from: "A", to: "B", event: "GO", rule: "A:GO:approve" });
+    expect(withId.transition("A", "GO", {})).toMatchObject({ rule: edge?.rule });
+    expect(inspectGraph(withoutId).edges[0]?.rule).toBe("A:GO:0");
+    expect(toMermaid(withId)).toBe(toMermaid(withoutId));
+    expect(toMermaid(withId)).not.toContain("approve");
+  });
+
+  const namespaceFile = (members: readonly string[]) =>
+    `import * as fsm from "@braingrid/brainfsm";\nexport const corr = (run: { id: string }) => ({ runId: run.id });\nexport const m = fsm.defineMachine({ name: "nsErrors", context: fsm.context<{ id: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n${members.map((n, i) => `export const e${i} = fsm.${n};\n`).join("")}`;
+
+  it("FSM-10 AC21: the 4 new error classes read through a brainfsm namespace import pass the scanner", async () => {
+    const rootDir = makeFixtureDir({
+      "machine.ts": namespaceFile([
+        "GuardFaultError",
+        "MissingPayloadError",
+        "UnknownStateError",
+        "UnknownEventError",
+      ]),
+    });
+    await expect(assertCorrelatedMachines({ rootDir })).resolves.toEqual({
+      checkedFiles: 1,
+      checkedMachines: 1,
+    });
+    const control = makeFixtureDir({ "machine.ts": namespaceFile(["NotAnExportError"]) });
+    await expect(assertCorrelatedMachines({ rootDir: control })).rejects.toBeInstanceOf(
+      MachineCorrelationError,
+    );
+  });
+
+  const fileWithKey = (key: string) =>
+    `import { context, defineMachine } from "@braingrid/brainfsm";\nexport const corr = (run: { id: string; x: string }) => ({ runId: run.id, ${key}: run.x });\nexport const m = defineMachine({ name: "reservedKey", context: context<{ id: string; x: string }>(), correlate: corr, events: { GO: null }, initial: "A", transitions: { A: { GO: [{ to: "B" }] }, B: {} } });\n`;
+
+  for (const [entry, label, key, refusedName] of [
+    [".1", "rule", "rule", "rule"],
+    [".2", "branch", "branch", "branch"],
+    [".3", "runId2", "runId2", null],
+    ["", 'the string key "rule"', '"rule"', "rule"],
+    ["", 'the string key "branch"', '"branch"', "branch"],
+    ["", "the shorthand rule", "runId3: run.x, rule", "rule"],
+    // A computed key is refused whatever its name, so `["rule"]` cannot reach the log either.
+    [".4", 'the computed key ["rule"]', '["rule"]', "computed property key refused"],
+  ] as const) {
+    it(`FSM-10 AC21${entry}: a correlate key ${label} ${refusedName ? "is refused" : "passes"}`, async () => {
+      const rootDir = makeFixtureDir({ "machine.ts": fileWithKey(key) });
+      const run = assertCorrelatedMachines({ rootDir });
+      if (refusedName === null) {
+        await expect(run).resolves.toEqual({ checkedFiles: 1, checkedMachines: 1 });
+        return;
+      }
+      const err = await run.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(MachineCorrelationError);
+      expect((err as MachineCorrelationError).message).toContain(
+        key.startsWith("[") ? refusedName : `"${refusedName}"`,
+      );
+    });
+  }
+});
+
+describe("FSM-10 R4: the verifier refuses a forged edge rule", () => {
+  /** A machine that the registry knows, whose edges differ from a real machine's only in `rule`. */
+  const forgeWithRule = (rule: unknown) => {
+    const real = defineMachine({
+      name: "forgedRule",
+      events: { GO: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    const sym = Symbol.for("brainfsm.internal");
+    const internal = (real as unknown as Record<symbol, Record<string, unknown>>)[sym] as Record<
+      string,
+      unknown
+    >;
+    const edges = (internal.edges as readonly Record<string, unknown>[]).map((e) =>
+      Object.freeze({ ...e, rule }),
+    );
+    const forged = { ...real };
+    Object.defineProperty(forged, sym, {
+      value: Object.freeze({ ...internal, edges: Object.freeze(edges) }),
+    });
+    const registry = (globalThis as unknown as Record<symbol, WeakSet<object>>)[
+      sym
+    ] as WeakSet<object>;
+    WeakSet.prototype.add.call(registry, Object.freeze(forged));
+    return forged as unknown as typeof real;
+  };
+
+  it("FSM-10 AC8: a forged edge with a string rule passes, and one with a non-string or missing rule is refused", () => {
+    expect(inspectGraph(forgeWithRule("A:GO:0")).edges).toMatchObject([{ rule: "A:GO:0" }]);
+    for (const rule of [42, undefined, null]) {
+      expect(() => inspectGraph(forgeWithRule(rule))).toThrowError(InvalidMachineDefinitionError);
+    }
   });
 });

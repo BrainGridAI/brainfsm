@@ -5465,7 +5465,7 @@ export async function scanCorrelatedMachines(
 }
 
 /**
- * CI release gate enforcing named exported pure correlation projections across all machines in `rootDir`.
+ * CI check enforcing named exported pure correlation projections across all machines in `rootDir`.
  * Throws `MachineCorrelationError` (`code: "MACHINE_CORRELATION_FAILED"`) listing every offence on failure.
  */
 export async function assertCorrelatedMachines(

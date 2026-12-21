@@ -104,6 +104,9 @@ function stripFencedAndInlineCode(markdown: string): string {
   return lines.join("\n");
 }
 
+/** K1: the core ceiling, each gzip measurement of the core in bytes (FSM-10 D5). */
+const K1 = 4128;
+
 describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Docs (AC16, AC18-AC20)", () => {
   it("FSM-1 AC16: Built package has zero runtime dependencies, zero Node globals or imports in isomorphic subpaths, valid ESM/CJS exports, and a transitive core bundle within K1", {
     timeout: 60_000,
@@ -219,14 +222,14 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
     expect(pingCount).toBe(1);
     expect(infoPayloads[0]?.entityId).toBe("ent-7");
 
-    // 4. Transitive .mjs closure of dist/index.mjs <= 3072 bytes (K1).
+    // 4. Transitive .mjs closure of dist/index.mjs <= K1 bytes.
     const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
     expect(closureFiles.length).toBeGreaterThanOrEqual(4);
     const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
     const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
-    expect(gzipBytes).toBeLessThanOrEqual(3072);
+    expect(gzipBytes).toBeLessThanOrEqual(K1);
 
-    // 5. All 10 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
+    // 5. All 14 Error subclass `.name` values survive consumer esbuild minification without class-name mangling.
     const { buildSync } = await import("esbuild");
     const minifiedErrBundle = buildSync({
       stdin: {
@@ -242,6 +245,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             InvalidRunnerConfigError,
             MachineVerificationError,
             MachineCorrelationError,
+            GuardFaultError,
+            MissingPayloadError,
+            UnknownStateError,
+            UnknownEventError,
           } from "./dist/index.mjs";
           export const names = [
             new NoTransitionError("m", "A", "GO").name,
@@ -258,6 +265,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
             new InvalidRunnerConfigError("bad").name,
             new MachineVerificationError("m", []).name,
             new MachineCorrelationError([]).name,
+            new GuardFaultError("m", "A", "GO", "A:GO:0", 0, new Error("x")).name,
+            new MissingPayloadError("m", "GO", "A").name,
+            new UnknownStateError("m", "Z", "GO").name,
+            new UnknownEventError("m", "NOPE", "A").name,
           ];
         `,
         resolveDir: ROOT,
@@ -284,6 +295,10 @@ describe("Package Purity, Dual ESM/CJS Interop, Head-to-Head Benchmarks, and Doc
       "InvalidRunnerConfigError",
       "MachineVerificationError",
       "MachineCorrelationError",
+      "GuardFaultError",
+      "MissingPayloadError",
+      "UnknownStateError",
+      "UnknownEventError",
     ]);
 
     // 6. Legacy moduleResolution: "node10" resolves unified types across brainfsm and all 3 subpaths.
@@ -384,8 +399,8 @@ export const r = createRunner(m, {
     const brain = byId.get("brainfsm-transition");
     expect(brain).toBeDefined();
     if (!brain) return;
-    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(3072);
-    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(3072);
+    expect(brain.treeShakenGzipBytes).toBeLessThanOrEqual(K1);
+    expect(brain.packageClosureGzipBytes).toBeLessThanOrEqual(K1);
 
     const xstateStateless = byId.get("xstate-transition");
     expect(xstateStateless?.treeShakenGzipBytes).toBeGreaterThan(12_000);
@@ -399,6 +414,28 @@ export const r = createRunner(m, {
       .find((line) => line.startsWith("| **`brainfsm` (`transition`, unguarded)** |"));
     expect(brainRowLine).toBeDefined();
     expect(brainRowLine).toContain(`\`${brain.version}\``);
+    // The speed figures come from a published run: the row names it, and the note names the same run.
+    const speedRun = brainRowLine?.match(/\(speed: `([^`]+)` run\)/)?.[1];
+    expect(speedRun).toBeDefined();
+    expect(readme).toContain(
+      `Its latency, its throughput, its speed ratios and the hot paths below come from the published \`${speedRun}\` run`,
+    );
+    // Every line that quotes that latency names the same run.
+    const latency = brainRowLine?.match(/\| \*\*`([\d.]+)`\*\* \|/)?.[1];
+    expect(latency).toBeDefined();
+    for (const file of ["README.md", "docs/architecture.md", "docs/comparison.md"]) {
+      const quoting = readFileSync(join(ROOT, file), "utf8")
+        .split("\n")
+        .filter((line) => line.includes(`\`${latency}\``));
+      expect(quoting.length, file).toBeGreaterThan(0);
+      for (const line of quoting) expect(line, file).toContain(`\`${speedRun}\``);
+    }
+    // The comparison names brainfsm by the package.json version, and one bracket holds each note.
+    const comparison = readFileSync(join(ROOT, "docs/comparison.md"), "utf8");
+    const labels = [...comparison.matchAll(/`brainfsm` \(`([^`]+)`\)/g)].map((m) => m[1]);
+    expect(labels.length).toBeGreaterThan(0);
+    for (const label of labels) expect(label).toBe(brain.version);
+    expect(comparison).not.toMatch(/\) \(`/);
     expect(brainRowLine).toContain(`\`${brainTreeFmt}\``);
     expect(brainRowLine).toContain(`\`${brainClosureFmt}\``);
     const heroLine = readme.split("\n").find((line) => line.startsWith("- **Small and fast.**"));
@@ -406,12 +443,8 @@ export const r = createRunner(m, {
     expect(heroLine).toContain(`\`${brainTreeFmt}\``);
     expect(heroLine).toContain(`\`${brainClosureFmt}\``);
 
-    const changelogMd = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
-    const docsChangelogMd = readFileSync(join(ROOT, "docs", "changelog.md"), "utf8");
-    expect(changelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
-    expect(changelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
-    expect(docsChangelogMd).toContain(`\`${brainTreeFmt}\` B tree-shaken gzip`);
-    expect(docsChangelogMd).toContain(`\`${brainClosureFmt}\` B bundled ESM closure`);
+    // CHANGELOG.md and docs/changelog.md are release history (FSM-6): their size figures are the
+    // ones each release shipped with, so they are not pinned to the live build here.
 
     // Verify the full matrix in docs/comparison.md and the README summary row never drift from the benchmark table / bench:report
     const comparisonDoc = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
@@ -948,6 +981,7 @@ export const r = createRunner(m, {
               token: number | undefined;
               row: { leaseToken: number };
               effects: readonly string[];
+              intents: readonly { readonly id: string }[];
             }) => Promise<unknown>;
           },
           key: { tenantId: string; id: string },
@@ -969,7 +1003,13 @@ export const r = createRunner(m, {
       status: "QUEUED",
       version: 0,
       leaseToken: 7,
-      lastReceipt: null as null | { stepId: string; version: number; effects: readonly string[] },
+      lastReceipt: null as null | {
+        stepId: string;
+        version: number;
+        effects: readonly string[];
+        token?: string;
+        intentIds?: readonly string[];
+      },
     };
     const wfAdapter = {
       load: async () => ({
@@ -984,6 +1024,7 @@ export const r = createRunner(m, {
         token: number | undefined;
         row: { leaseToken: number };
         effects: readonly string[];
+        intents: readonly { readonly id: string }[];
       }) => {
         if (
           dbRow.status !== p.from ||
@@ -1002,6 +1043,8 @@ export const r = createRunner(m, {
             stepId: "cas-queued-to-running",
             version: nextVersion,
             effects: p.effects,
+            token: String(p.token),
+            intentIds: p.intents.map((intent) => intent.id),
           },
         };
         return { applied: true, row: dbRow };
@@ -1033,6 +1076,24 @@ export const r = createRunner(m, {
     expect(casCommits).toBe(1);
     expect(effectRuns).toEqual([]);
 
+    await wfMod.exports.executeWorkflowSteps(
+      stepTools,
+      wfAdapter,
+      { tenantId: "t-1", id: "run-1" },
+      7,
+    );
+    expect(casCommits).toBe(1);
+    // The key holds the token that the commit replaced (version 0), as each effect handler gets.
+    expect(effectRuns).toEqual([JSON.stringify(["t-1", "run-1", "0", "QUEUED:START:0#0"])]);
+
+    // A receipt that the 0.1.x recipe stored replays with the 0.1.x key, so a delivery made before
+    // the upgrade is deduplicated downstream.
+    checkpoints.clear();
+    effectRuns.length = 0;
+    dbRow = {
+      ...dbRow,
+      lastReceipt: { stepId: "cas-queued-to-running", version: 1, effects: ["EMIT_STARTED"] },
+    };
     await wfMod.exports.executeWorkflowSteps(
       stepTools,
       wfAdapter,
@@ -1154,7 +1215,7 @@ export const r = createRunner(m, {
     const comparison = readFileSync(join(ROOT, "docs", "comparison.md"), "utf8");
 
     for (const section of [
-      "### 1. `brainfsm` (`0.1.0`)",
+      `### 1. \`brainfsm\` (\`${(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version}\`)`,
       "### 2. `xstate` v5 (`5.33.5`)",
       "### 3. `robot3` (`1.4.0`)",
       "### 4. `@zag-js/core` (`1.49.0`)",
@@ -1179,6 +1240,7 @@ export const r = createRunner(m, {
       join(ROOT, "docs", "architecture.md"),
       join(ROOT, "docs", "adapters.md"),
       join(ROOT, "docs", "changelog.md"),
+      join(ROOT, "changelog", "README.md"),
       join(ROOT, "docs", "testing.md"),
       join(ROOT, "docs", "api.md"),
     ];
@@ -1269,17 +1331,6 @@ export const r = createRunner(m, {
           }
         }
       }
-    }
-
-    // Pin CHANGELOG.md and docs/changelog.md core gzip byte figure to live dist/index.mjs closure measurement
-    const closureContents = collectEsmClosure(join(ROOT, "dist", "index.mjs"))
-      .map((f) => readFileSync(f, "utf8"))
-      .join("\n");
-    const liveCoreGzip = gzipSync(Buffer.from(closureContents, "utf8"), { level: 9 }).byteLength;
-    const formattedBytes = liveCoreGzip.toLocaleString("en-US");
-    for (const chgPath of [join(ROOT, "CHANGELOG.md"), join(ROOT, "docs", "changelog.md")]) {
-      const chg = readFileSync(chgPath, "utf8");
-      expect(chg).toContain(`\`${formattedBytes}\` B`);
     }
   });
 
@@ -1480,5 +1531,103 @@ export const pBad2 = docRunner.dispatch("d1", mixedEv);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("FSM-10 R12: no dependency exists for one host only", () => {
+  const HOST_PACKAGE_PART = /kit|skills|braingrid/i;
+  const DEP_FIELDS = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+  ] as const;
+
+  /** Each dependency name, and the target of an npm alias (`npm:<name>@<range>`). */
+  const namesOf = (pkg: Record<string, unknown>): string[] =>
+    DEP_FIELDS.flatMap((field) =>
+      Object.entries((pkg[field] ?? {}) as Record<string, string>).flatMap(([name, spec]) => {
+        const alias = /^npm:(@?[^@]+)/.exec(spec)?.[1];
+        return alias ? [name, alias] : [name];
+      }),
+    );
+
+  it("FSM-10 AC25: dependencies is empty and no dependency name or alias target names a host tool", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(pkg.dependencies ?? {}).toEqual({});
+    expect(namesOf(pkg).filter((n) => HOST_PACKAGE_PART.test(n))).toEqual([]);
+    // The check itself sees an alias target and a scoped host package.
+    const probe = {
+      devDependencies: { "left-pad": "npm:@acme/kit-runner@1.0.0", "@braingrid/x": "1.0.0" },
+    };
+    expect(namesOf(probe).filter((n) => HOST_PACKAGE_PART.test(n))).toEqual([
+      "@acme/kit-runner",
+      "@braingrid/x",
+    ]);
+  });
+});
+
+describe("FSM-10 R8: the build stays inside the core ceiling", () => {
+  it("FSM-10 AC16: the dist closure is at or below K1, the README states it, and there are no dependencies", () => {
+    const closureFiles = collectEsmClosure(join(ROOT, "dist", "index.mjs"));
+    const concatenated = closureFiles.map((f) => readFileSync(f, "utf8")).join("\n");
+    const gzipBytes = gzipSync(Buffer.from(concatenated, "utf8"), { level: 9 }).byteLength;
+    expect(gzipBytes).toBeLessThanOrEqual(K1);
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    expect(readme).toContain(
+      `the unbundled \`dist/index.mjs\` closure is \`${gzipBytes.toLocaleString("en-US")}\` B gzipped. The build fails above \`${K1.toLocaleString("en-US")}\` B.`,
+    );
+    expect(readFileSync(join(ROOT, "scripts", "build.mjs"), "utf8")).toContain(
+      `const K1_MAX_GZIP_BYTES = ${K1};`,
+    );
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(pkg.dependencies ?? {}).toEqual({});
+    // The tree-shaken and entry-bundle measurements are pinned against K1 by FSM-1 AC18 above.
+  });
+});
+
+describe("FSM-10 R2: the docs name each log record the runner writes", () => {
+  it("FSM-10 AC18: the architecture doc lists the guard fault as an error record, and a guard refusal carries no error", () => {
+    const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
+    const errorLine = doc.split("\n").find((l) => l.startsWith("- **`error` (")) ?? "";
+    expect(errorLine).toContain("`[<name>] Transition guard fault`");
+    expect(errorLine).toContain("`rule`, `branch`, `attempts` and `error`");
+    expect(doc).toContain(
+      "`Guard blocked` means every guard returned `false`; it carries no error.",
+    );
+    expect(doc).not.toMatch(/guardError` is attached/);
+  });
+
+  it("FSM-10 AC21: the changelog entry says the runner drops rule and branch from its log records", () => {
+    const entry = readFileSync(
+      join(ROOT, "changelog", "entries", "2026-12-20-01-transition-diagnostics-and-intents.ts"),
+      "utf8",
+    );
+    expect(entry).toContain(
+      "the runner drops those two keys from the correlation fields of its log records",
+    );
+  });
+});
+
+describe("FSM-10 R3 and R1: the docs name the new error and the guard promise limit", () => {
+  it("FSM-10 AC6: the migration recipe says an undeclared stored state rejects with UnknownStateError", () => {
+    const doc = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    expect(doc).toContain(
+      "rejects undeclared database strings with `UnknownStateError` naming the undeclared state",
+    );
+    expect(doc).not.toContain("undeclared database strings with `TypeError`");
+  });
+
+  it("FSM-10 AC1: the architecture guide states the one guard promise that cannot be handled", () => {
+    const doc = readFileSync(join(ROOT, "docs", "architecture.md"), "utf8");
+    expect(doc).toContain(
+      "cannot be redefined (for example a frozen one), which no code can mark handled",
+    );
+    expect(doc).not.toContain("so it never raises an unhandled rejection");
   });
 });

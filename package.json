@@ -1,6 +1,6 @@
 {
   "name": "@braingrid/brainfsm",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Zero-dependency, constant-time finite state machine engine, adapter-based CAS runner, static graph verifier, and Mermaid exporter for TypeScript.",
   "license": "MIT",
   "type": "module",
@@ -76,11 +76,13 @@
     "prepack": "pnpm build",
     "dev": "node scripts/dev-preview.mjs",
     "build": "node scripts/build.mjs",
+    "gen:changelog": "node scripts/gen-changelog-index.mjs",
+    "changelog": "node scripts/changelog.mjs",
     "validate": "pnpm build && sh .kit/kit.sh guards && biome check . && pnpm type-check",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "type-check": "tsc --noEmit",
+    "type-check": "node scripts/gen-changelog-index.mjs && tsc --noEmit",
     "test": "pnpm build && vitest run --project unit --project integration --reporter=verbose",
     "test:unit": "pnpm build && vitest run --project unit --reporter=verbose",
     "test:integration": "pnpm build && vitest run --project integration --reporter=verbose",
@@ -102,6 +104,8 @@
     "esbuild": "0.28.2",
     "husky": "9.1.7",
     "lint-staged": "17.6.0",
+    "marked": "18.4.1",
+    "parse5": "8.1.1",
     "robot3": "1.4.0",
     "ts-pattern": "5.9.2",
     "typescript": "5.9.3",
@@ -132,5 +136,5 @@
     "type": "git",
     "url": "git+https://github.com/BrainGridAI/brainfsm.git"
   },
-  "packageManager": "pnpm@12.6.0+sha512.3ef68f951cb111ac204b4a5c16f0b2ddf0da56a96e0413e81d855d9f0b55ef926714709028e1cd00c405c2c5fb7b9e8ec4dc46777c805d0373c2f2ff00fd20ec"
+  "packageManager": "pnpm@12.6.0+sha512.3ef68f951cb111ac204b4a5a16f0b2ddf0da56a96e0413e81d855d9f0b55ef926714709028e1cd00c405c2c5fb7b9e8ec4dc46777c805d0373c2f2ff00fd20ec"
 }

@@ -4,14 +4,19 @@ import {
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
+  GuardFaultError,
   InvalidRunnerConfigError,
+  MissingPayloadError,
   NoTransitionError,
   OwnershipLostError,
   TransitionConflictError,
+  UnknownEventError,
+  UnknownStateError,
 } from "../core/errors.js";
 import { q as silencePromise } from "../core/machine.js";
 import type {
   AnyMachine,
+  EffectIntent,
   EventPayload,
   EventPayloadTag,
   IntersectEventPayloads,
@@ -30,11 +35,15 @@ export {
   EffectsFailedError,
   EntityNotFoundError,
   GuardBlockedError,
+  GuardFaultError,
   InvalidRunnerConfigError,
+  MissingPayloadError,
   NoTransitionError,
   OwnershipLostError,
   RunnerAttemptError,
   TransitionConflictError,
+  UnknownEventError,
+  UnknownStateError,
 } from "../core/errors.js";
 
 export const MAX_RUNNER_ATTEMPTS = 16;
@@ -43,15 +52,17 @@ const freeze = Object.freeze;
 const EMPTY_FAILURES: readonly never[] = freeze([]);
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]+/gu;
 /**
- * Runtime runner log filter: the 21 `PROTECTED_KEYS` (K3) plus runner-emitted `error` and `effect` fields.
- * The static scanner (`RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts`) checks `error`, `effect`,
- * `__proto__`, and `Object.prototype` names alongside `PROTECTED_SET`; at runtime `safeCorrelate` already
+ * Runtime runner log filter: the 21 `PROTECTED_KEYS` (K3) plus runner-emitted `error`, `effect`, `rule`
+ * and `branch` fields. The static scanner (`RUNNER_RESERVED_KEY_SET` in `src/testing/scanner-rules.ts`)
+ * checks the same runner fields, `__proto__`, and `Object.prototype` names alongside `PROTECTED_SET`; at runtime `safeCorrelate` already
  * strips `Object.prototype` names before `RESERVED_LOG_KEYS` runs (pinned in `correlate-isolation.test.ts`).
  */
 const RESERVED_LOG_KEYS: ReadonlySet<string> = new Set<string>([
   ...PROTECTED_KEYS,
   "error",
   "effect",
+  "rule",
+  "branch",
   "__proto__",
   ...Object.getOwnPropertyNames(Object.prototype),
 ]);
@@ -94,6 +105,11 @@ export interface BrainFsmAdapter<
     readonly token: Token | undefined;
     readonly event: E;
     readonly effects: readonly Effect[];
+    /**
+     * The effects as typed intents, to write to an outbox in the same transaction. Key each on
+     * the entity key, the replaced `token` and `intent.id`, with an injective encoding.
+     */
+    readonly intents: readonly EffectIntent<Effect>[];
     readonly ctx: Ctx;
     readonly payload: EventPayload<EventsMap, E>;
     readonly row: Row;
@@ -117,7 +133,7 @@ export type AdapterFor<
   MachineEventsMap<M>
 >;
 
-export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>> = [
+export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>, Token = unknown> = [
   MachineEffect<M>,
 ] extends [never]
   ? undefined
@@ -128,10 +144,18 @@ export type EffectsFor<M extends AnyMachine, Key, Row = MachineCtx<M>> = [
         MachineCtx<M>,
         Key,
         Row,
-        MachineEventsMap<M>
+        MachineEventsMap<M>,
+        K,
+        Token
       >;
     };
 
+/**
+ * Runs once per intent of a committed transition, in order. `intent` is the typed effect with its
+ * stable id, and `token` is the token the write replaced: the same for each delivery of one
+ * commit. When the adapter never reuses a token for an entity (a version that only goes up),
+ * `[key, token, intent.id]` keys an idempotent side effect; with no token it does not.
+ */
 export type EffectHandler<
   State extends string,
   Event extends string,
@@ -139,6 +163,8 @@ export type EffectHandler<
   Key,
   Row,
   EventsMap,
+  Effect extends string = string,
+  Token = unknown,
 > = (input: {
   readonly key: Key;
   readonly from: State;
@@ -148,6 +174,8 @@ export type EffectHandler<
   readonly payload: EventPayload<EventsMap, Event>;
   readonly row: Row;
   readonly attempts: number;
+  readonly intent: EffectIntent<Effect>;
+  readonly token: Token | undefined;
 }) => PromiseLike<unknown> | unknown;
 
 export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
@@ -166,7 +194,7 @@ export type RunnerConfig<M extends AnyMachine, Key, Token, Row> = {
 } & ([MachineEffect<M>] extends [never]
   ? { readonly effects?: undefined }
   : {
-      readonly effects: EffectsFor<M, NoInfer<Key>, NoInfer<Row>>;
+      readonly effects: EffectsFor<M, NoInfer<Key>, NoInfer<Row>, NoInfer<Token>>;
     });
 
 type DispatchPayloadField<EventsMap, E> = [EventPayloadTag<EventsMap, E>] extends ["none"]
@@ -217,6 +245,10 @@ export type DispatchSuccess<
   readonly to: State;
   readonly event: Event;
   readonly effects: readonly Effect[];
+  /** Rule id of the branch that was committed (see `TransitionSuccess.rule`). */
+  readonly rule: string;
+  /** The committed effects as typed intents (see `TransitionSuccess.intents`). */
+  readonly intents: readonly EffectIntent<Effect>[];
   readonly row: Row;
   readonly attempts: number;
   readonly effectErrors: readonly EffectFailure<Effect>[];
@@ -227,7 +259,8 @@ export type DispatchFailureReason =
   | "CONFLICT"
   | "OWNERSHIP_LOST"
   | "NO_TRANSITION"
-  | "GUARD_BLOCKED";
+  | "GUARD_BLOCKED"
+  | "GUARD_FAULT";
 
 export type DispatchFailure<State extends string, Event extends string> =
   | {
@@ -238,10 +271,31 @@ export type DispatchFailure<State extends string, Event extends string> =
     }
   | {
       readonly ok: false;
-      readonly reason: "NO_TRANSITION" | "GUARD_BLOCKED";
+      readonly reason: "NO_TRANSITION";
       readonly from: State;
       readonly event: Event;
       readonly attempts: number;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "GUARD_BLOCKED";
+      readonly from: State;
+      readonly event: Event;
+      readonly attempts: number;
+      /** Rule ids of the branches evaluated, in order. */
+      readonly refused: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "GUARD_FAULT";
+      readonly from: State;
+      readonly event: Event;
+      readonly attempts: number;
+      /** Rule id of the faulting branch. */
+      readonly rule: string;
+      readonly branch: number;
+      /** The thrown value, or a `TypeError` for a non-boolean guard result. */
+      readonly cause: unknown;
     };
 
 export type DispatchResult<State extends string, Event extends string, Effect extends string, Row> =
@@ -330,10 +384,17 @@ function silenceThenable(value: unknown): void {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return;
   }
+  // A native promise is marked handled without a read of its own `then`, which may throw. As on the
+  // guard path, a `constructor` getter the runner cannot replace may run, so the handler attaches.
+  silencePromise(value, 1);
   try {
     const thenFn = (value as { then?: unknown }).then;
     if (typeof thenFn === "function") {
-      thenFn.call(value, undefined, () => {});
+      // An own `then` may return a second promise that rejects: handle that one too.
+      silencePromise(
+        thenFn.call(value, undefined, () => {}),
+        1,
+      );
     }
   } catch {
     // Ignore hostile .then getters; caller fails closed.
@@ -434,7 +495,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     machine,
     () => new InvalidRunnerConfigError("machine must be created with defineMachine"),
   );
-  const { name: machineName, declaredStates, internal } = verified;
+  const { name: machineName, declaredStates, declaredEvents, internal } = verified;
 
   if (!config || typeof config !== "object") {
     throw new InvalidRunnerConfigError(
@@ -559,7 +620,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   };
 
   // `safeCorrelate` strips K3 + `Object.prototype` keys; this pass also strips runner-emitted keys
-  // (`error`, `effect`), control-char-padded reserved keys, and non-ASCII homoglyphs while preserving
+  // (`error`, `effect`, `rule`, `branch`), control-char-padded reserved keys, and non-ASCII homoglyphs while preserving
   // original ASCII keys for `safeLog`'s `#2` collision-disambiguating sanitization.
   const logWithCorrelation = (
     level: "info" | "warn" | "error",
@@ -649,11 +710,17 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       const normalized = normalizeSnapshot<State, Ctx, Token, Row>(loaded, declaredStates);
       if (!normalized.ok) {
-        throw new TypeError(
-          normalized.undeclaredState !== null
-            ? `adapter.load returned undeclared machine state "${sanitizeControlChars(normalized.undeclaredState)}"; keep legacy states in transitions during migration or return null/undefined`
-            : "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
-        );
+        // A stored state the machine does not declare is corrupt data, not a retry: keep legacy
+        // states in transitions during a migration.
+        throw normalized.undeclaredState !== null
+          ? new UnknownStateError(
+              machineName,
+              sanitizeControlChars(normalized.undeclaredState),
+              event,
+            )
+          : new TypeError(
+              "adapter.load must return an object snapshot with own properties state, ctx, and row, null, or undefined",
+            );
       }
       return normalized.snapshot;
     } catch (err) {
@@ -685,6 +752,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly committedFrom: State;
     readonly committedTo: State;
     readonly committedEffects: readonly Effect[];
+    readonly committedRule: string;
+    readonly committedIntents: readonly EffectIntent<Effect>[];
+    readonly committedToken: Token | undefined;
     readonly committedAttempts: number;
     readonly deferEffects: ((runPostCommit: () => Promise<void>) => void) | undefined;
   }): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
@@ -697,6 +767,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       committedFrom,
       committedTo,
       committedEffects,
+      committedRule,
+      committedIntents,
+      committedToken,
       committedAttempts,
       deferEffects,
     } = params;
@@ -714,6 +787,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           to: committedTo,
           event,
           effects: committedEffects,
+          rule: committedRule,
           attempts: committedAttempts,
         },
       );
@@ -721,14 +795,17 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
 
     const runHandlers = async (): Promise<EffectFailure<Effect>[]> => {
       const failures: EffectFailure<Effect>[] = [];
-      for (const effectTag of committedEffects) {
+      for (const intent of committedIntents) {
+        const effectTag = intent.type;
         const handler = handlerTable[effectTag] as EffectHandler<
           State,
           Event,
           Ctx,
           Key,
           Row,
-          EventsMap
+          EventsMap,
+          Effect,
+          Token
         >;
         try {
           await handler({
@@ -740,6 +817,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             payload: payloadVal as EventPayload<EventsMap, Event>,
             row: committedRow,
             attempts: committedAttempts,
+            intent,
+            token: committedToken,
           });
         } catch (err) {
           logWithCorrelation(
@@ -768,6 +847,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         to: committedTo,
         event,
         effects: committedEffects,
+        rule: committedRule,
+        intents: committedIntents,
         row: committedRow,
         attempts: committedAttempts,
         effectErrors: EMPTY_FAILURES,
@@ -907,6 +988,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       to: committedTo,
       event,
       effects: committedEffects,
+      rule: committedRule,
+      intents: committedIntents,
       row: committedRow,
       attempts: committedAttempts,
       effectErrors: failures.length > 0 ? freeze(failures) : EMPTY_FAILURES,
@@ -920,7 +1003,6 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
   ): Promise<{
     readonly outcome: DispatchSuccess<State, Ev, Effect, Row> | DispatchFailure<State, Ev>;
     readonly hasDeferEffects: boolean;
-    readonly guardError?: unknown;
   }> => {
     const opts = optionArgs[0];
     if (opts !== undefined && (opts === null || typeof opts !== "object" || Array.isArray(opts))) {
@@ -958,16 +1040,18 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         );
       }
     }
-    const requiresPayload = internal.hasPayload(event);
-    if (
-      requiresPayload &&
-      (opts === undefined || opts === null || typeof opts !== "object" || !("payload" in opts))
-    ) {
-      throw new InvalidRunnerConfigError(
-        `[${machineName}] Event "${safeStr(event)}" requires a { payload } option`,
-      );
+    // An undeclared event is a caller error on every row: refuse it before the row is read.
+    if (typeof event !== "string" || !declaredEvents.has(event)) {
+      throw new UnknownEventError(machineName, event);
     }
+    // Read `payload` one time (an inherited one counts) and use that value for the check and the
+    // transition. A payload event without a payload is a caller error on every row: refuse it
+    // before the row is read.
+    const requiresPayload = internal.hasPayload(event);
     const payloadVal = (requiresPayload ? opts?.payload : undefined) as EventPayload<EventsMap, Ev>;
+    if (requiresPayload && payloadVal === undefined) {
+      throw new MissingPayloadError(machineName, event);
+    }
 
     let attempt = 1;
     const initialSnapshot = await loadSafe(key, event, attempt);
@@ -989,11 +1073,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
       alreadyCheckedOwned = false;
 
-      const evalOutcome = internal.evaluate(snapshot.state, event, snapshot.ctx, payloadVal);
-      const evalRes = evalOutcome.result;
+      const evalRes = internal.evaluate(snapshot.state, event, snapshot.ctx, payloadVal);
 
       if (!evalRes.ok) {
-        const threwInGuard = "guardError" in evalOutcome;
+        const base = { ok: false as const, from: snapshot.state, event, attempts: attempt };
         if (evalRes.reason === "NO_TRANSITION") {
           logCorrelated(
             attempt > 1 ? "info" : "warn",
@@ -1001,29 +1084,38 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             snapshot.ctx,
             { from: snapshot.state, event, attempts: attempt },
           );
-        } else {
-          logCorrelated(
-            "warn",
-            `[${machineName}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
-            snapshot.ctx,
-            {
-              from: snapshot.state,
-              event,
-              attempts: attempt,
-              ...(threwInGuard ? { guardError: formatErr(evalOutcome.guardError) } : {}),
-            },
-          );
+          return { outcome: freeze({ ...base, reason: evalRes.reason }), hasDeferEffects };
         }
-        return {
-          outcome: freeze({
-            ok: false as const,
-            reason: evalRes.reason,
+        // The checks before load and the snapshot check make these unreachable; fail closed.
+        if (evalRes.reason === "MISSING_PAYLOAD") throw new MissingPayloadError(machineName, event);
+        if (evalRes.reason === "UNKNOWN_EVENT") throw new UnknownEventError(machineName, event);
+        if (evalRes.reason === "UNKNOWN_STATE") {
+          throw new UnknownStateError(machineName, snapshot.state, event);
+        }
+        if (evalRes.reason === "GUARD_FAULT") {
+          const { rule, branch, cause } = evalRes;
+          logCorrelated("error", `[${machineName}] Transition guard fault`, snapshot.ctx, {
             from: snapshot.state,
             event,
+            rule,
+            branch,
             attempts: attempt,
-          }),
+            error: formatErr(cause),
+          });
+          return {
+            outcome: freeze({ ...base, reason: evalRes.reason, rule, branch, cause }),
+            hasDeferEffects,
+          };
+        }
+        logCorrelated(
+          "warn",
+          `[${machineName}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
+          snapshot.ctx,
+          { from: snapshot.state, event, attempts: attempt },
+        );
+        return {
+          outcome: freeze({ ...base, reason: evalRes.reason, refused: evalRes.refused }),
           hasDeferEffects,
-          ...(threwInGuard ? { guardError: evalOutcome.guardError } : {}),
         };
       }
 
@@ -1048,6 +1140,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           token: snapshot.token,
           event,
           effects: evalRes.effects,
+          intents: evalRes.intents,
           ctx: snapshot.ctx,
           payload: payloadVal,
           row: snapshot.row,
@@ -1070,11 +1163,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           } else {
             const curNorm = normalizeSnapshot<State, Ctx, Token, Row>(rawCurrent, declaredStates);
             if (!curNorm.ok) {
-              throw new TypeError(
-                curNorm.undeclaredState !== null
-                  ? `adapter.compareAndSet current returned undeclared machine state "${sanitizeControlChars(curNorm.undeclaredState)}"`
-                  : "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
-              );
+              throw curNorm.undeclaredState !== null
+                ? new UnknownStateError(
+                    machineName,
+                    sanitizeControlChars(curNorm.undeclaredState),
+                    event,
+                  )
+                : new TypeError(
+                    "adapter.compareAndSet must return { applied: boolean } with a valid current snapshot when provided",
+                  );
             }
             normalizedCasCurrent = curNorm.snapshot;
           }
@@ -1105,6 +1202,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           committedFrom: evalRes.from,
           committedTo: evalRes.to,
           committedEffects: evalRes.effects,
+          committedRule: evalRes.rule,
+          committedIntents: evalRes.intents,
+          committedToken: snapshot.token,
           committedAttempts: attempt,
           deferEffects,
         });
@@ -1206,8 +1306,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     event: Ev,
     ...optionArgs: DispatchOptionArgs<M, Token, Row, Ev, DeferRet>
   ): Promise<DispatchSuccess<State, Ev, Effect, Row>> => {
-    const coreRes = await dispatchCore(key, event, optionArgs);
-    const { outcome: res, hasDeferEffects } = coreRes;
+    const { outcome: res, hasDeferEffects } = await dispatchCore(key, event, optionArgs);
     if (res.ok) {
       if (!hasDeferEffects && res.effectErrors.length > 0) {
         throw new EffectsFailedError(machineName, res, res.effectErrors);
@@ -1225,12 +1324,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       case "NO_TRANSITION":
         throw new NoTransitionError(machineName, res.from, event, machine.validEvents(res.from));
       case "GUARD_BLOCKED":
-        throw new GuardBlockedError(
-          machineName,
-          res.from,
-          event,
-          "guardError" in coreRes ? coreRes.guardError : undefined,
-        );
+        throw new GuardBlockedError(machineName, res.from, event);
+      case "GUARD_FAULT":
+        throw new GuardFaultError(machineName, res.from, event, res.rule, res.branch, res.cause);
       default:
         throw new InvalidRunnerConfigError("machine must be created with defineMachine");
     }

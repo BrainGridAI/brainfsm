@@ -3,8 +3,8 @@
  *
  * The scanner audits runtime code. A TypeScript or JSX source is not runtime code: a build step or
  * a loader turns it into JavaScript first, and the scanner must audit that JavaScript. A
- * token-level guess at which tokens survive is unsound: every round of adversarial review found a
- * new shape where runtime code was read as a type and skipped (FSM-1 r60 to r75). So the scanner
+ * token-level guess at which tokens survive is unsound: each adversarial test pass found a new
+ * shape where runtime code was read as a type and skipped (FSM-1 r60 to r75). So the scanner
  * no longer guesses. TypeScript's own compiler produces each JavaScript a runtime can execute (a
  * "reading"), and the scanner audits every reading with its JavaScript rules.
  *
