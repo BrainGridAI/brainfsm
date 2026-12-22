@@ -73,6 +73,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 | Guard | What it refuses |
 |---|---|
 | no-test-retry | `retry` in `vitest.config.ts` |
+| test-workers | a vitest config without `maxWorkers: Number(process.env.KIT_TEST_WORKERS) \|\| undefined`, or a `package.json` script that runs vitest with its own worker count |
 | general-purpose | a host-domain word (`kit`, `factory`, `stage`, `review`, `round`, `finding`, `shard`, `check run`, `approval`, `consent`, `merge`, `release`, `sandbox`, `task`, `braingrid`) in code, types, docs, examples, tests or changelog entries, outside its reasoned allow list (`tests/unit/general-purpose-words.test.ts`) |
 | console-in-server | `console.*` inside `src/` (telemetry routes through `FsmLogger` only) |
 | changelog-index | a hand edit of `CHANGELOG.md` or `docs/changelog.md`, a tracked `changelog/index.generated.ts` or other hand-kept changelog, and a malformed entry or release (`pnpm changelog check`, `tests/unit/changelog-index.test.ts`) |
