@@ -983,7 +983,7 @@ describe("FSM-6 AC8: the docs name the entry format and the links resolve", () =
   const guide = readFileSync(join(ROOT, "changelog", "README.md"), "utf8");
   const example = /```ts\n([\s\S]*?)```/.exec(guide)?.[1] ?? "";
 
-  it("FSM-6 AC8.1: changelog/README.md, CLAUDE.md and README.md agree", () => {
+  it("FSM-6 AC8.1: changelog/README.md, AGENTS.md and README.md agree", () => {
     expect(guide).toContain("changelog/entries/<YYYY-MM-DD>-<nn>-<slug>.ts");
     expect(entrySourceProblem(example)).toBeNull();
     for (const kind of ["`feature`", "`improvement`", "`fix`"]) expect(guide).toContain(kind);
@@ -993,9 +993,12 @@ describe("FSM-6 AC8: the docs name the entry format and the links resolve", () =
     expect(guide).toContain("pnpm changelog release <version>");
     expect(guide).toMatch(/internal-only change gets no entry/i);
 
+    const agents = readFileSync(join(ROOT, "AGENTS.md"), "utf8");
+    expect(agents).toContain("[changelog/README.md](changelog/README.md)");
+    expect(agents).toMatch(/^\| changelog-index \|/m);
+    // CLAUDE.md only imports AGENTS.md, so the rules live in one file.
     const claude = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
-    expect(claude).toContain("[changelog/README.md](changelog/README.md)");
-    expect(claude).toMatch(/^\| changelog-index \|/m);
+    expect(claude.split("\n")[0]).toBe("@AGENTS.md");
 
     const readme = readFileSync(join(ROOT, "README.md"), "utf8");
     expect(readme).toContain("[Changelog](./CHANGELOG.md)");
