@@ -364,47 +364,62 @@ const ignore = () => {};
 const PROMISE_THEN = Promise.prototype.then;
 
 /**
- * Marks a native promise handled, so its rejection cannot end the process. The check is the
- * brand check of `then`, so a promise with a changed prototype is found, and an object that only
- * inherits `Promise.prototype` is not a promise. `then` reads `constructor` after its brand check,
- * so an own `constructor` of `Promise` stands in while it attaches, and the old one comes back.
+ * Puts `Promise` on `key` of the first object, from `start` up to the one that holds `key`, that
+ * takes it: any of them shadows the old value. Returns the way back, or `undefined` when none
+ * takes it.
  */
-const handlePromise = (v: unknown): boolean => {
-  if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
-  // `then` reads the first `constructor` on the chain. Put the stand-in on the first object, from
-  // the value up to the one that holds that `constructor`, that takes it: any of them shadows it.
+const standIn = (start: object, key: PropertyKey): (() => void) | undefined => {
   const targets: object[] = [];
-  for (let o: object | null = v as object, n = MAX_KEY_STEPS; o && n > 0; o = getProto(o), n--) {
+  for (let o: object | null = start, n = MAX_KEY_STEPS; o && n > 0; o = getProto(o), n--) {
     targets.push(o);
-    if (gpd(o, "constructor")) break;
+    if (gpd(o, key)) break;
   }
-  let restore: (() => void) | undefined;
   for (const target of targets) {
-    const own = gpd(target, "constructor");
+    const own = gpd(target, key);
     try {
-      Object.defineProperty(target, "constructor", {
-        value: Promise,
-        configurable: true,
-        writable: true,
-      });
-      restore = () => {
-        if (own) Object.defineProperty(target, "constructor", own);
-        else delete (target as { constructor?: unknown }).constructor;
+      Object.defineProperty(target, key, { value: Promise, configurable: true, writable: true });
+      return () => {
+        if (own) Object.defineProperty(target, key, own);
+        else delete (target as Record<PropertyKey, unknown>)[key];
       };
-      break;
     } catch {
-      // An own `constructor` that is writable but not configurable takes the stand-in by value.
+      // An own key that is writable but not configurable takes the stand-in by value.
       if (own && hasOwn(own, "value") && own.writable) {
         try {
-          (target as { constructor: unknown }).constructor = Promise;
-          restore = () => {
-            (target as { constructor: unknown }).constructor = own.value;
+          (target as Record<PropertyKey, unknown>)[key] = Promise;
+          return () => {
+            (target as Record<PropertyKey, unknown>)[key] = own.value;
           };
-          break;
         } catch {
           // This target takes no stand-in: try the next one.
         }
       }
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Marks a native promise handled, so its rejection cannot end the process. The check is the
+ * brand check of `then`, so a promise with a changed prototype is found, and an object that only
+ * inherits `Promise.prototype` is not a promise. `then` reads `constructor` after its brand check,
+ * so a `constructor` of `Promise`, or a species of `Promise` on a locked constructor object,
+ * stands in while it attaches, and the old value comes back.
+ */
+const handlePromise = (v: unknown): boolean => {
+  if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
+  // `then` reads the first `constructor` on the chain, then its `Symbol.species`.
+  let restore = standIn(v as object, "constructor");
+  if (restore === undefined) {
+    // The `constructor` is locked. When it is an object, put the stand-in on its species.
+    let holder: object | null = v as object;
+    for (let n = MAX_KEY_STEPS; holder && n > 0 && !gpd(holder, "constructor"); n--) {
+      holder = getProto(holder);
+    }
+    const d = holder ? gpd(holder, "constructor") : undefined;
+    const ctor: unknown = d && hasOwn(d, "value") ? d.value : undefined;
+    if ((typeof ctor === "object" || typeof ctor === "function") && ctor !== null) {
+      restore = standIn(ctor, Symbol.species);
     }
   }
   try {
@@ -413,7 +428,7 @@ const handlePromise = (v: unknown): boolean => {
     PROMISE_THEN.call(v, ignore, ignore);
     return true;
   } catch {
-    // Not a native promise, or one whose `constructor` no code can replace.
+    // Not a native promise, or one whose `constructor` or species no code can replace.
     return false;
   } finally {
     restore?.();

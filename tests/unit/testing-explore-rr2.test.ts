@@ -733,3 +733,23 @@ describe("FSM-35 R11: a machine name of the longest string length keeps the erro
     expect(v.message.length).toBeLessThanOrEqual(1_100_000);
   });
 });
+
+describe("FSM-35 R3: a locked constructor object takes a stand-in species", () => {
+  it("FSM-35 AC24: a rejected promise whose locked constructor has a species of 0 is handled", async () => {
+    const species = { [Symbol.species]: 0 };
+    const seen = await rejectionsOf(() => {
+      const p = Object.defineProperty(Promise.reject(new Error("species")), "constructor", {
+        value: species,
+      });
+      const result = exploreMachine(goMachine(), {
+        start: [{ ctx: { n: 0 } }],
+        abstract: () => p as never,
+      });
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ kind: "CONTEXT_NOT_PLAIN", path: "abstract" }),
+      );
+    });
+    expect(seen).toEqual([]);
+    expect(species[Symbol.species]).toBe(0);
+  });
+});
