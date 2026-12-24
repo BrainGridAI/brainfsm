@@ -193,12 +193,35 @@ const describe = (v: unknown): string =>
 const childPath = (path: string, key: string): string =>
   IDENT.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
 
-/** One step of the encoder: a value, a slot of a container, a text, or the end of a container. */
+/** A path that is built only when it is read: the root text, or a key under a parent path. */
+type PathNode = string | { readonly up: PathNode; readonly key: string | number };
+
+const pathText = (node: PathNode): string => {
+  const keys: Array<string | number> = [];
+  let p = node;
+  while (typeof p !== "string") {
+    keys.push(p.key);
+    p = p.up;
+  }
+  let text = p;
+  for (let i = keys.length - 1; i >= 0; i--) {
+    const k = keys[i] as string | number;
+    text = typeof k === "number" ? `${text}[${k}]` : childPath(text, k);
+  }
+  return text;
+};
+
+/**
+ * One step of the encoder: a value, a slot of a container, a text, an object key, or the end of a
+ * container. A key holds no escaped text and a slot holds no path string until the step is read,
+ * so the steps that wait on the stack take no memory beyond their references.
+ */
 type Step =
   | { readonly t: 0; readonly v: unknown; readonly path: string }
-  | { readonly t: 1; readonly of: object; readonly key: string | number; readonly at: string }
+  | { readonly t: 1; readonly of: object; readonly key: string | number; readonly up: PathNode }
   | { readonly t: 2; readonly text: string }
-  | { readonly t: 3; readonly of: object; readonly text: string };
+  | { readonly t: 3; readonly of: object; readonly text: string }
+  | { readonly t: 4; readonly key: string; readonly comma: boolean };
 
 /**
  * Writes the canonical form of plain data to `out`, or returns the path of the first value that is
@@ -217,6 +240,10 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
     new RangeError(
       `exploreMachine: the canonical form of ${rootPath} passed ${what}; a context that shares objects is walked once per reference, so narrow it or set abstract`,
     );
+  // Charge a lower bound of a text before it is built, so a long text is refused before it exists.
+  const charge = (n: number) => {
+    if (size + n > MAX_KEY_CHARS) throw tooLarge(`${MAX_KEY_CHARS} characters`);
+  };
   const emit = (text: string) => {
     size += text.length;
     if (size > MAX_KEY_CHARS) throw tooLarge(`${MAX_KEY_CHARS} characters`);
@@ -229,28 +256,34 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
       emit(step.text);
       continue;
     }
+    if (step.t === 4) {
+      charge(step.key.length + 3);
+      emit(`${step.comma ? "," : ""}${JSON.stringify(step.key)}:`);
+      continue;
+    }
     if (step.t === 3) {
       emit(step.text);
       open.delete(step.of);
       continue;
     }
     let v: unknown;
-    let path: string;
+    let path: PathNode;
     if (step.t === 1) {
+      path = { up: step.up, key: step.key };
       const d = gpd(step.of, step.key);
-      if (!d || !hasOwn(d, "value") || !d.enumerable) return step.at;
+      if (!d || !hasOwn(d, "value") || !d.enumerable) return pathText(path);
       v = d.value;
-      path = step.at;
     } else {
       v = step.v;
       path = step.path;
     }
     switch (typeof v) {
       case "string":
+        charge(v.length + 2);
         emit(JSON.stringify(v));
         continue;
       case "number":
-        if (!Number.isFinite(v)) return path;
+        if (!Number.isFinite(v)) return pathText(path);
         emit(Object.is(v, -0) ? "-0" : String(v));
         continue;
       case "boolean":
@@ -259,33 +292,34 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
       case "object":
         break;
       default:
-        return path;
+        return pathText(path);
     }
     if (v === null) {
       emit("n");
       continue;
     }
     const obj = v as object;
-    if (open.has(obj)) return path;
+    if (open.has(obj)) return pathText(path);
     open.add(obj);
     const keys = ownKeys(obj);
     const children: Step[] = [];
     if (isArray(obj)) {
-      if (getProto(obj) !== ARRAY_PROTO) return path;
+      if (getProto(obj) !== ARRAY_PROTO) return pathText(path);
       const n: unknown = gpd(obj, "length")?.value;
       if (!isSafeInteger(n) || keys.length !== (n as number) + 1) {
-        for (let i = 0; i < (n as number); i++) if (!gpd(obj, i)) return `${path}[${i}]`;
-        return path;
+        for (let i = 0; i < (n as number); i++)
+          if (!gpd(obj, i)) return pathText({ up: path, key: i });
+        return pathText(path);
       }
       emit("[");
       for (let i = 0; i < (n as number); i++) {
         if (i > 0) children.push({ t: 2, text: "," });
-        children.push({ t: 1, of: obj, key: i, at: `${path}[${i}]` });
+        children.push({ t: 1, of: obj, key: i, up: path });
       }
       children.push({ t: 3, of: obj, text: "]" });
     } else {
       const proto: unknown = getProto(obj);
-      if (proto !== OBJECT_PROTO && proto !== null) return path;
+      if (proto !== OBJECT_PROTO && proto !== null) return pathText(path);
       // An own `constructor` that is locked to a value that is no object can be a native promise
       // whose brand only `then` sees, and `then` fails on it: such a value is not followed.
       const ctor = gpd(obj, "constructor");
@@ -298,19 +332,19 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
         (typeof ctor.value !== "object" || ctor.value === null) &&
         typeof ctor.value !== "function"
       ) {
-        return path;
+        return pathText(path);
       }
       const names: string[] = [];
       for (const key of keys) {
-        if (typeof key !== "string") return path;
+        if (typeof key !== "string") return pathText(path);
         names.push(key);
       }
       names.sort();
       emit("{");
       for (let i = 0; i < names.length; i++) {
         const key = names[i] as string;
-        children.push({ t: 2, text: `${i > 0 ? "," : ""}${JSON.stringify(key)}:` });
-        children.push({ t: 1, of: obj, key, at: childPath(path, key) });
+        children.push({ t: 4, key, comma: i > 0 });
+        children.push({ t: 1, of: obj, key, up: path });
       }
       children.push({ t: 3, of: obj, text: "}" });
     }
@@ -340,7 +374,7 @@ const handlePromise = (v: unknown): boolean => {
   // `then` reads the first `constructor` on the chain. Put the stand-in on the value, or, when the
   // value takes no new key, on the object that holds that `constructor`.
   let holder: object | null = null;
-  for (let o: object | null = v as object, n = 16; o && n > 0; o = getProto(o), n--) {
+  for (let o: object | null = v as object, n = MAX_KEY_STEPS; o && n > 0; o = getProto(o), n--) {
     if (gpd(o, "constructor")) {
       holder = o;
       break;
@@ -376,7 +410,9 @@ const handlePromise = (v: unknown): boolean => {
     }
   }
   try {
-    PROMISE_THEN.call(v, undefined, ignore);
+    // A fulfillment handler too: with none, the value goes on to a promise that no code holds,
+    // and a `then` getter on that value could reject it.
+    PROMISE_THEN.call(v, ignore, ignore);
     return true;
   } catch {
     // Not a native promise, or one whose `constructor` no code can replace.
@@ -387,29 +423,49 @@ const handlePromise = (v: unknown): boolean => {
 };
 
 /**
- * A copy of a value that `encode` showed is plain data, with the same prototypes. Each key is
- * defined, never assigned, so a key named `__proto__` stays a key.
+ * A copy of a value that `encode` showed is plain data, with the same prototypes, the same
+ * attributes on each key, and the same frozen, sealed or non-extensible state, so a guard or an
+ * update that reads that state sees what it would see on the value itself. Each key is defined,
+ * never assigned, so a key named `__proto__` stays a key.
  */
 const clonePlain = (root: unknown): unknown => {
   const box: Record<string, unknown> = Object.create(null);
-  const stack: Array<[unknown, object, PropertyKey]> = [[root, box, "v"]];
+  const stack: Array<[unknown, object, PropertyKey, PropertyDescriptor | undefined]> = [
+    [root, box, "v", undefined],
+  ];
+  // Containers to lock after all keys are in, in the order they were made.
+  const locks: Array<[object, object]> = [];
   while (stack.length > 0) {
-    const [value, into, key] = stack.pop() as [unknown, object, PropertyKey];
+    const [value, into, key, from] = stack.pop() as [
+      unknown,
+      object,
+      PropertyKey,
+      PropertyDescriptor | undefined,
+    ];
     let copy: unknown = value;
     if (typeof value === "object" && value !== null) {
       const array = isArray(value);
       copy = array ? [] : Object.create(getProto(value));
       for (const k of ownKeys(value)) {
         if (array && k === "length") continue;
-        stack.push([gpd(value, k)?.value, copy as object, k]);
+        const d = gpd(value, k);
+        stack.push([d?.value, copy as object, k, d]);
       }
+      locks.push([value, copy as object]);
     }
     Object.defineProperty(into, key, {
       value: copy,
-      enumerable: true,
-      writable: true,
-      configurable: true,
+      enumerable: from ? from.enumerable === true : true,
+      writable: from ? from.writable === true : true,
+      configurable: from ? from.configurable === true : true,
     });
+  }
+  for (let i = locks.length - 1; i >= 0; i--) {
+    const [value, copy] = locks[i] as [object, object];
+    if (isArray(value) && gpd(value, "length")?.writable === false) {
+      Object.defineProperty(copy, "length", { writable: false });
+    }
+    if (!Object.isExtensible(value)) Object.preventExtensions(copy);
   }
   return box.v;
 };

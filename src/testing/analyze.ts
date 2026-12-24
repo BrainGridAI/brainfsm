@@ -304,7 +304,9 @@ const issueHead = (issue: ExploreIssue<AnyMachine>): string => {
 /** The message line of one issue, then its trace lines, built as they are read. */
 function* issueLines(issue: ExploreIssue<AnyMachine>): Generator<string> {
   yield issueHead(issue);
-  if ("trace" in issue) yield* traceLines(issue.trace);
+  // Own only: an inherited `trace` is no part of the issue.
+  if (Object.hasOwn(issue, "trace"))
+    yield* traceLines((issue as { trace: ExploreTrace<AnyMachine> }).trace);
 }
 
 /**
@@ -349,7 +351,15 @@ export function verifyMachine<M extends AnyMachine>(
       ? undefined
       : `the search stopped at the default maxConfigurations ${bounds.defaultLimit}: set maxConfigurations or narrow the domain`;
   if (analysis.violations.length > 0 || exploration.issues.length > 0 || limitLine !== undefined) {
-    const err = new MachineVerificationError(analysis.machineName, analysis.violations);
+    // The error is made with no violations, so its constructor joins no message: the violations
+    // go on after, and the message below is the capped one.
+    const err = new MachineVerificationError(analysis.machineName, []);
+    Object.defineProperty(err, "violations", {
+      value: analysis.violations,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    });
     function* allLines(): Generator<string> {
       for (const v of analysis.violations) yield v.message;
       for (const issue of exploration.issues) yield* issueLines(issue as ExploreIssue<AnyMachine>);

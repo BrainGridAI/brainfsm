@@ -541,3 +541,125 @@ describe("FSM-35 R3: an object with a locked constructor that is no object is no
     expect(result.coverage).toBe("complete");
   });
 });
+
+describe("FSM-35 R11: the error of verifyMachine with explore holds every violation and a capped message", () => {
+  it("FSM-35 AC14: 1,080 violations that name a 1,000,000-character state give the error, not a RangeError", () => {
+    const initial = "A".repeat(1_000_000);
+    const states: Record<string, Record<string, never>> = {};
+    for (let i = 0; i < 540; i++) states[`S${i}`] = {};
+    const machine = defineMachine({
+      name: "wide",
+      context: context<null>(),
+      events: { GO: null },
+      initial,
+      terminal: ["B"],
+      transitions: { [initial]: { GO: [{ to: "B" }] }, B: {}, ...states },
+    } as never);
+    let err: unknown;
+    try {
+      verifyMachine(machine, { explore: { start: [{ ctx: null }] } } as never);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MachineVerificationError);
+    const v = err as MachineVerificationError;
+    expect(v.violations.length).toBeGreaterThan(540);
+    expect(v.exploration).toBeDefined();
+    expect(v.message.length).toBeLessThanOrEqual(1_100_000);
+  });
+});
+
+describe("FSM-35 R14: the message reads only an own trace of an issue", () => {
+  it("FSM-35 AC14: a trace on Object.prototype does not reach a STATE_NEVER_REACHED line", () => {
+    const machine = defineMachine({
+      name: "t",
+      context: context<null>(),
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B", "C"],
+      transitions: { A: { GO: [{ to: "B" }] }, B: {}, C: {} },
+    });
+    Object.defineProperty(Object.prototype, "trace", { value: null, configurable: true });
+    let err: unknown;
+    try {
+      verifyMachine(machine, { explore: { start: [{ ctx: null }] } });
+    } catch (e) {
+      err = e;
+    } finally {
+      delete (Object.prototype as { trace?: unknown }).trace;
+    }
+    expect(err).toBeInstanceOf(MachineVerificationError);
+    expect((err as Error).message).toContain("STATE_NEVER_REACHED");
+  });
+});
+
+describe("FSM-35 R7: the copy that the explorer follows keeps the frozen state of the value", () => {
+  it("FSM-35 AC10: a guard that refuses a frozen context gives the DEADLOCK that replay shows", () => {
+    const machine = defineMachine({
+      name: "frozen",
+      context: context<{ n: number }>(),
+      events: { GO: null },
+      initial: "A",
+      terminal: ["C"],
+      transitions: {
+        A: { GO: [{ to: "B", update: () => Object.freeze({ n: 1 }) }] },
+        B: { GO: [{ to: "C", guard: ({ ctx }) => !Object.isFrozen(ctx) }] },
+        C: {},
+      },
+    });
+    const result = exploreMachine(machine, { start: [{ ctx: { n: 0 } }] });
+    expect(result.issues).toContainEqual(expect.objectContaining({ kind: "DEADLOCK", state: "B" }));
+  });
+});
+
+describe("FSM-35 R6: the encoder charges a key before it builds its escaped text", () => {
+  it("FSM-35 AC9: 2,000 levels with a 65,536-character sibling key escape fewer keys than levels", () => {
+    const key = "z".repeat(65_536);
+    let v: unknown = 0;
+    for (let i = 0; i < 2000; i++) v = { a: v, [key]: 0 };
+    const stringify = JSON.stringify;
+    let long = 0;
+    JSON.stringify = ((x: unknown, ...rest: never[]) => {
+      if (x === key) long++;
+      return stringify(x, ...rest);
+    }) as typeof JSON.stringify;
+    try {
+      expect(() => exploreMachine(goMachine(), { start: [{ ctx: v as never }] })).toThrow(
+        /passed 50000000 characters/,
+      );
+    } finally {
+      JSON.stringify = stringify;
+    }
+    expect(long).toBeGreaterThan(0);
+    expect(long).toBeLessThan(1000);
+  });
+});
+
+describe("FSM-35 R3: the explorer marks a native promise handled with no forwarded value", () => {
+  it("FSM-35 AC24: a resolved promise whose value has a throwing then getter gives no unhandled rejection", async () => {
+    const seen = await rejectionsOf(() => {
+      const x = {};
+      const p = Promise.resolve(x);
+      // biome-ignore lint/suspicious/noThenProperty: the value needs a then getter that throws
+      Object.defineProperty(x, "then", {
+        get() {
+          throw new Error("read then");
+        },
+      });
+      exploreMachine(goMachine(), { start: [{ ctx: { n: 0 } }], abstract: () => p as never });
+    });
+    expect(seen).toEqual([]);
+  });
+
+  it("FSM-35 AC24: a rejected promise whose constructor null is 17 prototypes up is handled", async () => {
+    const seen = await rejectionsOf(() => {
+      let proto: object = { constructor: null };
+      for (let i = 0; i < 16; i++) proto = Object.create(proto);
+      const p = Object.preventExtensions(
+        Object.setPrototypeOf(Promise.reject(new Error("deep")), proto),
+      );
+      exploreMachine(goMachine(), { start: [{ ctx: { n: 0 } }], abstract: () => p as never });
+    });
+    expect(seen).toEqual([]);
+  });
+});
