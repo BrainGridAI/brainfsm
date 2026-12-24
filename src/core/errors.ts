@@ -264,6 +264,20 @@ export class MachineVerificationError extends BrainFsmError<"MACHINE_VERIFICATIO
   /** Assigned by BrainFsmError constructor via `scope`. */
   declare readonly machineName: string;
   declare readonly violations: readonly GraphViolation[];
+  /**
+   * The exploration that `verifyMachine` ran with `explore`, or `undefined`. Read its issues with
+   * the `Exploration` type of the testing entrypoint.
+   */
+  declare readonly exploration?:
+    | {
+        readonly coverage: "complete" | "bounded";
+        readonly exact: boolean;
+        readonly configurations: number;
+        readonly probes: number;
+        readonly depth: number;
+        readonly issues: readonly { readonly kind: string }[];
+      }
+    | undefined;
   constructor(machineName: string, violations: readonly GraphViolation[]) {
     super(
       "MACHINE_VERIFICATION_FAILED",

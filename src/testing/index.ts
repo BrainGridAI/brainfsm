@@ -9,6 +9,7 @@ export {
 export {
   analyzeMachine,
   type MachineAnalysis,
+  type VerifyAndExploreOptions,
   type VerifyMachineOptions,
   verifyMachine,
 } from "./analyze.js";
@@ -20,4 +21,14 @@ export {
   scanCorrelatedMachines,
   scanCorrelatedMachinesInSource,
 } from "./correlate-scanner.js";
+export {
+  type Exploration,
+  type ExploreAllow,
+  type ExploreIssue,
+  type ExploreOptions,
+  type ExplorePoint,
+  type ExploreTrace,
+  exploreMachine,
+  type PayloadDomain,
+} from "./explore.js";
 export { type LexedSpan, type LexResult, lexTypeScriptNonCode } from "./lex.js";

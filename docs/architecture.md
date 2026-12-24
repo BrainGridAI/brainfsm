@@ -95,6 +95,27 @@ Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed cor
 3. **`SHADOWED_BRANCH`.** An unguarded branch wins every time on its `(state, event)` pair, so any branch after it never runs. The common case is a guarded retry branch placed after an unguarded fallback.
 4. **`UNUSED_EVENT`.** A declared event has `0` transitions.
 
+The graph check reads edges and never calls a guard, so it cannot see an order that a guard refuses in every context that reaches it. `exploreMachine` in the same entrypoint runs the real guards and updates over a sample domain: start contexts and payload samples you give. It keys each configuration on its state and a canonical form of its context (sorted keys, `-0` kept apart from `0`), keeps one parent link per configuration, and rebuilds a trace only for a defect it reports. A search that stops at `maxConfigurations` (default `10,000`) or `maxDepth` returns `coverage: "bounded"` with every defect it found, and reports no absence. The rules are in [docs/testing.md](./testing.md#explore-a-machine-over-sample-inputs-exploremachine).
+
+## How brainfsm tests itself
+
+This section is for contributors. The tests below check the library, not your machine.
+
+Beside the hand-written tests, the test suite generates machines with [fast-check](https://fast-check.dev), a devDependency that the published package does not use. `tests/unit/generated-machines.ts` draws a machine as data: `2` to `4` states, `1` to `3` events with or without a payload, own cells and `shared` blocks, and guards, updates and effects from closed tables. It also holds the reference: a plain scan of the branch lists in order, which never reads the compiled table.
+
+- `tests/unit/core-differential.test.ts` compares each `machine.transition` step with the reference: the rule or the reason, the next state, the next context and the effect order. It covers own and shared cells, a missing payload, guards that are all false, a guard that throws before an unguarded fallback, and an update that fails. It also checks that `replay` equals the steps one by one.
+- `tests/unit/explore-generated.test.ts` runs `exploreMachine` on the same machines. Every trace of every issue must replay to its issue, and every stuck configuration that a brute-force search of sequences up to `5` inputs finds must be a reported `DEADLOCK`.
+
+Each property runs `200` cases on a new seed. A failure prints the seed and the shrunk counterexample:
+
+```text
+Property failed after 1 tests
+{ seed: 1439920357, path: "0:0:0:0:0:0", endOnFailure: true }
+Counterexample: [{"states":2,"payloadEvents":[false],"terminal":[],"own":[],"shared":[]}]
+```
+
+To rerun that case, pass `{ seed, path }` from the output to the `fc.assert` call of the test.
+
 ## Why the Engine Runs on the Calling Thread
 
 1. **Pure V8 table lookup costs `13.84` ns (measured on `0.1.1`).** Crossing a Node N-API boundary with JS object and string marshaling costs an estimated tens to hundreds of nanoseconds before Rust runs one instruction (not measured here). Native `.node` binaries also cannot ship inside React `'use client'` or Edge bundles.
