@@ -344,7 +344,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         TransitionBranch: ["effects", "guard", "id", "to", "update"],
       },
       "runner/index": {
-        DispatchOptions: ["deferEffects", "isOwned", "payload"],
+        DispatchOptions: ["deferEffects", "isOwned", "logContext", "payload"],
         RunnerConfig: ["adapter", "effects", "logger", "maxAttempts"],
       },
       "testing/index": {

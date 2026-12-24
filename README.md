@@ -60,7 +60,7 @@ Apps that drive rows with `switch` statements, or with state libraries that keep
 - A slow worker finishes after a newer one took over, and overwrites its work. Pass `isOwned` and the runner checks ownership before every write, then stops the old worker with `OWNERSHIP_LOST`.
 - One transaction moves two rows. The second update fails, but the first row already sent its webhook. `deferEffects` holds logs and effects until the whole transaction commits.
 - A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both.
-- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`.
+- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`. To add fields that only the caller knows, such as the tenant or the request ID, pass `logContext` to one `dispatch` call.
 
 The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests/fixtures/production-machines.ts) pin each case. [Engine Architecture](./docs/architecture.md) and [Persistence Adapters](./docs/adapters.md) explain how each guarantee works.
 

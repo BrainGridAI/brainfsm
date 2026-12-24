@@ -1,0 +1,211 @@
+import { describe, expect, it } from "vitest";
+import { InvalidRunnerConfigError } from "../../src/runner/index.js";
+import {
+  type LogLine,
+  makeOrder,
+  orderRunner,
+  orderStore,
+  pending,
+  recordingLogger,
+} from "../support/order-runner.js";
+
+const KEY = "kernos:order-1";
+
+const committed = (lines: readonly LogLine[]) => {
+  const line = lines.find((l) => l.message.includes("Transition committed"));
+  if (!line) throw new Error("no Transition committed line");
+  return line.meta;
+};
+
+/** Expires `kernos:order-1` with `logContext`, and returns the committed line and the result. */
+const expireWith = async (
+  logContext: unknown,
+  machine = makeOrder(),
+): Promise<{ meta: Record<string, unknown>; ok: boolean }> => {
+  const store = orderStore({ [KEY]: pending("kernos", "order-1") });
+  const { lines, logger } = recordingLogger();
+  const runner = orderRunner(store, { logger, machine });
+  const res = await runner.dispatch(KEY, "EXPIRE", { logContext } as never);
+  return { meta: committed(lines), ok: res.ok };
+};
+
+const refusedBeforeLoad = async (logContext: unknown) => {
+  const store = orderStore({ [KEY]: pending("kernos", "order-1") });
+  const { logger } = recordingLogger();
+  const runner = orderRunner(store, { logger });
+  await expect(runner.dispatch(KEY, "EXPIRE", { logContext } as never)).rejects.toBeInstanceOf(
+    InvalidRunnerConfigError,
+  );
+  expect(store.loads(KEY)).toBe(0);
+};
+
+describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
+  it("FSM-39 AC2.1: an object of 40 string keys gives the first 32", async () => {
+    const big: Record<string, string> = {};
+    for (let i = 0; i < 40; i++) big[`k${i}`] = `v${i}`;
+    const { meta } = await expireWith(big);
+    for (let i = 0; i < 32; i++) expect(meta[`k${i}`]).toBe(`v${i}`);
+    for (let i = 32; i < 40; i++) expect(Object.hasOwn(meta, `k${i}`)).toBe(false);
+  });
+
+  it("FSM-39 AC2.2: a nested object, a function, NaN and a bigint are dropped", async () => {
+    const { meta } = await expireWith({ nested: { a: 1 }, fn: () => 1, n: Number.NaN, big: 1n });
+    for (const k of ["nested", "fn", "n", "big"]) expect(Object.hasOwn(meta, k)).toBe(false);
+  });
+
+  it("FSM-39 AC2.3: a throwing getter is isolated and the dispatch commits", async () => {
+    const value = {
+      ok: "a",
+      get bad(): string {
+        throw new Error("getter");
+      },
+    };
+    const { meta, ok } = await expireWith(value);
+    expect(ok).toBe(true);
+    expect(meta.ok).toBe("a");
+    expect(Object.hasOwn(meta, "bad")).toBe(false);
+  });
+
+  it("FSM-39 AC2.4: __proto__, an Object.prototype name and a non-ASCII key are dropped", async () => {
+    const value = JSON.parse('{"__proto__": "x", "toString": "y", "ten\\u0430nt": "cyrillic a"}');
+    const { meta } = await expireWith(value);
+    expect(Object.values(meta)).not.toContain("x");
+    expect(Object.values(meta)).not.toContain("y");
+    expect(Object.values(meta)).not.toContain("cyrillic a");
+  });
+
+  it("FSM-39 AC2.5: null is refused before the row is read", async () => {
+    await refusedBeforeLoad(null);
+  });
+
+  it("FSM-39 AC2.6: an array is refused before the row is read", async () => {
+    await refusedBeforeLoad(["a"]);
+  });
+
+  it("FSM-39 AC2.7: a string is refused before the row is read", async () => {
+    await refusedBeforeLoad("tenant");
+  });
+
+  it("FSM-39 AC2.8: a change of the caller's object after dispatch starts changes no line", async () => {
+    const store = orderStore({ [KEY]: pending("kernos", "order-1") });
+    const { lines, logger } = recordingLogger();
+    const runner = orderRunner(store, { logger });
+    const host: Record<string, string> = { requestId: "r-1" };
+    const done = runner.dispatch(KEY, "EXPIRE", { logContext: host });
+    host.requestId = "r-2";
+    host.added = "late";
+    await done;
+    expect(committed(lines).requestId).toBe("r-1");
+    expect(Object.hasOwn(committed(lines), "added")).toBe(false);
+  });
+
+  it("FSM-39 AC2.9: a value has no control character", async () => {
+    const { meta } = await expireWith({ requestId: "line\nbreak" });
+    expect(meta.requestId).toBe("line break");
+  });
+
+  it("FSM-39 AC2.10: a key that names a runner field once cleaned is dropped", async () => {
+    const { meta } = await expireWith({ "from\n": "x", " rule": "y" });
+    expect(meta.from).toBe("PENDING");
+    expect(meta.rule).toBe("PENDING:EXPIRE:0");
+    expect(Object.values(meta)).not.toContain("x");
+    expect(Object.values(meta)).not.toContain("y");
+  });
+
+  it("FSM-39 AC2.11: an empty or whitespace-only key is dropped", async () => {
+    const { meta } = await expireWith({ "": "x", "  ": "y" });
+    expect(Object.values(meta)).not.toContain("x");
+    expect(Object.values(meta)).not.toContain("y");
+  });
+
+  it("FSM-39 AC2.12: a host field keeps its cleaned name over a correlate field that cleans to it", async () => {
+    const { meta } = await expireWith(
+      { "request id": "host" },
+      makeOrder(() => ({ "request\nid": "ctx" })),
+    );
+    expect(meta["request id"]).toBe("host");
+    expect(meta["request id#2"]).toBe("ctx");
+  });
+
+  it("FSM-39 AC2.13: a suffixed host name is never taken by a correlate field", async () => {
+    const { meta } = await expireWith(
+      { "a b#2": "host" },
+      makeOrder(() => ({ "a\nb": "c1", "a b": "c2" })),
+    );
+    expect(meta["a b#2"]).toBe("host");
+    expect(Object.values(meta)).toContain("c1");
+    expect(Object.values(meta)).toContain("c2");
+  });
+
+  it("FSM-39 AC2.14: a Map is refused before the row is read", async () => {
+    await refusedBeforeLoad(new Map([["a", 1]]));
+  });
+
+  it("FSM-39 AC2.15: a proxy whose ownKeys trap throws gives no field, and the dispatch commits", async () => {
+    const hostile = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error("trap");
+        },
+      },
+    );
+    const { meta, ok } = await expireWith(hostile);
+    expect(ok).toBe(true);
+    expect(Object.keys(meta).sort()).toEqual(
+      [
+        "attempts",
+        "effects",
+        "event",
+        "from",
+        "machineName",
+        "orderId",
+        "rule",
+        "tenantId",
+        "to",
+      ].sort(),
+    );
+  });
+
+  it("FSM-39 R1: with no logger the runner reads no more than the type of logContext", async () => {
+    let read = 0;
+    const spy = new Proxy(
+      { organizationId: "kernos" },
+      {
+        ownKeys(target) {
+          read += 1;
+          return Reflect.ownKeys(target);
+        },
+        getOwnPropertyDescriptor(target, k) {
+          read += 1;
+          return Reflect.getOwnPropertyDescriptor(target, k);
+        },
+      },
+    );
+    const store = orderStore({ [KEY]: pending("kernos", "order-1") });
+    const runner = orderRunner(store);
+    const res = await runner.dispatch(KEY, "EXPIRE", { logContext: spy });
+    expect(res.ok).toBe(true);
+    expect(read).toBe(0);
+    await expect(
+      orderRunner(orderStore({})).dispatch(KEY, "EXPIRE", { logContext: null as never }),
+    ).rejects.toBeInstanceOf(InvalidRunnerConfigError);
+  });
+
+  it("FSM-39 R1: protected keys are kept from logContext", async () => {
+    const { meta } = await expireWith({
+      organizationId: "kernos",
+      userId: "u-1",
+      requestId: "r-1",
+      level: "x",
+      message: "m",
+    });
+    expect(meta).toMatchObject({
+      organizationId: "kernos",
+      userId: "u-1",
+      requestId: "r-1",
+      level: "x",
+      message: "m",
+    });
+  });
+});

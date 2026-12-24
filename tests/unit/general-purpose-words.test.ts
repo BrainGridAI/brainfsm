@@ -50,6 +50,9 @@ const GUARDED_FILES = [
   "tests/unit/workflow-receipt-keys.test.ts",
   "tests/support/runner-diagnostics-calls.ts",
   "tests/unit/package-and-docs.test.ts",
+  "tests/support/order-runner.ts",
+  "tests/unit/runner-log-context.test.ts",
+  "tests/integration/runner-log-context.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
