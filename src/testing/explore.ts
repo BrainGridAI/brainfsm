@@ -299,16 +299,34 @@ const PROMISE_THEN = Promise.prototype.then;
 /**
  * Marks a native promise handled, so its rejection cannot end the process. The check is the
  * brand check of `then`, so a promise with a changed prototype is found, and an object that only
- * inherits `Promise.prototype` is not a promise.
+ * inherits `Promise.prototype` is not a promise. `then` reads `constructor` after its brand check,
+ * so an own `constructor` of `Promise` stands in while it attaches, and the old one comes back.
  */
 const handlePromise = (v: unknown): boolean => {
   if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
+  const own = gpd(v, "constructor");
+  let set = false;
+  try {
+    Object.defineProperty(v, "constructor", {
+      value: Promise,
+      configurable: true,
+      writable: true,
+    });
+    set = true;
+  } catch {
+    // A value that takes no stand-in: `then` reads its own `constructor`.
+  }
   try {
     PROMISE_THEN.call(v, undefined, ignore);
     return true;
   } catch {
     // Not a native promise: it is checked as data.
     return false;
+  } finally {
+    if (set) {
+      if (own) Object.defineProperty(v, "constructor", own);
+      else delete (v as { constructor?: unknown }).constructor;
+    }
   }
 };
 
@@ -630,8 +648,11 @@ export function explore<M extends AnyMachine>(
   /** The outcome of a probe as one string, for the stability check. */
   const outcomeOf = (res: TransitionResult<string, string, string, unknown>): string => {
     if (!res.ok) {
+      // Only own fields: a failure that has no rule or refused list reads none from a prototype.
       const r = res as { reason: string; rule?: string; refused?: readonly string[] };
-      return `${r.reason} ${r.rule ?? ""} ${(r.refused ?? []).join(",")}`;
+      const rule = hasOwn(r, "rule") ? r.rule : "";
+      const refused = hasOwn(r, "refused") ? (r.refused as readonly string[]) : [];
+      return `${r.reason} ${rule} ${refused.join(",")}`;
     }
     if (!hasOwn(res, "nextCtx")) return `ok ${res.to} ${res.rule}`;
     const k = encode(res.nextCtx, "nextCtx");
@@ -651,7 +672,8 @@ export function explore<M extends AnyMachine>(
       probes++;
       const ctxBefore = formOf(ctx);
       const payloadBefore = input.payload === undefined ? "" : formOf(input.payload);
-      let res = probe(state, input.event, ctx, input.payload);
+      const res = probe(state, input.event, ctx, input.payload);
+      let unstable = false;
       const touched: readonly string[] = res.ok
         ? [res.rule]
         : res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT"
@@ -688,11 +710,18 @@ export function explore<M extends AnyMachine>(
               trace: traceOf(head, i),
             }),
           );
-          // Go on with the first outcome: later probes of this rule run one time. A guard that
-          // changes its answer can hide a configuration, so the search cannot show an absence.
+          // A guard that changes its answer can hide a configuration, so the search cannot show
+          // an absence. Later probes of this rule run one time.
           bounded = true;
+          unstable = true;
         }
-        if (moved) res = probe(state, input.event, ctx, input.payload);
+      }
+      if (unstable && res.ok) {
+        // The second run may have changed the object the first returned: follow neither, so no
+        // issue comes from an outcome the search cannot name.
+        enabled = true;
+        fired.add(res.rule);
+        continue;
       }
       if (res.ok) {
         enabled = true;

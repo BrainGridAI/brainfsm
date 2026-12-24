@@ -356,7 +356,7 @@ export function verifyMachine<M extends AnyMachine>(
   if (lines.length > 0) {
     const err = new MachineVerificationError(analysis.machineName, analysis.violations);
     Object.defineProperty(err, "message", {
-      value: `[${analysis.machineName}] ${lines.join("\n")}`,
+      value: `[${oneLine(String(analysis.machineName))}] ${lines.join("\n")}`,
       configurable: true,
       writable: true,
     });

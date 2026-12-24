@@ -1,5 +1,5 @@
 /**
- * FSM-35: reproductions of the second set of explorer defects, one per mechanism.
+ * FSM-35: reproductions of the second and third sets of explorer defects, one per mechanism.
  */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -165,5 +165,108 @@ describe("FSM-35 R9: the doc comment names the class the call throws", () => {
     expect(source).not.toContain(
       "@throws TypeError when the machine was not made by `defineMachine`",
     );
+  });
+});
+
+describe("FSM-35 R7: no issue comes from the second run of an unstable probe", () => {
+  it("FSM-35 AC10: an update that changes its shared result gives UNSTABLE and no INVARIANT from n=2", () => {
+    const out = { n: 0 };
+    const machine = goMachine(() => {
+      out.n++;
+      return out;
+    });
+    const result = exploreMachine(machine, {
+      start: [{ ctx: { n: 0 } }],
+      invariants: { "one step": ({ state, ctx }) => state === "A" || ctx.n === 1 },
+    });
+    expect(result.issues.map((i) => i.kind)).toEqual(["UNSTABLE"]);
+    expect(result.coverage).toBe("bounded");
+  });
+});
+
+describe("FSM-35 R13: a promise with a bad constructor is still handled", () => {
+  it.each([
+    [
+      "a prototype whose constructor is null",
+      () => Object.setPrototypeOf(Promise.reject(new Error("oops")), { constructor: null }),
+    ],
+    [
+      "an own constructor 0",
+      () => Object.assign(Promise.reject(new Error("oops")), { constructor: 0 }),
+    ],
+  ])("FSM-35 AC24: a rejected promise with %s from abstract is handled and not plain", async (_name, make) => {
+    let result: ReturnType<typeof exploreMachine> | undefined;
+    let made: unknown;
+    const seen = await rejectionsOf(() => {
+      result = exploreMachine(goMachine(), {
+        start: [{ ctx: { n: 0 } }],
+        abstract: () => {
+          made = make();
+          return made;
+        },
+      });
+    });
+    expect(seen).toEqual([]);
+    expect(result?.issues).toContainEqual(
+      expect.objectContaining({ kind: "CONTEXT_NOT_PLAIN", path: "abstract" }),
+    );
+    // The stand-in constructor is gone again.
+    expect(Object.hasOwn(made as object, "constructor")).toBe(_name === "an own constructor 0");
+  });
+});
+
+describe("FSM-35 R7: the stability check reads only own fields of a failure", () => {
+  it.each([
+    [
+      "refused",
+      "a guard that throws",
+      (): boolean => {
+        throw new Error("down");
+      },
+    ],
+    ["rule", "a guard that returns false", (): boolean => false],
+  ] as const)("FSM-35 AC10: an inherited %s does not change %s", (key, _what, guard) => {
+    const machine = defineMachine({
+      name: "m",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", guard }] }, B: {} },
+    });
+    let getterRuns = 0;
+    let result: ReturnType<typeof exploreMachine> | undefined;
+    Object.defineProperty(Object.prototype, key, {
+      configurable: true,
+      get() {
+        getterRuns++;
+        return "none";
+      },
+    });
+    try {
+      result = exploreMachine(machine, { start: [{ ctx: {} }] });
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)[key];
+    }
+    expect(getterRuns).toBe(0);
+    expect(result?.issues[0]?.kind).toBe(key === "refused" ? "FAULT" : "DEADLOCK");
+  });
+});
+
+describe("FSM-35 R11: the machine name stays on the first line", () => {
+  it("FSM-35 AC14: a machine name with a line break is escaped in the message prefix", () => {
+    const machine = defineMachine({
+      name: "bad\nname",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", guard: () => false }] }, B: {} },
+    });
+    let message = "";
+    try {
+      verifyMachine(machine, { explore: { start: [{ ctx: {} }] } });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message.startsWith("[bad\\nname] DEADLOCK")).toBe(true);
   });
 });

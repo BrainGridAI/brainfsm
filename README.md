@@ -448,7 +448,7 @@ The functions most apps call:
 | `machine.transition`, `can`, `validEvents`, `assert` | `@braingrid/brainfsm` | Pure checks. They never log and never touch the database. |
 | `createRunner` | `@braingrid/brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
 | `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. With `explore`, also on each defect `exploreMachine` finds. |
-| `exploreMachine` | `@braingrid/brainfsm/testing` | Runs the real guards and updates over sample inputs and names each deadlock, fault, broken invariant, rule never fired and state never reached, with a trace `replay` reproduces. |
+| `exploreMachine` | `@braingrid/brainfsm/testing` | Runs the real guards and updates over sample inputs and names each deadlock, fault, broken invariant, rule never fired and state never reached. Each deadlock, fault and broken invariant comes with a trace that `replay` reproduces. |
 | `assertCorrelatedMachines` | `@braingrid/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
 | `toMermaid` | `@braingrid/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
 | `replay` | `@braingrid/brainfsm/flow` | Folds stored events through a machine with no effect, and names the first refusal. |
