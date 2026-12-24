@@ -180,6 +180,23 @@ describe("FSM-39 R2: the set-based move moves, skips and reports the right rows"
     expectLogsAfterCommit(logs, ["o1", "o2"]);
   });
 
+  it("FSM-39 AC4.5: the update matches each row to its own version, never to the version of another row", () => {
+    const { store, notified, logs, run } = sweep(
+      [due("o1", "PENDING", 1), due("o2", "PENDING", 7)],
+      (s) => ({
+        // Another writer moves o1 to version 7: the version of o2, but not the one o1 was read at.
+        beforeWrite: () => s.set({ ...due("o1", "PENDING", 1), version: 7 }),
+      }),
+    );
+    const res = run();
+    expect(res).toEqual({ moved: ["o2"], refused: [] });
+    expect(store.read("kernos", "o1")).toMatchObject({ status: "PENDING", version: 7 });
+    expect(store.read("kernos", "o2")).toMatchObject({ status: "EXPIRED", version: 8 });
+    expect(notified).toEqual(["o2"]);
+    expectLogsAfterCommit(logs, ["o2"]);
+    expectUntouched(store);
+  });
+
   it("FSM-39 AC4.7: another writer changes the context of o2 and adds 1 to its version: only o1 moves", () => {
     const { store, notified, logs, run } = sweep(
       [due("o1", "PENDING"), due("o2", "PENDING")],

@@ -230,8 +230,12 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
 
   it("FSM-39 AC8: a current snapshot still needs no reload", async () => {
     const store = losingStore(moveTo("CONFIRMED"), false);
-    const res = await orderRunner(store).dispatch(KEY, "EXPIRE");
+    const obs = observed(store);
+    const res = await obs.runner.dispatch(KEY, "EXPIRE");
     expect(res).toMatchObject({ ok: false, reason: "CONFLICT", attempts: 1 });
+    obs.expectNoCommit();
     expect(store.loads(KEY)).toBe(1);
+    expect(store.writes(KEY)).toBe(1);
+    expectRivalUntouched(store);
   });
 });
