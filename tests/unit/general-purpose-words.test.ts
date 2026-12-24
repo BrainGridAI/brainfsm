@@ -99,6 +99,7 @@ const PACKAGE_NAME_FILES = [
   "tests/unit/package-and-docs.test.ts",
   "changelog/entries/2026-12-24-01-explore-a-machine.ts",
   "docs/examples/payment-explore.ts",
+  "docs/examples/payment-generated.ts",
 ];
 
 /** The package tests: they install the package under its scope and probe the host-package check. */

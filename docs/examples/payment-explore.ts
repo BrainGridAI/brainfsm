@@ -32,7 +32,7 @@ export const clean = exploreMachine(paymentMachine, domain);
 
 // #region explore guarded
 /** The payment machine with one more guard: a capture needs fewer than 2 declines. */
-const guardedPayment = defineMachine({
+export const guardedPayment = defineMachine({
   name: "payment",
   context: context<Payment>(),
   events: { AUTHORIZE: payload<{ amount: number }>(), DECLINE: null, CAPTURE: null, TIMEOUT: null },

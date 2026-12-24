@@ -24,5 +24,9 @@ export default {
       title: "A write-once machine with no events",
       body: "`defineMachine` accepts `events: {}` when the machine has one state that is both `initial` and `terminal`, such as an uploaded file stored as processed. The verifier passes it, `exploreMachine` reports one configuration and no issue, `validEvents` returns `[]`, `can` returns `false`, and a runner refuses every `dispatch` as for an undeclared event. Any other machine with no events is still refused: a second state, or an initial state that is not terminal, throws `empty events`.",
     },
+    {
+      title: "Generate the inputs of your own tests with fast-check",
+      body: "The testing guide shows how to generate events, payloads and start rows with fast-check in the tests of your app, and run each case through `replay` or `exploreMachine`. When a property fails, fast-check shrinks it to a smaller counterexample, such as the three events that leave a payment unable to capture. brainfsm adds no API for this and does not depend on fast-check. The worked example runs in the test suite.",
+    },
   ],
 } satisfies ChangelogEntry;

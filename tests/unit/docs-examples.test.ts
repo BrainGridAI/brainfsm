@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -533,6 +533,56 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
         "   2. DECLINE\n" +
         '   3. AUTHORIZE {"amount":1}',
     );
+  });
+});
+
+/** The generated-input recipe of docs/testing.md: fast-check in the app's own tests (FSM-39 R8). */
+const GENERATED_FILE = "docs/examples/payment-generated.ts";
+const GENERATED_EXAMPLES = [
+  "generate events",
+  "shrink a stuck payment",
+  "generate the explorer's inputs",
+] as const;
+
+describe("FSM-39 R8: the fast-check recipe in the docs equals its source and gives the stated result", async () => {
+  const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+  // The import runs the two passing properties: a counterexample would reject it.
+  const ex = await import("../../docs/examples/payment-generated.js");
+
+  it("FSM-39 AC11.1: each block of the recipe equals its one region, and the docs link the file", () => {
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(compareExamples(source, testingDocs, GENERATED_EXAMPLES)).toEqual([]);
+    expect(testingDocs).toContain("(./examples/payment-generated.ts)");
+    expect(testingDocs).toContain("`pnpm add -D fast-check`");
+  });
+
+  it("FSM-39 AC11.2: fast-check shrinks the stuck payment to the three events the docs show", () => {
+    expect(ex.shrunk).toContain("Property failed after 720 tests");
+    expect(ex.shrunk).toContain(
+      'Counterexample: [[{"event":"DECLINE"},{"event":"DECLINE"},{"event":"AUTHORIZE","payload":{"amount":1}}]]',
+    );
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(source).toContain("// shrunk: Property failed after 720 tests (seed 42)");
+  });
+
+  it("FSM-39 AC11.3: the recipe adds no API and no runtime dependency: only the example imports fast-check", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
+    expect(Object.keys(pkg.peerDependencies ?? {})).not.toContain("fast-check");
+    expect(pkg.devDependencies?.["fast-check"]).toBeDefined();
+    const inSrc = (dir: string): string[] =>
+      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((d) =>
+        d.isDirectory()
+          ? inSrc(join(dir, d.name))
+          : readFileSync(join(ROOT, dir, d.name), "utf8").includes("fast-check")
+            ? [join(dir, d.name)]
+            : [],
+      );
+    expect(inSrc("src")).toEqual([]);
   });
 });
 

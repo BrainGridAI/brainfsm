@@ -11,6 +11,8 @@ write with `transitionAll`, with effects and logs only for the rows that moved (
 `analyzeMachine`, `verifyMachine` and `exploreMachine` accept states that are valid places to stop
 while they keep their outgoing edges (J3); and a lost write with no `current` snapshot reports
 `NOT_FOUND`, `OWNERSHIP_LOST` or `CONFLICT` from one reload, also at `maxAttempts: 1` (J4).
+Added mid-run: a machine with no events for a write-once status (J5), and a docs recipe that
+generates the inputs of the developer's own tests with fast-check (J6).
 `brainfsm` stays a general-purpose library with no knowledge of any one host. The code lands in
 `dev`; the npm release of `0.4.0` waits for the owner.
 
@@ -29,7 +31,7 @@ design below, and no `new:` UI entry exists.
 
 | Actor | Test login | Jobs in this plan |
 |---|---|---|
-| Application Developer | none (the npm package in a test) | J2 Move many rows in one write · J3 Mark settled states · J4 Classify a lost write · J5 Store a write-once status |
+| Application Developer | none (the npm package in a test) | J2 Move many rows in one write · J3 Mark settled states · J4 Classify a lost write · J5 Store a write-once status · J6 Battle-test a machine with generated inputs |
 | Quality and Operations Engineer | none (runner log records in a test) | J1 Tag the logs of one dispatch |
 
 Starting state of every scenario: the machine `order`. Its states are `PENDING` (initial),
@@ -50,6 +52,7 @@ isolation. A `Given` replaces the part it names.
 | J3 Mark settled states | no change | no change | `settled` on `analyzeMachine`, `verifyMachine`, `exploreMachine` · AC5, AC6, AC7 |
 | J4 Classify a lost write | no change | one reload after a lost write with no `current` · AC8 | no change |
 | J5 Store a write-once status | `defineMachine` with `events: {}` · AC10 | every `dispatch` refused · AC10 | `verifyMachine`, `analyzeMachine`, `exploreMachine` pass it · AC10 |
+| J6 Battle-test a machine with generated inputs | `replay` in a docs recipe · AC11 | no change | `exploreMachine` in a docs recipe · AC11 |
 
 ## Quality and Operations Engineer
 
@@ -387,6 +390,42 @@ Scenario Outline: A write-once machine with no events
 events and any other shape; each pure call, the runner, the three verifier calls, the types, the
 docs example and the changelog. Out: none.
 
+### J6 Battle-test a machine with generated inputs
+
+Added mid-run: bypassed plan review (D9). When I test my own machine, I want fast-check to
+generate the events, the payloads and the start rows, and `replay` or `exploreMachine` to run
+each case, so a defect that my listed samples miss shows up as a small counterexample.
+
+#### R8 Document generated inputs with fast-check
+
+`docs/testing.md` must hold a recipe with a worked example that the test suite runs: generated
+histories of events and payloads replayed through `replay`; a failing property that fast-check
+shrinks, with a fixed seed, to the counterexample the docs print; and generated `exploreMachine`
+domains (payload samples and start rows) that must explore complete, exact and clean. Each docs
+block must equal its region of the example. The docs must say that a generated case is still a
+sample. brainfsm must add no API, no runtime or peer dependency and no core bytes; fast-check
+stays a development dependency, and no file of `src/` names it. The example is in a general
+domain (a payment).
+
+```gherkin
+@AC11 @unit @core @tooling
+Scenario Outline: The fast-check recipe runs as the docs show
+  Given the worked example docs/examples/payment-generated.ts and the section of docs/testing.md
+  When the test suite runs <part>
+  Then <result>
+
+  Examples:
+    | part                                              | result                                                                 |
+    | the three docs blocks                             | each equals its region, and the docs link the file                     |
+    | the property on the guarded payment, seed 42       | fast-check shrinks it to DECLINE, DECLINE, AUTHORIZE with amount 1      |
+    | the generated histories and explorer domains      | each property passes, each search complete and exact with no issue     |
+    | package.json and src/                             | no runtime or peer dependency on fast-check, and no src file names it  |
+```
+
+**Scope:** the recipe section, its worked example, its three blocks, the changelog item and the
+package rules. Out: a helper in `@braingrid/brainfsm/testing` that turns arbitraries into
+explorer inputs (its own plan, after this pull request lands) (D9).
+
 ## Always
 
 #### R6 Keep the package rules
@@ -435,6 +474,8 @@ A second entry (improvement, behavior change):
 - `docs/testing.md`: `settled` beside `allowUnreachable`, and on `exploreMachine`.
 - `docs/architecture.md`: the log merge order (correlate, then logContext, then runner fields).
 - `README.md`: one line each for `logContext` and `settled` where the options are listed.
+- `docs/testing.md`: the fast-check recipe of R8 and its worked example
+  `docs/examples/payment-generated.ts`; the feature entry gains one item for it.
 
 ## Constraints
 
@@ -475,6 +516,10 @@ A second entry (improvement, behavior change):
   only with one state that is initial and terminal. Decided: the owner, through the coordinator,
   "One more small general feature for this 0.4.0 PR, within Nico's go"; plan change DR16 with
   the Codex advisor.
+- **D9** (made): add the fast-check recipe (J6, R8, AC11) to this pull request as docs only:
+  no new API, no runtime dependency and no core bytes. Decided: the owner, through the
+  coordinator, "Let's add both"; the helper in `/testing` is its own plan after this pull
+  request lands. Codex: sound and within scope.
 - **D5** (made): no release and no npm publish in this work. Decided: the owner, "the npm release
   of 0.4.0 waits for Nico".
 
@@ -597,12 +642,12 @@ is a later version pull request with the owner's approval.
 
 ### Files
 
-modify: `src/runner/index.ts`, `src/testing/analyze.ts`, `src/testing/explore.ts`,
+modify: `docs/examples/payment-explore.ts`, `src/runner/index.ts`, `src/testing/analyze.ts`, `src/testing/explore.ts`,
 `docs/api.md`, `docs/adapters.md`, `docs/testing.md`, `docs/architecture.md`, `README.md`,
 `tests/unit/docs-examples.test.ts`, `tests/unit/testing-and-mermaid.test.ts`,
 `tests/unit/package-surface.test.ts`, `tests/unit/general-purpose-words.test.ts`
 
-create: `docs/examples/upload-write-once.ts`, `tests/unit/write-once-machine.test.ts`,
+create: `docs/examples/payment-generated.ts`, `docs/examples/upload-write-once.ts`, `tests/unit/write-once-machine.test.ts`,
 `docs/examples/order-expire-many.ts`, `tests/unit/runner-log-context.test.ts`,
 `tests/integration/runner-log-context.test.ts`, `tests/integration/runner-lost-write-reload.test.ts`,
 `tests/unit/flow-expire-many.test.ts`, `tests/unit/testing-settled.test.ts`,
@@ -617,7 +662,7 @@ create: `docs/examples/upload-write-once.ts`, `tests/unit/write-once-machine.tes
   dispatches → AC3 · stale write and race → AC4, AC8 · partial failure of a set move → AC4 · empty
   set → AC4 · malformed settled → AC6 · reload throws → AC8 · other tenant → AC3, AC4.
 - Plan review: P36 → R1 · P37 → R2 · P38 → R2 · P39 → R2 · P40 → R4 · P41 → R6 · P42 → R6 · B11 → R2 · B12 → R4 · B13 → R4 · P26 → AC2 · P27 → R1 · P28 → R2 · P29 → AC4 · P6 → AC4 · P8 → D6 · P30 → R2 · P31 → R4 · P32 → R4 · P33 → Planner's call · P34 → R5 · P35 → R5 · P23 → R6 · B7 → R2 · B8 → R4 · B9 → R4 · B10 → R4 · P1 → R1 · P2 → R1 · P3 → AC2 · P4 → R1 · P5 → Planner's call · P7 → R2 · P9 → AC4 · P10 → AC4 · P11 → Planner's call · P12 → R3 · P13 → AC5 · P14 → R3 · P15 → AC7 · P16 → R4 · P17 → R4 · P18 → R4 · P19 → R4 · P20 → not a problem (Replace or coexist now says only a runner with no isOwned makes the extra load) · P21 → R5 · P22 → D4 · P24 → AC5 · P25 → R6 · B1 → Planner's call · B2 → Planner's call · B3 → Planner's call · B4 → Planner's call · B5 → Planner's call · B6 → R5
-- Children: FSM-40, FSM-41, FSM-42, FSM-43, FSM-45 (see Tree).
+- Children: FSM-40, FSM-41, FSM-42, FSM-43, FSM-45, FSM-47 (see Tree).
 - Approval: "Go for all this build non stop" (Nico, through the coordinator).
 
 ## Tree
@@ -629,7 +674,8 @@ create: `docs/examples/upload-write-once.ts`, `tests/unit/write-once-machine.tes
 | FSM-42 | A developer can move many rows in one SQL write by a tested recipe | AC4 | FSM-41 |
 | FSM-43 | A developer can mark states as valid ends that keep their edges | AC5, AC6, AC7, AC9 | FSM-40, FSM-42, and #37 merged into `dev` for AC7 |
 | FSM-45 | A developer can store a write-once status with a machine that has no events (added mid-run: bypassed plan review) | AC10 | #37 merged into `dev` for its explore case |
+| FSM-47 | A developer can battle-test a machine with inputs that fast-check generates (added mid-run: bypassed plan review) | AC11 | none |
 
-Scenario → child: AC1 to AC3 → FSM-40 · AC8 → FSM-41 · AC4 → FSM-42 · AC5 to AC7, AC9 → FSM-43 · AC10 → FSM-45.
+Scenario → child: AC1 to AC3 → FSM-40 · AC8 → FSM-41 · AC4 → FSM-42 · AC5 to AC7, AC9 → FSM-43 · AC10 → FSM-45 · AC11 → FSM-47.
 The improvement changelog entry lands on FSM-41, the feature entry on FSM-43. Bodies:
 `.context/bodies/c1.md` to `c4.md`, tree `.context/tree-FSM-39.json`.
