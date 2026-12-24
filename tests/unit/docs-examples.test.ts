@@ -565,7 +565,18 @@ describe("FSM-39 R8: the fast-check recipe in the docs equals its source and giv
     expect(source).toContain("// shrunk: Property failed after 720 tests (seed 42)");
   });
 
-  it("FSM-39 AC11.3: the recipe adds no API and no runtime dependency: only the example imports fast-check", () => {
+  it("FSM-39 AC11.3: the generated histories and explorer domains pass, each search complete and exact", () => {
+    // The import above ran both properties and would have rejected on a counterexample.
+    expect(ex.shrunk).not.toBe("");
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(source).toContain("{ numRuns: 500, seed: 42 }");
+    expect(source).toContain(
+      'return result.coverage === "complete" && result.exact && result.issues.length === 0;',
+    );
+    expect(source).toContain("{ numRuns: 50, seed: 42 }");
+  });
+
+  it("FSM-39 AC11.4: the recipe adds no API and no runtime dependency: only the example imports fast-check", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
