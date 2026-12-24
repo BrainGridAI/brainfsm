@@ -189,11 +189,19 @@ export function defineMachine<
       if (!isObj(m)) throw inv(k);
       return [m, Object.keys(m) as K[]];
     };
-    // An empty events map is allowed only for a write-once machine (checked below).
+    // An empty events map is allowed only for a write-once machine (checked next).
     const [rawEvents, eventList] = reqMap<Event>("events");
     const [rawTransitions, stateList] = reqMap<State>("transitions");
-    // A write-once machine: no events and one state, the initial one (terminal, checked below).
-    if (!eventList.length && (stateList.length !== 1 || own(config, "initial") !== stateList[0])) {
+    // A write-once machine: no events and one state, which is the initial one and the one terminal
+    // state. Checked first, so every other machine with no events throws empty events. The loose
+    // compare turns a terminal list into its string: ["S"] matches "S", ["S", "X"] does not.
+    if (
+      !eventList.length &&
+      (stateList.length !== 1 ||
+        own(config, "initial") !== stateList[0] ||
+        // biome-ignore lint/suspicious/noDoubleEquals: the loose compare is the cheap list check
+        own(config, "terminal") != stateList[0])
+    ) {
       throw fail("empty events");
     }
     if (!stateList.length) throw fail("empty transitions");
@@ -237,7 +245,6 @@ export function defineMachine<
     };
     const terminalSet = new Set<string>();
     for (const term of optArr("terminal")) terminalSet.add(reqState(term, "terminal"));
-    if (!eventList.length && !terminalSet.has(initialState)) throw fail("empty events");
 
     const E = eventList.length;
     const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];
