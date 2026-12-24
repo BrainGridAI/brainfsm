@@ -683,6 +683,7 @@ export function explore<M extends AnyMachine>(
       const payloadBefore = input.payload === undefined ? "" : formOf(input.payload);
       const res = probe(state, input.event, ctx, input.payload);
       let unstable = false;
+      let first = "";
       const touched: readonly string[] = res.ok
         ? [res.rule]
         : res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT"
@@ -703,7 +704,7 @@ export function explore<M extends AnyMachine>(
         const ctxAfter = formOf(ctx);
         const payloadAfter = input.payload === undefined ? "" : formOf(input.payload);
         // Encode the first outcome now: the second run can change an object the first returned.
-        const first = outcomeOf(res);
+        first = outcomeOf(res);
         const again = probe(state, input.event, ctx, input.payload);
         // A context or a payload that a probe changed is a guard or an update that is not pure.
         const moved =
@@ -725,9 +726,10 @@ export function explore<M extends AnyMachine>(
           unstable = true;
         }
       }
-      if (unstable && res.ok) {
-        // The second run may have changed the object the first returned: follow neither, so no
-        // issue comes from an outcome the search cannot name.
+      if (unstable && res.ok && outcomeOf(res) !== first) {
+        // The second run changed the object the first returned, so the first outcome is gone:
+        // follow neither, so no issue comes from an outcome the search cannot name. A first
+        // outcome that is still as it was is followed.
         enabled = true;
         fired.add(res.rule);
         continue;

@@ -184,6 +184,37 @@ describe("FSM-35 R7: no issue comes from the second run of an unstable probe", (
   });
 });
 
+describe("FSM-35 R7: the first success of an unstable probe is followed", () => {
+  it("FSM-35 AC10: a guard true on its first call only reaches B and reports its INVARIANT", () => {
+    let calls = 0;
+    const machine = defineMachine({
+      name: "go",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", guard: () => ++calls === 1 }] }, B: {} },
+    });
+    const result = exploreMachine(machine, {
+      start: [{ ctx: {} }],
+      invariants: { "not in B": ({ state }) => state !== "B" },
+    });
+    expect(result.configurations).toBe(2);
+    expect(result.issues.map((i) => i.kind).sort()).toEqual(["INVARIANT", "UNSTABLE"]);
+    expect(result.issues.find((i) => i.kind === "INVARIANT")).toMatchObject({ state: "B" });
+  });
+
+  it("FSM-35 AC10: the shared-object update follows no successor, as its first outcome is gone", () => {
+    const out = { n: 0 };
+    const machine = goMachine(() => {
+      out.n++;
+      return out;
+    });
+    const result = exploreMachine(machine, { start: [{ ctx: { n: 0 } }] });
+    expect(result.configurations).toBe(1);
+    expect(result.issues.map((i) => i.kind)).toEqual(["UNSTABLE"]);
+  });
+});
+
 describe("FSM-35 R13: a promise with a bad constructor is still handled", () => {
   it.each([
     [
