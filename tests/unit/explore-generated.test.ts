@@ -142,7 +142,7 @@ describe("FSM-35 R18: the explorer agrees with replay and a brute-force search",
     );
   });
 
-  it("FSM-35 AC32.1: on the fixed sample the brute-force search itself finds a stuck configuration", async () => {
+  it("FSM-35 AC32: on the fixed sample the brute-force search itself finds a stuck configuration", async () => {
     const sample = await fc.sample(machineDataArb, { seed: 32, numRuns: RUNS });
     const found = sample.filter((data) => bruteForceStuck(data, build(data)).size > 0);
     expect(found.length).toBeGreaterThan(0);

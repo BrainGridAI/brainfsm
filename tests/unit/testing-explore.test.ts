@@ -884,18 +884,18 @@ describe("FSM-35 R7: a next context or a payload that changes between two runs",
 });
 
 describe("FSM-35 R2: an allowed deadlock is an end for its predecessors", () => {
-  it("FSM-35 AC35: a state whose only end is an allowed deadlock gets no CANNOT_FINISH", () => {
-    const gate = defineMachine({
-      name: "gate",
-      initial: "IDLE",
-      events: { GO: null, PASS: null },
-      terminal: ["DONE"],
-      transitions: {
-        IDLE: { GO: [{ to: "WAITING" }] },
-        WAITING: { PASS: [{ to: "DONE", guard: () => false }] },
-        DONE: {},
-      },
-    });
+  const gate = defineMachine({
+    name: "gate",
+    initial: "IDLE",
+    events: { GO: null, PASS: null },
+    terminal: ["DONE"],
+    transitions: {
+      IDLE: { GO: [{ to: "WAITING" }] },
+      WAITING: { PASS: [{ to: "DONE", guard: () => false }] },
+      DONE: {},
+    },
+  });
+  it("FSM-35 AC35.2: a state whose only end is an allowed deadlock gets no CANNOT_FINISH", () => {
     const allowed = exploreMachine(gate, {
       start: [{ ctx: {} }],
       allow: {
@@ -905,6 +905,8 @@ describe("FSM-35 R2: an allowed deadlock is an end for its predecessors", () => 
       },
     });
     expect(allowed).toMatchObject({ coverage: "complete", issues: [] });
+  });
+  it("FSM-35 AC35.1: with no allowance, IDLE cannot finish", () => {
     const plain = exploreMachine(gate, { start: [{ ctx: {} }] });
     expect(kinds(plain.issues)).toEqual([
       "DEADLOCK",

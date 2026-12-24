@@ -400,13 +400,13 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
   const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
   const ex = await import("../../docs/examples/payment-explore.js");
 
-  it("FSM-35 AC18.1: each explore block of docs/testing.md equals its one region, and the docs link the file", () => {
+  it("FSM-35 AC18: each explore block of docs/testing.md equals its one region, and the docs link the file", () => {
     const source = readFileSync(join(ROOT, EXPLORE_FILE), "utf8");
     expect(compareExamples(source, testingDocs, EXPLORE_EXAMPLES)).toEqual([]);
     expect(testingDocs).toContain("(./examples/payment-explore.ts)");
   });
 
-  it("FSM-35 AC18.2: the payment machine explores clean, over 18 configurations", () => {
+  it("FSM-35 AC18: the payment machine explores clean, over 18 configurations", () => {
     expect(ex.clean).toEqual({
       coverage: "complete",
       exact: true,
@@ -417,7 +417,7 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
     });
   });
 
-  it("FSM-35 AC18.3: the guarded copy deadlocks in AUTHORIZED, and its trace replays to GUARD_BLOCKED", () => {
+  it("FSM-35 AC18: the guarded copy deadlocks in AUTHORIZED, and its trace replays to GUARD_BLOCKED", () => {
     expect(ex.stuck.issues[0]).toMatchObject({
       kind: "DEADLOCK",
       state: "AUTHORIZED",
@@ -431,7 +431,7 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
     });
   });
 
-  it("FSM-35 AC18.4: verifyMachine with explore throws the message the docs show", () => {
+  it("FSM-35 AC18: verifyMachine with explore throws the message the docs show", () => {
     expect(ex.verifyMessage).toContain(
       '[payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)\n' +
         '   start: PENDING {"amount":0,"attempts":0}\n' +

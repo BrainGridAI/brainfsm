@@ -100,7 +100,7 @@ const check = (built: Built) => {
 };
 
 describe("FSM-35 R12: the built package explores the guarded copy", () => {
-  it("FSM-35 AC15.1: the ESM build finds both deadlocks, and the trace replays", async () => {
+  it("FSM-35 AC15: the ESM build finds both deadlocks, and the trace replays", async () => {
     const load = (p: string) => import(pathToFileURL(join(ROOT, "dist", p)).href);
     check({
       core: await load("index.mjs"),
@@ -109,7 +109,7 @@ describe("FSM-35 R12: the built package explores the guarded copy", () => {
     });
   });
 
-  it("FSM-35 AC15.2: the CommonJS build finds both deadlocks, and the trace replays", () => {
+  it("FSM-35 AC15: the CommonJS build finds both deadlocks, and the trace replays", () => {
     const load = (p: string) => requireFromTest(join(ROOT, "dist", p));
     check({
       core: load("index.cjs"),

@@ -77,27 +77,32 @@ describe("FSM-35 R17: the core agrees with a reference scan of the branch lists"
     );
   });
 
-  it("FSM-35 AC28.1: the fixed sample reaches each outcome of the R17 scope", async () => {
-    const seen = new Set<string>();
+  // The rows of AC28, in the plan's order. A fixed-seed sample reaches each one.
+  const AC28_ROWS = [
+    "a success on an own cell",
+    "a success on a shared cell",
+    "NO_TRANSITION",
+    "GUARD_BLOCKED with every guard false",
+    "GUARD_FAULT before an unguarded fallback",
+    "UPDATE_FAULT",
+    "MISSING_PAYLOAD",
+    "a success with two effects in order",
+    "GUARD_BLOCKED on a shared cell",
+    "GUARD_FAULT on a shared cell",
+    "UPDATE_FAULT on a shared cell",
+    "MISSING_PAYLOAD on a shared cell",
+  ] as const;
+  const seen = (async () => {
+    const out = new Set<string>();
     for (const { data, inputs } of await fc.sample(caseArb, { seed: 35, numRuns: RUNS })) {
-      for (const step of walk(data, inputs)) for (const c of outcomeClass(step.ref)) seen.add(c);
+      for (const step of walk(data, inputs)) for (const c of outcomeClass(step.ref)) out.add(c);
     }
-    expect([...seen].sort()).toEqual(
-      [
-        "a success on an own cell",
-        "a success on a shared cell",
-        "NO_TRANSITION",
-        "GUARD_BLOCKED with every guard false",
-        "GUARD_FAULT before an unguarded fallback",
-        "UPDATE_FAULT",
-        "MISSING_PAYLOAD",
-        "a success with two effects in order",
-        "GUARD_BLOCKED on a shared cell",
-        "GUARD_FAULT on a shared cell",
-        "UPDATE_FAULT on a shared cell",
-        "MISSING_PAYLOAD on a shared cell",
-      ].sort(),
-    );
+    return out;
+  })();
+  AC28_ROWS.forEach((row, i) => {
+    it(`FSM-35 AC28.${i + 1}: the fixed sample has a step with ${row}`, async () => {
+      expect([...(await seen)]).toContain(row);
+    });
   });
 
   it("FSM-35 AC29: replay over a generated sequence equals the steps one by one", async () => {
