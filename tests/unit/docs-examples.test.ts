@@ -391,3 +391,85 @@ describe("FSM-27 R13: every new API has a worked example", () => {
     });
   }
 });
+
+/** The explore examples of docs/testing.md (FSM-35 R14). */
+const EXPLORE_FILE = "docs/examples/payment-explore.ts";
+const EXPLORE_EXAMPLES = ["explore payment", "explore guarded", "verify with explore"] as const;
+
+describe("FSM-35 R14: the explore example in the docs equals its source and gives the stated result", async () => {
+  const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+  const ex = await import("../../docs/examples/payment-explore.js");
+
+  it("FSM-35 AC18.1: each explore block of docs/testing.md equals its one region, and the docs link the file", () => {
+    const source = readFileSync(join(ROOT, EXPLORE_FILE), "utf8");
+    expect(compareExamples(source, testingDocs, EXPLORE_EXAMPLES)).toEqual([]);
+    expect(testingDocs).toContain("(./examples/payment-explore.ts)");
+  });
+
+  it("FSM-35 AC18.2: the payment machine explores clean, over 18 configurations", () => {
+    expect(ex.clean).toEqual({
+      coverage: "complete",
+      exact: true,
+      configurations: 18,
+      probes: 45,
+      depth: 4,
+      issues: [],
+    });
+  });
+
+  it("FSM-35 AC18.3: the guarded copy deadlocks in AUTHORIZED, and its trace replays to GUARD_BLOCKED", () => {
+    expect(ex.stuck.issues[0]).toMatchObject({
+      kind: "DEADLOCK",
+      state: "AUTHORIZED",
+      ctx: { attempts: 2, amount: 1 },
+      refused: ["AUTHORIZED:CAPTURE:capture"],
+    });
+    expect(ex.replayed).toMatchObject({
+      ok: false,
+      at: 3,
+      failure: { reason: "GUARD_BLOCKED", refused: ["AUTHORIZED:CAPTURE:capture"] },
+    });
+  });
+
+  it("FSM-35 AC18.4: verifyMachine with explore throws the message the docs show", () => {
+    expect(ex.verifyMessage).toContain(
+      '[payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)\n' +
+        '   start: PENDING {"amount":0,"attempts":0}\n' +
+        "   1. DECLINE\n" +
+        "   2. DECLINE\n" +
+        '   3. AUTHORIZE {"amount":1}',
+    );
+  });
+});
+
+/** The files of FSM-35 whose copy must say "explore" and "check", never claim a proof (R15). */
+const PROOF_SCOPE = [
+  "README.md",
+  "docs/testing.md",
+  "docs/api.md",
+  "docs/architecture.md",
+  "src/testing/analyze.ts",
+  "src/testing/index.ts",
+  "src/testing/scanner-rules.ts",
+  "src/testing/explore.ts",
+  "src/core/errors.ts",
+  "docs/examples/payment-explore.ts",
+  "changelog/entries/2026-12-24-01-explore-a-machine.ts",
+  "tests/unit/package-surface.test.ts",
+  "tests/unit/testing-explore.test.ts",
+  "tests/unit/testing-explore-types.test.ts",
+  "tests/unit/generated-machines.ts",
+  "tests/unit/core-differential.test.ts",
+  "tests/unit/explore-generated.test.ts",
+  "tests/integration/testing-explore-dist.test.ts",
+] as const;
+
+describe("FSM-35 R15: the new copy says explore, never prove", () => {
+  it("FSM-35 AC19: no file of the scope holds a proof claim", () => {
+    // Built from parts, so this file does not hold the words it looks for.
+    const words = ["pro" + "ve", "pro" + "ves", "pro" + "ven", "pro" + "of"];
+    const claim = new RegExp(`\\b(?:${words.join("|")})\\b|\\bformally\\s+verified\\b`, "i");
+    const hits = PROOF_SCOPE.filter((file) => claim.test(readFileSync(join(ROOT, file), "utf8")));
+    expect(hits).toEqual([]);
+  });
+});

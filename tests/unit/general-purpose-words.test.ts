@@ -50,6 +50,12 @@ const GUARDED_FILES = [
   "tests/unit/workflow-receipt-keys.test.ts",
   "tests/support/runner-diagnostics-calls.ts",
   "tests/unit/package-and-docs.test.ts",
+  "tests/unit/testing-explore.test.ts",
+  "tests/unit/testing-explore-types.test.ts",
+  "tests/unit/generated-machines.ts",
+  "tests/unit/core-differential.test.ts",
+  "tests/unit/explore-generated.test.ts",
+  "tests/integration/testing-explore-dist.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -79,6 +85,8 @@ const PACKAGE_NAME_FILES = [
   "src/testing/scanner-rules.ts",
   "src/testing/scanner-tsconfig.ts",
   "tests/unit/package-and-docs.test.ts",
+  "changelog/entries/2026-12-24-01-explore-a-machine.ts",
+  "docs/examples/payment-explore.ts",
 ];
 
 /** The package tests: they install the package under its scope and probe the host-package check. */

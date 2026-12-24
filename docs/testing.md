@@ -1,6 +1,145 @@
 # Testing and CI Checks
 
-`@braingrid/brainfsm/testing` runs in Node CI. It has two checks: `verifyMachine` for graph defects (see [Static Graph Verification](./architecture.md#static-graph-verification)) and `assertCorrelatedMachines` for log correlation. This page holds the rules of the correlation scanner.
+`@braingrid/brainfsm/testing` is the toolkit to battle-test a machine of your own, in Node CI. It has three checks: `verifyMachine` for graph defects (see [Static Graph Verification](./architecture.md#static-graph-verification)), `exploreMachine` for the defects that only the guards and updates show, and `assertCorrelatedMachines` for log correlation. This page holds the rules of the explorer and of the correlation scanner. How brainfsm tests its own core is a different toolkit, for contributors: see [How brainfsm tests itself](./architecture.md#how-brainfsm-tests-itself).
+
+## Explore a machine over sample inputs (`exploreMachine`)
+
+The graph check reads edges and never runs a guard. A machine can pass it and still leave an order stuck: an edge to `CAPTURED` exists, but its guard refuses every order that reached it. `exploreMachine` runs your real guards and updates. It starts from the contexts you give, tries each event with each payload sample you list, and visits every configuration (a state and a context) that these inputs reach, breadth first. It names each defect, with the shortest event sequence that gets there.
+
+The result holds for the supplied start points and payloads, and for no others. The blocks below come from the worked example [docs/examples/payment-explore.ts](./examples/payment-explore.ts), which runs in the test suite.
+
+<!-- example: explore payment -->
+
+```ts
+const domain = {
+  // Where an order can start: a new payment. Add stored rows here.
+  start: [{ ctx: { attempts: 0, amount: 0 } }],
+  // One list per event declared with payload(). DECLINE, CAPTURE and TIMEOUT need none.
+  payloads: { AUTHORIZE: [{ amount: 1 }, { amount: 4200 }] },
+  invariants: {
+    "attempts stay in 0 to 2": ({ ctx }: { ctx: Payment }) =>
+      ctx.attempts >= 0 && ctx.attempts <= 2,
+  },
+};
+
+export const clean = exploreMachine(paymentMachine, domain);
+// clean: { coverage: "complete", exact: true, configurations: 18, probes: 45, depth: 4, issues: [] }
+```
+
+- **`start`**: one or more start points. `state` defaults to `machine.initial`. Add stored rows here, so the search also starts from orders that are already in flight.
+- **`payloads`**: one sample list per event declared with `payload()`. TypeScript and the call refuse a missing or an empty list. An event with no payload needs no entry: the explorer tries each one.
+- **`invariants`**: optional named rules that each visited configuration must keep.
+- **`maxConfigurations`** (default `10,000`) and **`maxDepth`** (no default) bound the search. `depth` is the greatest trace length of a visited configuration.
+- **`abstract`**: replaces the context in the visit key. The result then has `exact: false` and reports no absence.
+- **`allow`**: `unfiredRules`, `deadlocks` and `unreachedStates` that this domain is expected to leave unused or stuck. A name the machine does not declare throws a `TypeError`.
+
+### The issue kinds
+
+| Kind | When | Trace |
+| --- | --- | --- |
+| `DEADLOCK` | A configuration that is not terminal accepts no input and no input faults there. `refused` lists the rules whose guards refused. | Yes |
+| `CANNOT_FINISH` | No sequence of the domain reaches a terminal state. One per state, the shortest. Only for a machine with terminal states. | Yes |
+| `FAULT` | A guard or an update threw or returned a value the core refuses (`GUARD_FAULT`, `UPDATE_FAULT`). One per rule. | Yes, it ends with that input |
+| `INVARIANT` | A named invariant returned `false`, returned a value that is not a boolean, or threw (`cause`). One per name and state. | Yes |
+| `UNSTABLE` | The same input gave two different results, or a guard or an update changed the context or the payload it got. | Yes, it ends with that input |
+| `CONTEXT_NOT_PLAIN` | A context holds a value that is not plain data (`path` names it). | Yes |
+| `RULE_NEVER_FIRED` | No probe took this rule of a reached state. | No |
+| `STATE_NEVER_REACHED` | No configuration reached this state. | No |
+
+A configuration that only faults gets its `FAULT`, and no `DEADLOCK` or `CANNOT_FINISH`: one defect gives one issue.
+
+### A guard that blocks an order, and the trace that shows it
+
+<!-- example: explore guarded -->
+
+```ts
+/** The payment machine with one more guard: a capture needs fewer than 2 declines. */
+const guardedPayment = defineMachine({
+  name: "payment",
+  context: context<Payment>(),
+  events: { AUTHORIZE: payload<{ amount: number }>(), DECLINE: null, CAPTURE: null, TIMEOUT: null },
+  initial: "PENDING",
+  terminal: ["CAPTURED", "FAILED"],
+  transitions: {
+    PENDING: {
+      AUTHORIZE: [
+        {
+          id: "authorize",
+          to: "AUTHORIZED",
+          update: ({ ctx, payload: p }) => ({ ...ctx, amount: p.amount }),
+        },
+      ],
+      DECLINE: [
+        {
+          id: "retry",
+          to: "PENDING",
+          guard: ({ ctx }) => ctx.attempts < 2,
+          update: ({ ctx }) => ({ ...ctx, attempts: ctx.attempts + 1 }),
+        },
+        { id: "give-up", to: "FAILED" },
+      ],
+      TIMEOUT: [{ to: "FAILED" }],
+    },
+    AUTHORIZED: {
+      CAPTURE: [{ id: "capture", to: "CAPTURED", guard: ({ ctx }) => ctx.attempts < 2 }],
+    },
+    CAPTURED: {},
+    FAILED: {},
+  },
+});
+
+export const stuck = exploreMachine(guardedPayment, domain);
+// stuck.issues[0]: {
+//   kind: "DEADLOCK", state: "AUTHORIZED", ctx: { attempts: 2, amount: 1 },
+//   refused: ["AUTHORIZED:CAPTURE:capture"],
+//   trace: { start: { state: "PENDING", ctx: { attempts: 0, amount: 0 } },
+//            entries: [{ event: "DECLINE" }, { event: "DECLINE" }, { event: "AUTHORIZE", payload: { amount: 1 } }] },
+// }
+// stuck.issues[1] is the same DEADLOCK with amount 4200.
+
+const [first] = stuck.issues;
+export const replayed =
+  first?.kind === "DEADLOCK"
+    ? replay(guardedPayment, first.trace.start, [...first.trace.entries, { event: "CAPTURE" }])
+    : undefined;
+// replayed: { ok: false, at: 3, failure: { reason: "GUARD_BLOCKED", refused: ["AUTHORIZED:CAPTURE:capture"] }, ... }
+```
+
+Each trace is the input of `replay` from `@braingrid/brainfsm/flow`: paste `trace.start` and `trace.entries` into a unit test, and it becomes a fixture that fails until you fix the machine.
+
+### Fail the build: the `explore` option of `verifyMachine`
+
+<!-- example: verify with explore -->
+
+```ts
+let message = "";
+try {
+  verifyMachine(guardedPayment, { explore: domain });
+} catch (err) {
+  if (err instanceof MachineVerificationError) message = err.message;
+}
+// message:
+// [payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)
+//    start: PENDING {"amount":0,"attempts":0}
+//    1. DECLINE
+//    2. DECLINE
+//    3. AUTHORIZE {"amount":1}
+// DEADLOCK in "AUTHORIZED" with {"amount":4200,"attempts":2}: ...
+export const verifyMessage = message;
+```
+
+`verifyMachine` with `explore` runs the graph check, then the exploration. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` or `maxDepth` to choose a bound, and the call then returns a result with `coverage: "bounded"`.
+
+### What a result means
+
+- **`coverage: "complete"`** means the search left out no configuration that a probe reached. Only then does an empty issue list show that this domain has no such defect, and only then does the explorer report `CANNOT_FINISH`, `RULE_NEVER_FIRED` and `STATE_NEVER_REACHED`.
+- **`coverage: "bounded"`** means a limit, a context that is not plain data, or an `UNSTABLE` guard left a configuration out. Every issue in the list is still real, with a real trace.
+- **The library owns the visit key.** It encodes the state and the whole context in one canonical form: key order does not matter, `-0` and `0` are different, and two equal objects are one value. A guard that reads key order, object identity or the prototype is outside what `exact` means.
+- **Plain data** is a string, a finite number, a boolean, `null`, a dense array of plain data, or an object with the prototype `Object.prototype` or `null` whose own enumerable data properties are plain data, with no cycle. `NaN`, `undefined`, a class instance, a getter and a cycle are `CONTEXT_NOT_PLAIN`.
+- **Stability.** On the first success and the first refusal of each rule, the probe runs two times. Keep guards and updates pure: a clock, a random value or a change to the context breaks every result, and the explorer reports it as `UNSTABLE`.
+- **Rule coverage shows a thin domain.** A clean result with a `RULE_NEVER_FIRED` says that your samples never reach that branch. Add a sample that does, or list the rule in `allow.unfiredRules`.
+- **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes.
+- `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads.
 
 ## Correlation Scanner Rules
 
