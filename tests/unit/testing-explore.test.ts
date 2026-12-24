@@ -284,6 +284,7 @@ describe("FSM-35 R2: each defect comes back with its kind and its shortest trace
       kind: "DEADLOCK",
       state: "AUTHORIZED",
       ctx: { attempts: 2, amount: 4200 },
+      refused: ["AUTHORIZED:CAPTURE:0"],
       trace: {
         entries: [
           { event: "DECLINE" },
@@ -846,7 +847,15 @@ describe("FSM-35 R7: a rule that succeeds first and faults later", () => {
       expect.objectContaining({ kind: "UNSTABLE", rule: "RED:NEXT:0" }),
     );
     const unstable = result.issues.find((i) => i.kind === "UNSTABLE");
-    expect(unstable && "trace" in unstable ? unstable.trace.entries.length : 0).toBe(4);
+    if (!unstable || !("trace" in unstable)) throw new Error("no UNSTABLE trace");
+    // Three NEXT reach RED with one cycle, and the fourth NEXT is the probe that faulted once.
+    expect(unstable.trace).toEqual({
+      start: { state: "RED", ctx: { cycles: 0 } },
+      entries: [{ event: "NEXT" }, { event: "NEXT" }, { event: "NEXT" }, { event: "NEXT" }],
+    });
+    expect(
+      replay(counting, unstable.trace.start, unstable.trace.entries.slice(0, -1)),
+    ).toMatchObject({ ok: true, state: "RED", ctx: { cycles: 1 } });
   });
 });
 
@@ -976,6 +985,12 @@ describe("FSM-35 R7: a guard fault and an update fault of one rule are two marks
     expect(result.issues).toContainEqual(
       expect.objectContaining({ kind: "UNSTABLE", rule: "RED:NEXT:0" }),
     );
+    // The update fault is on the second start, and its input is the one NEXT of the trace.
+    const unstable = result.issues.find((i) => i.kind === "UNSTABLE");
+    expect(unstable && "trace" in unstable ? unstable.trace : null).toEqual({
+      start: { state: "RED", ctx: { cycles: 1 } },
+      entries: [{ event: "NEXT" }],
+    });
   });
 });
 
@@ -1053,8 +1068,12 @@ describe("FSM-35 R3: an abstract that throws or returns a value that is not plai
     const issue = r.issues.find((i) => i.kind === "CONTEXT_NOT_PLAIN");
     expect(issue).toMatchObject({ kind: "CONTEXT_NOT_PLAIN", path: "abstract.note" });
     const trace = (issue as { trace: ExploreTrace<typeof meter> }).trace;
-    const replayed = replay(meter, trace.start, trace.entries);
-    expect(replayed.ok).toBe(true);
+    // The replay reaches the configuration whose abstraction holds the Date.
+    expect(replay(meter, trace.start, trace.entries)).toMatchObject({
+      ok: true,
+      state: "RUNNING",
+      ctx: { count: 1 },
+    });
   });
 });
 
@@ -1448,7 +1467,7 @@ describe("FSM-35 R11: verifyMachine with explore", () => {
         "the size of the `allow` lists, or the length of the traces the result returns.",
         "the property attributes or the extensibility of a value, or that changes a value it gets",
         "The explorer samples purity; it does not check every run.",
-        "On the first success, the first refusal and the first fault of each rule, the probe runs two times; other probes run once.",
+        "On the first success, the first refusal, the first guard fault and the first update fault of each rule, the probe runs two times; other probes run once.",
         "a guard that runs only on a later probe can change with no report",
         "The limits do not bound the size of each context and payload",
         "**Traces.** Each issue that has a trace holds the whole event sequence from its start",

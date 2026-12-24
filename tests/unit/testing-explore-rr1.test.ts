@@ -1,5 +1,5 @@
 /**
- * FSM-35: reproductions of the first review round of the explorer, one per mechanism.
+ * FSM-35: reproductions of the first set of explorer defects, one per mechanism.
  */
 import { describe, expect, it, vi } from "vitest";
 import { paymentMachine } from "../../docs/examples/payment-retry.js";
@@ -172,27 +172,48 @@ describe("FSM-35 R11: verifyMachine reads explore as an own data property", () =
     expect(message).not.toContain("unused\nevent");
   });
 
-  it("FSM-35 AC11: payload names are checked by a set, not a scan of the event list", () => {
-    // 60 payload events: a scan of the event list per payload key costs one includes call each.
-    const names = Array.from({ length: 60 }, (_, i) => `E${i}`);
-    const many = defineMachine({
-      name: "many",
-      events: Object.fromEntries(names.map((n) => [n, payload<{ n: number }>()])),
-      initial: "A",
-      terminal: ["B"],
-      transitions: { A: Object.fromEntries(names.map((n) => [n, [{ to: "B" }]])), B: {} },
-    } as never);
-    const payloads = Object.fromEntries(names.map((n) => [n, [{ n: 1 }]]));
-    const spy = vi.spyOn(Array.prototype, "includes");
-    let longScans = 0;
-    try {
-      exploreMachine(many as never, { start: [{ ctx: {} }], payloads } as never);
-      longScans = spy.mock.contexts.filter(
-        (c) => Array.isArray(c) && c.length >= names.length,
-      ).length;
-    } finally {
-      spy.mockRestore();
-    }
-    expect(longScans).toBe(0);
+  it("FSM-35 AC11: reading the payloads walks the event list a fixed number of times", () => {
+    // Each array method that can walk a list. A walk of the event list per payload key makes the
+    // count grow with the number of events; a fixed number of linear passes keeps it the same.
+    const METHODS = [
+      "includes",
+      "indexOf",
+      "lastIndexOf",
+      "find",
+      "findIndex",
+      "findLast",
+      "findLastIndex",
+      "some",
+      "every",
+      "filter",
+      "forEach",
+      "map",
+      "reduce",
+      "join",
+      "slice",
+    ] as const;
+    const walksOf = (count: number): number => {
+      const names = Array.from({ length: count }, (_, i) => `E${i}`);
+      const many = defineMachine({
+        name: "many",
+        events: Object.fromEntries(names.map((n) => [n, payload<{ n: number }>()])),
+        initial: "A",
+        terminal: ["B"],
+        transitions: { A: Object.fromEntries(names.map((n) => [n, [{ to: "B" }]])), B: {} },
+      } as never);
+      const payloads = Object.fromEntries(names.map((n) => [n, [{ n: 1 }]]));
+      const spies = METHODS.map((m) => vi.spyOn(Array.prototype, m as "includes"));
+      try {
+        exploreMachine(many as never, { start: [{ ctx: {} }], payloads } as never);
+        return spies
+          .flatMap((s) => s.mock.contexts)
+          .filter((c) => Array.isArray(c) && c.length >= count).length;
+      } finally {
+        for (const s of spies) s.mockRestore();
+      }
+    };
+    const small = walksOf(60);
+    expect(walksOf(120)).toBe(small);
+    expect(small).toBeLessThan(10);
   });
 });
