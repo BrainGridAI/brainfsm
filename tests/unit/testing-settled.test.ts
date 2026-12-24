@@ -254,7 +254,9 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
         get(t, k, r) {
           if (k === "length") {
             lengthReads += 1;
-            return Number.POSITIVE_INFINITY;
+            // A fractional length: the same check refuses Infinity, which an unchecked loop
+            // would never leave.
+            return 1.5;
           }
           return typeof k === "string" && /^\d+$/.test(k) ? "PENDING" : Reflect.get(t, k, r);
         },
