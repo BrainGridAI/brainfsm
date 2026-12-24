@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { deadlines } from "../../src/flow/index.js";
-import { defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
+import {
+  defineMachine,
+  InvalidMachineDefinitionError,
+  MachineVerificationError,
+} from "../../src/index.js";
 import { analyzeMachine, exploreMachine, verifyMachine } from "../../src/testing/index.js";
 
 /** TRIAL (initial) ends or starts; ACTIVE and PAUSED cycle, and reach no terminal state. */
@@ -176,9 +180,9 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
   });
 
   it("FSM-39 AC6.3: a number throws, naming it", () => {
-    expect(() => analyzeMachine(order, { settled: [42 as never] })).toThrow(
-      'settled state "42" missing from transitions',
-    );
+    const call = () => analyzeMachine(order, { settled: [42 as never] });
+    expect(call).toThrow(InvalidMachineDefinitionError);
+    expect(call).toThrow('settled state "42" missing from transitions');
   });
 });
 
@@ -251,6 +255,44 @@ describe("FSM-39 R4: exploreMachine accepts settled states", () => {
     }
   });
 
+  it("FSM-39 AC7.8: neither entry point calls a getter entry before it refuses the list", () => {
+    let calls = 0;
+    const getter = Object.defineProperty([] as "ACTIVE"[], 0, {
+      get: () => {
+        calls += 1;
+        return "ACTIVE";
+      },
+      enumerable: true,
+    });
+    expect(() => exploreMachine(plan, { start, settled: getter })).toThrow(TypeError);
+    expect(() => verifyMachine(plan, { settled: getter, explore: { start } })).toThrow(TypeError);
+    expect(calls).toBe(0);
+  });
+
+  it("FSM-39 AC7.4: an inherited settled list is used by neither check, as an inherited explore is not", () => {
+    const opts = Object.assign(Object.create({ settled: ["ACTIVE"] }), { explore: { start } });
+    const call = () => verifyMachine(plan, opts);
+    expect(call).toThrow(MachineVerificationError);
+    try {
+      call();
+    } catch (err) {
+      const e = err as MachineVerificationError & { exploration: { issues: { kind: string }[] } };
+      // The graph check and the explorer agree: both see no settled state.
+      expect(e.violations.map((v) => `${v.kind}:${v.state}`)).toEqual([
+        "TRAP_STATE:ACTIVE",
+        "TRAP_STATE:PAUSED",
+      ]);
+      expect(kinds(e.exploration.issues)).toEqual(["CANNOT_FINISH:ACTIVE", "CANNOT_FINISH:PAUSED"]);
+    }
+  });
+
+  it("FSM-39 AC7.5: an options variable with a nested settled does not compile", () => {
+    const bad = { settled: ["ACTIVE"], explore: { start, settled: ["ACTIVE"] } } as const;
+    // @ts-expect-error settled goes at the top level, never inside explore
+    const call = () => verifyMachine(plan, bad);
+    expect(call).toThrow("pass settled at the top level");
+  });
+
   it("FSM-39 AC7.9: verifyMachine reads the top-level list one time and both checks use that copy", () => {
     let reads = 0;
     const list = ["ACTIVE"];
@@ -279,6 +321,29 @@ describe("FSM-39 R4: exploreMachine accepts settled states", () => {
     const x = exploreMachine(threeStates, { start, settled: ["B"] });
     expect(kinds(x.issues)).toEqual(["DEADLOCK:B", "DEADLOCK:C"]);
     expect(x.issues).toEqual(exploreMachine(threeStates, { start }).issues);
+  });
+
+  it("FSM-39 AC7: with a terminal state, a settled state whose guard refuses is a DEADLOCK and not CANNOT_FINISH", () => {
+    const held = defineMachine({
+      name: "held",
+      events: { GO: null, END: null, OUT: null },
+      initial: "A",
+      terminal: ["Z"],
+      transitions: {
+        A: { GO: [{ to: "B" }], END: [{ to: "Z" }] },
+        B: { OUT: [{ to: "Z", guard: () => false }] },
+        Z: {},
+      },
+    });
+    const x = exploreMachine(held, { start, settled: ["B"] });
+    expect(kinds(x.issues)).toEqual(["DEADLOCK:B", "RULE_NEVER_FIRED:"]);
+    expect(x.issues.some((i) => i.kind === "CANNOT_FINISH")).toBe(false);
+    const allowed = exploreMachine(held, {
+      start,
+      settled: ["B"],
+      allow: { deadlocks: ["B"], unfiredRules: ["B:OUT:0"] },
+    });
+    expect(allowed.issues).toEqual([]);
   });
 
   it("FSM-39 AC7: a cycle of two settled states with no path to a terminal state passes", () => {

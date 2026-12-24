@@ -66,6 +66,60 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     expect(Object.hasOwn(meta, "bad")).toBe(false);
   });
 
+  it("FSM-39 AC2.3: the runner never calls a getter, and a getter that returns a primitive adds no field", async () => {
+    let calls = 0;
+    const value = {
+      ok: "a",
+      get bad(): string {
+        calls += 1;
+        throw new Error("getter");
+      },
+      get good(): string {
+        calls += 1;
+        return "b";
+      },
+    };
+    const { meta, ok } = await expireWith(value);
+    expect(ok).toBe(true);
+    expect(calls).toBe(0);
+    expect(meta.ok).toBe("a");
+    expect(Object.hasOwn(meta, "good")).toBe(false);
+  });
+
+  it("FSM-39 AC2.15: a proxy whose descriptor trap throws on a later read gives no field at all", async () => {
+    let reads = 0;
+    const value = new Proxy(
+      { a: "1", b: "2" },
+      {
+        getOwnPropertyDescriptor(t, k) {
+          reads += 1;
+          // Object.keys reads each descriptor once; the runner's own read of b is the fourth.
+          if (reads === 4) throw new Error("trap");
+          return Reflect.getOwnPropertyDescriptor(t, k);
+        },
+      },
+    );
+    const { meta, ok } = await expireWith(value);
+    expect(ok).toBe(true);
+    expect(Object.hasOwn(meta, "a")).toBe(false);
+    expect(Object.hasOwn(meta, "b")).toBe(false);
+  });
+
+  it("FSM-39 AC2.15: a prototype whose own prototype trap throws gives no field, and the dispatch commits", async () => {
+    const inner = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error("trap");
+        },
+      },
+    );
+    const value = new Proxy({ a: "1" }, { getPrototypeOf: () => inner });
+    const { meta, ok } = await expireWith(value);
+    expect(ok).toBe(true);
+    expect(Object.hasOwn(meta, "a")).toBe(false);
+  });
+
   it("FSM-39 AC2.4: __proto__, an Object.prototype name and a non-ASCII key are dropped", async () => {
     const value = JSON.parse('{"__proto__": "x", "toString": "y", "ten\\u0430nt": "cyrillic a"}');
     const { meta } = await expireWith(value);

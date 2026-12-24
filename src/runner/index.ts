@@ -539,15 +539,17 @@ function readLogContext(raw: unknown, machineName: string, read: boolean): HostF
     );
   };
   if (raw === null || typeof raw !== "object") return refuse();
-  let proto: object | null;
+  let plain: boolean;
+  // A proxy trap that throws, here or on any later read, gives no host field at all.
   try {
     if (Array.isArray(raw)) return refuse();
-    proto = Object.getPrototypeOf(raw) as object | null;
+    const proto = Object.getPrototypeOf(raw) as object | null;
+    plain = proto === null || isRealmRootObjectPrototype(proto);
   } catch (err) {
     if (err instanceof InvalidRunnerConfigError) throw err;
     return NO_HOST_FIELDS;
   }
-  if (proto !== null && !isRealmRootObjectPrototype(proto)) return refuse();
+  if (!plain) return refuse();
   if (!read) return NO_HOST_FIELDS;
   const out: Record<string, CorrelationPrimitive> = Object.create(null);
   try {
@@ -561,21 +563,19 @@ function readLogContext(raw: unknown, machineName: string, read: boolean): HostF
         if (k.charCodeAt(i) > 0x7f) ascii = false;
       }
       if (!ascii) continue;
-      try {
-        const d = ownDesc(raw, k);
-        if (d && "value" in d) {
-          const v: unknown = d.value;
-          if (
-            v === null ||
-            typeof v === "string" ||
-            typeof v === "boolean" ||
-            (typeof v === "number" && Number.isFinite(v))
-          ) {
-            out[k] = v;
-            kept++;
-          }
+      const d = ownDesc(raw, k);
+      if (d && "value" in d) {
+        const v: unknown = d.value;
+        if (
+          v === null ||
+          typeof v === "string" ||
+          typeof v === "boolean" ||
+          (typeof v === "number" && Number.isFinite(v))
+        ) {
+          out[k] = v;
+          kept++;
         }
-      } catch {}
+      }
     }
   } catch {
     return NO_HOST_FIELDS;

@@ -129,6 +129,16 @@ describe("FSM-39 R2: the set-based move moves, skips and reports the right rows"
     expectUntouched(store);
   });
 
+  it("FSM-39 AC4.5: 200,000 due PENDING rows in one group move with one update and no stack error", () => {
+    const rows = Array.from({ length: 200_000 }, (_, i) => due(`o${i}`, "PENDING"));
+    const { store, notified, run } = sweep(rows);
+    const res = run();
+    expect(res.moved).toHaveLength(200_000);
+    expect(notified).toHaveLength(200_000);
+    expect(store.updates()).toBe(1);
+    expect(store.commits()).toBe(1);
+  }, 60_000);
+
   it("FSM-39 AC4.6: a CANCELLED and a CONFIRMED row both refuse, and no update runs", () => {
     const { store, notified, logs, run } = sweep([due("o1", "CANCELLED"), due("o2", "CONFIRMED")]);
     const res = run();

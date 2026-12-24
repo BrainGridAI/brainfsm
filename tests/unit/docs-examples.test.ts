@@ -404,8 +404,12 @@ const compareAllExamples = (source: string, doc: string): string[] => {
   const { regions, problems } = readRegions(source);
   const blocks = readDocBlocks(doc);
   const markers = [...doc.matchAll(/<!-- example: (.+?) -->/g)].map((m) => m[1] as string);
-  for (const name of new Set(markers)) {
+  const markerCount = new Map<string, number>();
+  for (const name of markers) markerCount.set(name, (markerCount.get(name) ?? 0) + 1);
+  for (const [name, count] of markerCount) {
+    // Each marker needs its own block: a second marker of a name is a problem too.
     if (!blocks.has(name)) problems.push(`"${name}" has no ts block`);
+    else if (count > 1) problems.push(`"${name}" has ${count} markers`);
     if (!regions.has(name)) problems.push(`"${name}" names no region`);
   }
   for (const [name, r] of regions) {
@@ -433,6 +437,11 @@ describe("FSM-39 R2: each docs block of the set-based move equals its example so
   it("FSM-39 AC4: a region missing from the docs fails, naming it", () => {
     const doc = adapters.replace("<!-- example: order machine -->", "");
     expect(compareAllExamples(expireSource, doc)).toContain('"order machine" is missing');
+  });
+
+  it("FSM-39 AC4: a second marker of an example with no block of its own fails, naming it", () => {
+    const doc = `${adapters}\n<!-- example: order machine -->\n`;
+    expect(compareAllExamples(expireSource, doc)).toContain('"order machine" has 2 markers');
   });
 
   it("FSM-39 AC4: a docs marker that names no region fails, naming it", () => {

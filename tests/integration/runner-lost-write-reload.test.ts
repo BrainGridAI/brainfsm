@@ -48,6 +48,23 @@ const expectRivalUntouched = (store: ReturnType<typeof orderStore>) => {
   expect(store.writes(RIVAL)).toBe(0);
 };
 
+/** A runner with a recording logger and an effect counter, so each case can show no commit. */
+const observed = (store: ReturnType<typeof orderStore>) => {
+  const { lines, logger } = recordingLogger();
+  let effects = 0;
+  const runner = orderRunner(store, {
+    logger,
+    onExpired: () => {
+      effects += 1;
+    },
+  });
+  const expectNoCommit = () => {
+    expect(effects).toBe(0);
+    expect(lines.some((l) => l.message.includes("Transition committed"))).toBe(false);
+  };
+  return { runner, lines, expectNoCommit };
+};
+
 describe("FSM-39 R5: a lost write with no current reloads one time", () => {
   it("FSM-39 AC8.1: maxAttempts 1, no isOwned, another writer moved the row: CONFLICT", async () => {
     const store = losingStore(moveTo("CONFIRMED"));
@@ -72,8 +89,10 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
 
   it("FSM-39 AC8.2: maxAttempts 1, no isOwned, another writer deleted the row: NOT_FOUND", async () => {
     const store = losingStore((table) => void table.delete(KEY));
-    const res = await orderRunner(store).dispatch(KEY, "EXPIRE");
+    const obs = observed(store);
+    const res = await obs.runner.dispatch(KEY, "EXPIRE");
     expect(res).toEqual({ ok: false, reason: "NOT_FOUND", event: "EXPIRE", attempts: 1 });
+    obs.expectNoCommit();
     expect(store.loads(KEY)).toBe(2);
     expect(store.writes(KEY)).toBe(1);
     expectRivalUntouched(store);
@@ -81,10 +100,12 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
 
   it("FSM-39 AC8.3: maxAttempts 1, isOwned refuses the new row: OWNERSHIP_LOST", async () => {
     const store = losingStore(takeLease);
-    const res = await orderRunner(store).dispatch(KEY, "EXPIRE", {
+    const obs = observed(store);
+    const res = await obs.runner.dispatch(KEY, "EXPIRE", {
       isOwned: (snap) => snap.ctx.orderId === "order-1",
     });
     expect(res).toEqual({ ok: false, reason: "OWNERSHIP_LOST", event: "EXPIRE", attempts: 1 });
+    obs.expectNoCommit();
     expect(store.loads(KEY)).toBe(2);
     expect(store.writes(KEY)).toBe(1);
     expectRivalUntouched(store);
@@ -121,8 +142,9 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
         },
       },
     );
-    const { lines, logger } = recordingLogger();
-    await expect(orderRunner(store, { logger }).dispatch(KEY, "EXPIRE")).rejects.toThrow("db down");
+    const { runner, lines, expectNoCommit } = observed(store);
+    await expect(runner.dispatch(KEY, "EXPIRE")).rejects.toThrow("db down");
+    expectNoCommit();
     expect(store.loads(KEY)).toBe(2);
     expect(store.writes(KEY)).toBe(1);
     expect(lines.find((l) => l.message.endsWith("Adapter failed"))?.meta).toMatchObject({
@@ -133,8 +155,10 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
 
   it("FSM-39 AC8.6: current null still gives NOT_FOUND with no reload", async () => {
     const store = losingStore((table) => void table.delete(KEY), false);
-    const res = await orderRunner(store).dispatch(KEY, "EXPIRE");
+    const obs = observed(store);
+    const res = await obs.runner.dispatch(KEY, "EXPIRE");
     expect(res).toEqual({ ok: false, reason: "NOT_FOUND", event: "EXPIRE", attempts: 1 });
+    obs.expectNoCommit();
     expect(store.loads(KEY)).toBe(1);
     expect(store.writes(KEY)).toBe(1);
     expectRivalUntouched(store);
@@ -145,23 +169,24 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
       const row = table.get(KEY);
       if (row) table.set(KEY, { ...row, state: "GONE" as never, version: row.version + 1 });
     });
-    await expect(orderRunner(store).dispatch(KEY, "EXPIRE")).rejects.toBeInstanceOf(
-      UnknownStateError,
-    );
+    const obs = observed(store);
+    await expect(obs.runner.dispatch(KEY, "EXPIRE")).rejects.toBeInstanceOf(UnknownStateError);
+    obs.expectNoCommit();
     expect(store.loads(KEY)).toBe(2);
     expect(store.writes(KEY)).toBe(1);
   });
 
   it("FSM-39 AC8.8: isOwned throws on the new row: the dispatch rejects with that error", async () => {
     const store = losingStore(takeLease);
-    const { lines, logger } = recordingLogger();
-    const res = orderRunner(store, { logger }).dispatch(KEY, "EXPIRE", {
+    const { runner, lines, expectNoCommit } = observed(store);
+    const res = runner.dispatch(KEY, "EXPIRE", {
       isOwned: (snap) => {
         if (snap.ctx.orderId === "taken") throw new Error("lease read failed");
         return true;
       },
     });
     await expect(res).rejects.toThrow("lease read failed");
+    expectNoCommit();
     expect(store.loads(KEY)).toBe(2);
     expect(store.writes(KEY)).toBe(1);
     expect(lines.some((l) => l.message.includes("Ownership check threw"))).toBe(true);

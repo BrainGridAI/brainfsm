@@ -153,22 +153,24 @@ export function expireDue(
   const groups = new Map<string, typeof moves>();
   for (const move of moves) {
     const pair = JSON.stringify([move.success.from, move.success.to]);
-    groups.set(pair, [...(groups.get(pair) ?? []), move]);
+    const group = groups.get(pair);
+    if (group) group.push(move);
+    else groups.set(pair, [move]);
   }
   hooks.beforeWrite?.();
   const moved = store.transaction((update) => {
     const ids: string[] = [];
     for (const group of groups.values()) {
       const { from, to } = (group[0] as (typeof moves)[number]).success;
-      ids.push(
-        ...update({
-          tenantId,
-          from: from as OrderState,
-          to: to as OrderState,
-          ids: group.map((m) => m.row.id),
-          versions: group.map((m) => m.row.version),
-        }),
-      );
+      const returned = update({
+        tenantId,
+        from: from as OrderState,
+        to: to as OrderState,
+        ids: group.map((m) => m.row.id),
+        versions: group.map((m) => m.row.version),
+      });
+      // One push per id: a spread of a large group can pass the limit of function arguments.
+      for (const id of returned) ids.push(id);
     }
     hooks.afterUpdate?.();
     return ids;

@@ -27,7 +27,7 @@ Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `Adap
 1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` (or `undefined`) when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
 2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`). Write `input.nextCtx` as the new context in the same statement. It is the value the branch `update` returned, or the loaded `input.ctx` itself when the branch has no `update`, so an adapter that always writes `input.nextCtx` never loses a field. A `null` next context is written as `null`. On a retry after a lost write, the runner calls `update` again on the context it loaded again, so `input.nextCtx` never comes from a lost read.
    - If `1` row updated, return `{ applied: true, row: updatedRow }` (with an explicit `row` property).
-   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` on retry attempts (`attempt < maxAttempts`) or whenever `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
+   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` once more to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or `CONFLICT`: before a retry, and also after the last attempt, at `maxAttempts: 1` too, with no write after that load), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
 
 Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound. The caller must not change it either while `dispatch` runs. When a key comes from an object that other code can change, pass a copy (`{ tenantId: key.tenantId, id: key.id }`), as `fireDeadline` in [docs/api.md](./api.md) does.
 
@@ -237,22 +237,24 @@ export function expireDue(
   const groups = new Map<string, typeof moves>();
   for (const move of moves) {
     const pair = JSON.stringify([move.success.from, move.success.to]);
-    groups.set(pair, [...(groups.get(pair) ?? []), move]);
+    const group = groups.get(pair);
+    if (group) group.push(move);
+    else groups.set(pair, [move]);
   }
   hooks.beforeWrite?.();
   const moved = store.transaction((update) => {
     const ids: string[] = [];
     for (const group of groups.values()) {
       const { from, to } = (group[0] as (typeof moves)[number]).success;
-      ids.push(
-        ...update({
-          tenantId,
-          from: from as OrderState,
-          to: to as OrderState,
-          ids: group.map((m) => m.row.id),
-          versions: group.map((m) => m.row.version),
-        }),
-      );
+      const returned = update({
+        tenantId,
+        from: from as OrderState,
+        to: to as OrderState,
+        ids: group.map((m) => m.row.id),
+        versions: group.map((m) => m.row.version),
+      });
+      // One push per id: a spread of a large group can pass the limit of function arguments.
+      for (const id of returned) ids.push(id);
     }
     hooks.afterUpdate?.();
     return ids;

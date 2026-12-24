@@ -387,7 +387,8 @@ export function verifyMachine<M extends AnyMachine>(
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> & { readonly exploration: Exploration<M> };
 export function verifyMachine<M extends AnyMachine>(
   machine: M,
-  options?: VerifyMachineOptions<MachineState<M>>,
+  // No explore here: a value with explore must match the overload above, nested settled too.
+  options?: VerifyMachineOptions<MachineState<M>> & { readonly explore?: undefined },
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>>;
 export function verifyMachine<M extends AnyMachine>(
   machine: M,
@@ -413,8 +414,8 @@ export function verifyMachine<M extends AnyMachine>(
     }
     return analysis;
   }
-  // With explore, the top-level settled list gets the list check of the explorer first, and
-  // both checks use that one checked copy.
+  // With explore, settled is read as explore is: an own data property only, with the list check
+  // of the explorer first. Both checks get that one checked copy, and no other list.
   let topSettled: readonly unknown[] | undefined;
   let graphOptions = options;
   if (typeof options === "object" && options !== null) {
@@ -422,13 +423,11 @@ export function verifyMachine<M extends AnyMachine>(
     if (d && !Object.hasOwn(d, "value")) {
       throw new TypeError("verifyMachine: settled must be a data property, not a getter");
     }
-    if (d?.value !== undefined) {
-      topSettled = settledList(d.value);
-      graphOptions = {
-        allowUnreachable: options.allowUnreachable,
-        settled: topSettled as readonly MachineState<M>[],
-      };
-    }
+    if (d?.value !== undefined) topSettled = settledList(d.value);
+    graphOptions = {
+      allowUnreachable: options.allowUnreachable,
+      settled: topSettled as readonly MachineState<M>[] | undefined,
+    };
   }
   const analysis = analyzeMachine(machine, graphOptions);
   if (typeof domain === "object" && domain !== null && Object.hasOwn(domain, "settled")) {
