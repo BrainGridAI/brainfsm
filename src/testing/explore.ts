@@ -26,6 +26,9 @@ const gpd = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
   return d && Object.setPrototypeOf(d, null);
 };
 
+/** The most steps one canonical form may take, so a value that shares objects cannot hang. */
+const MAX_KEY_STEPS = 10_000_000;
+
 /** The default of `maxConfigurations`. */
 const DEFAULT_MAX_CONFIGURATIONS = 10_000;
 
@@ -204,7 +207,14 @@ type Step =
 const encodeInto = (root: unknown, rootPath: string, out: string[]): string | null => {
   const open = new Set<object>();
   const stack: Step[] = [{ t: 0, v: root, path: rootPath }];
+  let steps = 0;
   while (stack.length > 0) {
+    // A value that shares objects is walked once per reference, so its form can grow fast.
+    if (++steps > MAX_KEY_STEPS) {
+      throw new RangeError(
+        `exploreMachine: the canonical form of ${rootPath} passed ${MAX_KEY_STEPS} steps; a context that shares objects is walked once per reference, so narrow it or set abstract`,
+      );
+    }
     const step = stack.pop() as Step;
     if (step.t === 2) {
       out.push(step.text);
@@ -786,12 +796,10 @@ export function explore<M extends AnyMachine>(
       if (res.ok) {
         enabled = true;
         fired.add(res.rule);
+        // After a second run, the copy is the first outcome even when both outcomes look equal:
+        // the second run can change the object the first returned and return a fresh equal one.
         const next =
-          unstable && firstNext !== undefined
-            ? firstNext.value
-            : hasOwn(res, "nextCtx")
-              ? res.nextCtx
-              : ctx;
+          firstNext !== undefined ? firstNext.value : hasOwn(res, "nextCtx") ? res.nextCtx : ctx;
         const key = keyOf(res.to, next);
         if (typeof key !== "string") {
           notPlain(key.path, () => traceOf(head, i));

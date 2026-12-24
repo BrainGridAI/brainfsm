@@ -355,8 +355,25 @@ export function verifyMachine<M extends AnyMachine>(
   }
   if (lines.length > 0) {
     const err = new MachineVerificationError(analysis.machineName, analysis.violations);
+    const head = `[${oneLine(String(analysis.machineName))}] `;
+    let text: string;
+    try {
+      text = head + lines.join("\n");
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      // A message longer than a string can hold keeps one line per violation and issue.
+      text =
+        head +
+        [
+          ...analysis.violations.map((v) => v.message),
+          ...exploration.issues.map((i) => issueLines(i as ExploreIssue<AnyMachine>)[0] as string),
+          "(the traces are longer than a string can hold: read error.exploration)",
+        ]
+          .map(oneLine)
+          .join("\n");
+    }
     Object.defineProperty(err, "message", {
-      value: `[${oneLine(String(analysis.machineName))}] ${lines.join("\n")}`,
+      value: text,
       configurable: true,
       writable: true,
     });

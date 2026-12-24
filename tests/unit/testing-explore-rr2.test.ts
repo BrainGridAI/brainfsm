@@ -3,9 +3,13 @@
  */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { context, defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
-import { exploreMachine, verifyMachine } from "../../src/testing/index.js";
+import {
+  exploreMachine,
+  MachineVerificationError,
+  verifyMachine,
+} from "../../src/testing/index.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 
@@ -385,5 +389,94 @@ describe("FSM-35 R14: the README promises a trace only where the issue has one",
     );
     expect(absences).toHaveLength(2);
     for (const issue of absences) expect("trace" in issue).toBe(false);
+  });
+});
+
+describe("FSM-35 R7: after a second run the search goes on with the first outcome", () => {
+  it("FSM-35 AC10: an update that changes its last result and returns an equal fresh one is followed with n=1", () => {
+    let previous: { n: number } | undefined;
+    const machine = goMachine(() => {
+      if (previous) previous.n = 2;
+      previous = { n: 1 };
+      return previous;
+    });
+    const result = exploreMachine(machine, {
+      start: [{ ctx: { n: 0 } }],
+      invariants: { "B holds n 2": ({ state, ctx }) => state === "A" || ctx.n === 2 },
+    });
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ kind: "INVARIANT", state: "B", ctx: { n: 1 } }),
+    );
+  });
+});
+
+describe("FSM-35 R6: a context that shares objects stops with a RangeError, not a hang", () => {
+  it("FSM-35 AC9: a context of 31 objects shared 2^30 times throws a RangeError that names the limit", () => {
+    let v: object = { n: 0 };
+    for (let i = 0; i < 30; i++) v = { a: v, b: v };
+    const machine = defineMachine({
+      name: "go",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    });
+    expect(() => exploreMachine(machine, { start: [{ ctx: v as never }] })).toThrow(
+      /passed 10000000 steps/,
+    );
+  });
+});
+
+describe("FSM-35 R11: a message too long for a string keeps the error and its exploration", () => {
+  it("FSM-35 AC14: when joining the trace lines fails, the error keeps one line per issue", () => {
+    const machine = defineMachine({
+      name: "m",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", guard: () => false }] }, B: {} },
+    });
+    const join = Array.prototype.join;
+    let failed = false;
+    const spy = vi.spyOn(Array.prototype, "join").mockImplementation(function (
+      this: unknown[],
+      sep,
+    ) {
+      // The first join of the message lines fails as a string past the engine's limit does.
+      if (!failed && sep === "\n" && this.some((l) => String(l).startsWith("   start:"))) {
+        failed = true;
+        throw new RangeError("Invalid string length");
+      }
+      return join.call(this, sep);
+    });
+    let thrown: unknown;
+    try {
+      verifyMachine(machine, { explore: { start: [{ ctx: {} }] } });
+    } catch (error) {
+      thrown = error;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(failed).toBe(true);
+    expect(thrown).toBeInstanceOf(MachineVerificationError);
+    const err = thrown as MachineVerificationError & {
+      exploration?: { issues: readonly unknown[] };
+    };
+    expect(err.exploration?.issues.length).toBeGreaterThan(0);
+    expect(err.message).toContain('[m] DEADLOCK in "A"');
+    expect(err.message).toContain("read error.exploration");
+  });
+});
+
+describe("FSM-35 R14: the CI example lets the error fail the run", () => {
+  it("FSM-35 AC18: the verify block calls verifyMachine with no catch, and the call throws", async () => {
+    const docs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+    const at = docs.indexOf("export const verifyPayment");
+    expect(at).toBeGreaterThan(0);
+    const block = docs.slice(docs.lastIndexOf("```ts", at), docs.indexOf("```", at));
+    expect(block).not.toContain("catch");
+    expect(block).not.toContain("try {");
+    const ex = await import("../../docs/examples/payment-explore.js");
+    expect(() => ex.verifyPayment()).toThrow(MachineVerificationError);
   });
 });

@@ -112,20 +112,15 @@ Each trace is the input of `replay` from `@braingrid/brainfsm/flow`: paste `trac
 <!-- example: verify with explore -->
 
 ```ts
-let message = "";
-try {
-  verifyMachine(guardedPayment, { explore: domain });
-} catch (err) {
-  if (err instanceof MachineVerificationError) message = err.message;
-}
-// message:
+// In a CI test, call it as it is: the MachineVerificationError fails the run.
+export const verifyPayment = () => verifyMachine(guardedPayment, { explore: domain });
+// The message of that error:
 // [payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)
 //    start: PENDING {"amount":0,"attempts":0}
 //    1. DECLINE
 //    2. DECLINE
 //    3. AUTHORIZE {"amount":1}
 // DEADLOCK in "AUTHORIZED" with {"amount":4200,"attempts":2}: ...
-export const verifyMessage = message;
 ```
 
 `verifyMachine` with `explore` runs the graph check, then the exploration. Pass `explore` in an options value whose type shows it: a variable typed as `VerifyMachineOptions` hides `explore` from TypeScript, and the result type then has no `exploration`. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. When you set only `maxDepth`, the default `maxConfigurations` still applies: the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.
@@ -138,9 +133,9 @@ export const verifyMessage = message;
 - **Plain data** is a string, a finite number, a boolean, `null`, a dense array of plain data, or an object with the prototype `Object.prototype` or `null` whose own enumerable data properties are plain data, with no cycle. `NaN`, `undefined`, a class instance, a getter and a cycle are `CONTEXT_NOT_PLAIN`.
 - **Stability.** The explorer samples purity; it does not check every run. On the first success, the first refusal, the first guard fault and the first update fault of each rule, the probe runs two times; other probes run once. Keep guards and updates pure: a clock, a random value or a change to the context breaks every result. When the two runs differ, the explorer reports `UNSTABLE` with the first rule of the probe, and a guard that runs only on a later probe can change with no report. A guard that the core runs but does not name in the result (an earlier branch that returned `false`) gets no second run of its own.
 - **Rule coverage shows a thin domain.** A clean result with a `RULE_NEVER_FIRED` says that your samples never reach that branch. Add a sample that does, or list the rule in `allow.unfiredRules`.
-- **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes. The limits do not bound the size of each context and payload (a context that shares objects can expand to a large canonical form), the number of branches, invariants and starts, the size of the machine, the size of the `allow` lists, or the length of the traces the result returns.
+- **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes. The limits do not bound the size of each context and payload (a context that shares objects can expand to a large canonical form), the number of branches, invariants and starts, the size of the machine, the size of the `allow` lists, or the length of the traces the result returns. One canonical form stops at 10,000,000 steps with a `RangeError`, so a context that shares objects cannot hang the search.
 - **Traces.** Each issue that has a trace holds the whole event sequence from its start, so the total size of the returned traces grows with the number of issues and their depth. Set `maxDepth` to keep traces short.
-- `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads. One exception: after an `UNSTABLE`, the search goes on with a copy of the next context of the first run, because the second run can change the object the first returned; an issue past that point can hold the copy.
+- `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads. One exception: after a probe that runs two times, the search goes on with a copy of the next context of the first run, because the second run can change the object the first returned; an issue past that point can hold the copy.
 
 ## Correlation Scanner Rules
 

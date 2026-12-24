@@ -84,18 +84,23 @@ export const replayed =
 // #endregion
 
 // #region verify with explore
-let message = "";
-try {
-  verifyMachine(guardedPayment, { explore: domain });
-} catch (err) {
-  if (err instanceof MachineVerificationError) message = err.message;
-}
-// message:
+// In a CI test, call it as it is: the MachineVerificationError fails the run.
+export const verifyPayment = () => verifyMachine(guardedPayment, { explore: domain });
+// The message of that error:
 // [payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)
 //    start: PENDING {"amount":0,"attempts":0}
 //    1. DECLINE
 //    2. DECLINE
 //    3. AUTHORIZE {"amount":1}
 // DEADLOCK in "AUTHORIZED" with {"amount":4200,"attempts":2}: ...
-export const verifyMessage = message;
 // #endregion
+
+/** The message the docs show, read for the docs test. Any other error is thrown again. */
+let message = "";
+try {
+  verifyPayment();
+} catch (err) {
+  if (!(err instanceof MachineVerificationError)) throw err;
+  message = err.message;
+}
+export const verifyMessage = message;
