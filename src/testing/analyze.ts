@@ -261,8 +261,23 @@ const clip = (line: string): string =>
     ? line
     : `${line.slice(0, MAX_LINE)}... (${line.length - MAX_LINE} more characters)`;
 
+/**
+ * One line of the message: the text cut to `MAX_LINE` before it is escaped, so the escapes of a
+ * text of the longest length a string can hold cannot pass that length, then cut again.
+ */
+const lineOf = (raw: string): string =>
+  raw.length <= MAX_LINE
+    ? clip(oneLine(raw))
+    : `${clip(oneLine(raw.slice(0, MAX_LINE)))}... (${raw.length - MAX_LINE} more characters)`;
+
 /** A name in double quotes, with any control character escaped. */
-const q = (name: unknown): string => `"${oneLine(JSON.stringify(String(name)).slice(1, -1))}"`;
+const q = (name: unknown): string => {
+  // Cut before the escape, so a name of the longest length a string can hold still fits.
+  const text = String(name);
+  const head = text.length > MAX_LINE ? text.slice(0, MAX_LINE) : text;
+  const rest = text.length > MAX_LINE ? `... (${text.length - MAX_LINE} more characters)` : "";
+  return `"${oneLine(JSON.stringify(head).slice(1, -1))}"${rest}`;
+};
 
 /** A name as it is, or as a JSON string when it holds a control character, so it stays on one line. */
 const nameOf = (name: unknown): string => {
@@ -374,7 +389,15 @@ export function verifyMachine<M extends AnyMachine>(
   if (analysis.violations.length > 0 || exploration.issues.length > 0 || limitLine !== undefined) {
     // The error is made with no violations, so its constructor joins no message: the violations
     // go on after, and the message below is the capped one.
-    const err = new MachineVerificationError(analysis.machineName, []);
+    // An empty name too: the constructor puts the name in its message, and a name of the longest
+    // length a string can hold would not fit. The real name goes on after.
+    const err = new MachineVerificationError("", []);
+    Object.defineProperty(err, "machineName", {
+      value: analysis.machineName,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    });
     Object.defineProperty(err, "violations", {
       value: analysis.violations,
       configurable: true,
@@ -389,10 +412,10 @@ export function verifyMachine<M extends AnyMachine>(
     // Lines are built as they are read and the message stops at MAX_MESSAGE, so a long trace or
     // name cannot pass what a string can hold. The whole result is on error.exploration. Each line
     // prints a character that can break a line as its escape, so it stays one line.
-    let text = `[${clip(oneLine(String(analysis.machineName)))}] `;
+    let text = `[${lineOf(String(analysis.machineName))}] `;
     let first = true;
     for (const raw of allLines()) {
-      const next = clip(oneLine(raw));
+      const next = lineOf(raw);
       if (text.length + next.length + 1 > MAX_MESSAGE) {
         text += "\n(more lines: read error.exploration)";
         if (limitLine !== undefined) text += `\n${limitLine}`;

@@ -1,6 +1,7 @@
 /**
  * FSM-35: reproductions of the second and third sets of explorer defects, one per mechanism.
  */
+import { constants } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import {
 } from "../../src/testing/index.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
+const { MAX_STRING_LENGTH } = constants;
 
 /** A to the terminal B on GO, with an optional update. */
 const goMachine = (update?: (p: { ctx: { n: number } }) => { n: number }) =>
@@ -704,5 +706,30 @@ describe("FSM-35 R3: the stand-in constructor can go on a prototype between the 
       exploreMachine(goMachine(), { start: [{ ctx: { n: 0 } }], abstract: () => p as never });
     });
     expect(seen).toEqual([]);
+  });
+});
+
+describe("FSM-35 R11: a machine name of the longest string length keeps the error", () => {
+  it("FSM-35 AC14: verifyMachine with explore throws MachineVerificationError with its exploration", () => {
+    const name = "x".repeat(MAX_STRING_LENGTH);
+    const machine = defineMachine({
+      name,
+      context: context<null>(),
+      events: { go: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { go: [{ to: "B", guard: () => false }] }, B: {} },
+    });
+    let err: unknown;
+    try {
+      verifyMachine(machine, { explore: { start: [{ ctx: null }] } });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MachineVerificationError);
+    const v = err as MachineVerificationError;
+    expect(v.machineName).toBe(name);
+    expect(v.exploration?.issues).toContainEqual(expect.objectContaining({ kind: "DEADLOCK" }));
+    expect(v.message.length).toBeLessThanOrEqual(1_100_000);
   });
 });

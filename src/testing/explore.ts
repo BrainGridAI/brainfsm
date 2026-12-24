@@ -537,6 +537,9 @@ export function explore<M extends AnyMachine>(
   );
   const { states, events, declaredStates, internal } = bundle;
   const terminalSet = new Set<string>(bundle.terminal);
+  // A state is keyed by its number, so a state name of any length adds a few characters to a key.
+  const stateNumber = new Map<string, number>();
+  for (const st of states) if (!stateNumber.has(st)) stateNumber.set(st, stateNumber.size);
   const ruleFrom = new Map<string, string>();
   for (const edge of internal.edges)
     if (!ruleFrom.has(edge.rule)) ruleFrom.set(edge.rule, edge.from);
@@ -690,7 +693,8 @@ export function explore<M extends AnyMachine>(
   };
 
   const keyOf = (state: string, ctx: unknown): string | { readonly path: string } => {
-    const head = JSON.stringify(state);
+    const n = stateNumber.get(state);
+    const head = n === undefined ? JSON.stringify(state) : `${n}:`;
     const k = encode(ctx, "ctx");
     if (typeof k !== "string" || abstractFn === undefined) {
       return typeof k === "string" ? head + k : k;
@@ -738,8 +742,10 @@ export function explore<M extends AnyMachine>(
     if (terminalSet.has(state)) ends.push(slot);
     if (invariantList.length > 0) {
       const point = freeze({ state: state as State, ctx: ctx as Ctx });
-      for (const [name, fn] of invariantList) {
-        const once = `${JSON.stringify(name)}${JSON.stringify(state)}`;
+      for (let j = 0; j < invariantList.length; j++) {
+        const [name, fn] = invariantList[j] as (typeof invariantList)[number];
+        // Numbers, not names, so a long name adds a few characters to this key.
+        const once = `${j}:${stateNumber.get(state) ?? JSON.stringify(state)}`;
         if (reportedInvariants.has(once)) continue;
         let cause: unknown;
         let held = false;
