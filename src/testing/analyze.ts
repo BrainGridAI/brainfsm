@@ -24,6 +24,12 @@ const freeze = Object.freeze;
 
 export type { GraphViolation } from "../core/errors.js";
 
+/** A list entry for an error message, with no call of caller code: an object or a function by type. */
+const entryName = (v: unknown): string =>
+  (typeof v === "object" && v !== null) || typeof v === "function"
+    ? `a value of type ${typeof v}`
+    : String(v);
+
 export interface VerifyMachineOptions<State extends string> {
   readonly allowUnreachable?: readonly NoInfer<State>[] | undefined;
   /**
@@ -78,7 +84,7 @@ export function analyzeMachine<M extends AnyMachine>(
       if (!declaredStates.has(allowed)) {
         throw new InvalidMachineDefinitionError(
           nameVal,
-          `allowUnreachable state "${String(allowed)}" missing from transitions`,
+          `allowUnreachable state "${entryName(allowed)}" missing from transitions`,
         );
       }
       allowSet.add(allowed);
@@ -94,7 +100,7 @@ export function analyzeMachine<M extends AnyMachine>(
       if (!declaredStates.has(settled)) {
         throw new InvalidMachineDefinitionError(
           nameVal,
-          `settled state "${String(settled)}" missing from transitions`,
+          `settled state "${entryName(settled)}" missing from transitions`,
         );
       }
       settledSet.add(settled);

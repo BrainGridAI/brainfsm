@@ -124,6 +124,8 @@ describe("FSM-39 R2: the set-based move moves, skips and reports the right rows"
     expect(res.refused).toEqual([]);
     expect(new Set(notified)).toEqual(new Set(rows.map((r) => r.id)));
     expect(logs).toHaveLength(500);
+    expectLogsAfterCommit(logs, res.moved);
+    expect(new Set(logs.map((l) => l.orderId))).toEqual(new Set(rows.map((r) => r.id)));
     expect(store.updates()).toBe(1);
     expect(store.commits()).toBe(1);
     expectUntouched(store);

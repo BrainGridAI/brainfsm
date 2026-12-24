@@ -103,6 +103,24 @@ describe("FSM-39 R3: a settled state is a valid end", () => {
     expect(analyzeMachine(order, { settled: ["EXPIRED"] })).toEqual(analyzeMachine(order, {}));
   });
 
+  it("FSM-39 AC5: a settled state that nothing reaches stays unreachable, and allowUnreachable still exempts it", () => {
+    const island = defineMachine({
+      name: "island",
+      events: { END: null, STAY: null },
+      initial: "A",
+      terminal: ["Z"],
+      transitions: { A: { END: [{ to: "Z" }] }, B: { STAY: [{ to: "B" }] }, Z: {} },
+    });
+    const settledOnly = analyzeMachine(island, { settled: ["B"] });
+    expect(settledOnly.reachableStates).not.toContain("B");
+    expect(settledOnly.violations.map((v) => `${v.kind}:${v.state}`)).toContain(
+      "UNREACHABLE_STATE:B",
+    );
+    const both = analyzeMachine(island, { settled: ["B"], allowUnreachable: ["B"] });
+    expect(both.reachableStates).not.toContain("B");
+    expect(both.violations).toEqual([]);
+  });
+
   it("FSM-39 AC5: a settled state keeps its edges: what it reaches stays reachable", () => {
     // TRIAL reaches PAUSED only through ACTIVE, so the edge out of ACTIVE is still followed.
     expect(analyzeMachine(plan, { settled: ["ACTIVE"] }).reachableStates).toContain("PAUSED");
@@ -177,6 +195,25 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
     expect(() => verifyMachine(order, { settled: ["NOPE" as never] })).toThrow(
       'settled state "NOPE" missing from transitions',
     );
+  });
+
+  it("FSM-39 AC6.3: an object entry throws InvalidMachineDefinitionError, with no call of its conversion", () => {
+    let calls = 0;
+    const hostile = {
+      [Symbol.toPrimitive]() {
+        calls += 1;
+        throw new Error("conversion");
+      },
+    };
+    for (const entry of [Object.create(null), hostile]) {
+      const call = () => analyzeMachine(order, { settled: [entry as never] });
+      expect(call).toThrow(InvalidMachineDefinitionError);
+      expect(call).toThrow('settled state "a value of type object" missing from transitions');
+      expect(() => verifyMachine(order, { settled: [entry as never] })).toThrow(
+        InvalidMachineDefinitionError,
+      );
+    }
+    expect(calls).toBe(0);
   });
 
   it("FSM-39 AC6.3: a number throws, naming it", () => {

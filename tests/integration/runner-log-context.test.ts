@@ -196,6 +196,38 @@ describe("FSM-39 R1: a dispatch adds host fields to its log lines", () => {
         });
         return lines;
       },
+      // Guard blocked
+      async () => {
+        const store = orderStore({ "kernos:blocked": pending("kernos", "blocked") });
+        const { lines, logger } = recordingLogger();
+        const res = await orderRunner(store, { logger }).dispatch("kernos:blocked", "CONFIRM", {
+          logContext: host,
+        });
+        expect(res).toMatchObject({ ok: false, reason: "GUARD_BLOCKED" });
+        expect(lines.some((l) => l.message.includes("Guard blocked"))).toBe(true);
+        return lines;
+      },
+      // Update fault
+      async () => {
+        const store = orderStore({ "kernos:badupdate": pending("kernos", "badupdate") });
+        const { lines, logger } = recordingLogger();
+        const res = await orderRunner(store, { logger }).dispatch("kernos:badupdate", "CANCEL", {
+          logContext: host,
+        });
+        expect(res).toMatchObject({ ok: false, reason: "UPDATE_FAULT" });
+        expect(lines.some((l) => l.message.includes("update fault"))).toBe(true);
+        return lines;
+      },
+      // dispatchOrThrow commits with the host fields
+      async () => {
+        const store = orderStore({ "kernos:o": pending("kernos", "o") });
+        const { lines, logger } = recordingLogger();
+        await orderRunner(store, { logger }).dispatchOrThrow("kernos:o", "EXPIRE", {
+          logContext: host,
+        });
+        expect(lines.some((l) => l.message.includes("Transition committed"))).toBe(true);
+        return lines;
+      },
       // Adapter failed with no loaded row, and with one
       async () => {
         const store = orderStore(

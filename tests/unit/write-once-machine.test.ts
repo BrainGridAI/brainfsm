@@ -44,12 +44,25 @@ describe("FSM-39 R7: a write-once machine with no events", () => {
       { initial: "PROCESSED", transitions: { PROCESSED: {} } },
       // A terminal state that is not the initial one.
       { initial: "NEW", terminal: ["DONE"], transitions: { NEW: {}, DONE: {} } },
+      // A state named with the empty string, not terminal.
+      { initial: "", terminal: [], transitions: { "": {} } },
     ];
     for (const shape of bad) {
       const define = () => defineMachine({ name: "upload", events: {}, ...shape } as never);
       expect(define).toThrow(InvalidMachineDefinitionError);
       expect(define).toThrow("empty events");
     }
+  });
+
+  it("FSM-39 AC10.1: a repeated terminal name of the one state is still a write-once machine", () => {
+    const twice = defineMachine({
+      name: "upload",
+      events: {},
+      initial: "S",
+      terminal: ["S", "S"],
+      transitions: { S: {} },
+    });
+    expect(twice.isTerminal("S")).toBe(true);
   });
 
   it("FSM-39 AC10.2: a machine with no events and another problem is refused with the error of that problem", () => {

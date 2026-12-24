@@ -87,14 +87,14 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
   });
 
   it("FSM-39 AC2.15: a proxy whose descriptor trap throws on a later read gives no field at all", async () => {
-    let reads = 0;
+    // The trap answers the first read of b, which lists it, and throws on the next read of b,
+    // which takes its value: a's field is collected first, and then the read of b fails.
+    let readsOfB = 0;
     const value = new Proxy(
       { a: "1", b: "2" },
       {
         getOwnPropertyDescriptor(t, k) {
-          reads += 1;
-          // Object.keys reads each descriptor once; the runner's own read of b is the fourth.
-          if (reads === 4) throw new Error("trap");
+          if (k === "b" && ++readsOfB > 1) throw new Error("trap");
           return Reflect.getOwnPropertyDescriptor(t, k);
         },
       },
@@ -133,6 +133,16 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     const { meta, ok } = await expireWith(value);
     expect(ok).toBe(true);
     expect(Object.hasOwn(meta, "a")).toBe(false);
+  });
+
+  it("FSM-39 AC2.3: a non-enumerable data property is not read", async () => {
+    const value = Object.defineProperty({ ok: "a" }, "hidden", {
+      value: "private",
+      enumerable: false,
+    });
+    const { meta } = await expireWith(value);
+    expect(meta.ok).toBe("a");
+    expect(Object.hasOwn(meta, "hidden")).toBe(false);
   });
 
   it("FSM-39 AC2.4: __proto__, an Object.prototype name and a non-ASCII key are dropped", async () => {
@@ -204,6 +214,19 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     expect(meta["a b#2"]).toBe("host");
     expect(Object.values(meta)).toContain("c1");
     expect(Object.values(meta)).toContain("c2");
+  });
+
+  it("FSM-39 AC2.14: a custom prototype with a null parent and an own __proto__ getter is refused", async () => {
+    const proto = Object.defineProperty(Object.create(null), "__proto__", { get() {} });
+    await refusedBeforeLoad(Object.assign(Object.create(proto), { id: "1" }));
+  });
+
+  it("FSM-39 AC2.14: an object of another realm is still read", async () => {
+    const { runInNewContext } = await import("node:vm");
+    const value = runInNewContext('({ requestId: "r-1" })') as object;
+    const { meta, ok } = await expireWith(value);
+    expect(ok).toBe(true);
+    expect(meta.requestId).toBe("r-1");
   });
 
   it("FSM-39 AC2.14: a Map is refused before the row is read", async () => {

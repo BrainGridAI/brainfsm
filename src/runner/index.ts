@@ -547,6 +547,13 @@ function readLogContext(raw: unknown, machineName: string, read: boolean): HostF
     if (plain) {
       const proto = Object.getPrototypeOf(raw) as object | null;
       plain = proto === null || isRealmRootObjectPrototype(proto);
+      if (plain && proto !== null && proto !== Object.prototype) {
+        const ctor: unknown = ownDesc(proto, "constructor")?.value;
+        plain =
+          typeof ctor === "function" &&
+          ownDesc(ctor, "prototype")?.value === proto &&
+          ownDesc(ctor, "name")?.value === "Object";
+      }
     }
   } catch {
     return NO_HOST_FIELDS;

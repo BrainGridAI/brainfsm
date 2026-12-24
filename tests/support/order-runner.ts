@@ -33,12 +33,20 @@ export const makeOrder = (correlate?: (ctx: OrderCtx) => object) =>
             to: "CONFIRMED",
             guard: ({ ctx }) => {
               if (ctx.orderId === "explode") throw new Error("guard exploded");
-              return true;
+              return ctx.orderId !== "blocked";
             },
           },
         ],
         EXPIRE: [{ to: "EXPIRED", effects: ["NOTIFY_EXPIRED"] }],
-        CANCEL: [{ to: "CANCELLED" }],
+        CANCEL: [
+          {
+            to: "CANCELLED",
+            update: ({ ctx }) => {
+              if (ctx.orderId === "badupdate") throw new Error("update exploded");
+              return ctx;
+            },
+          },
+        ],
       },
       CONFIRMED: { CANCEL: [{ to: "CANCELLED" }] },
       EXPIRED: {},
