@@ -371,17 +371,15 @@ const PROMISE_THEN = Promise.prototype.then;
  */
 const handlePromise = (v: unknown): boolean => {
   if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
-  // `then` reads the first `constructor` on the chain. Put the stand-in on the value, or, when the
-  // value takes no new key, on the object that holds that `constructor`.
-  let holder: object | null = null;
+  // `then` reads the first `constructor` on the chain. Put the stand-in on the first object, from
+  // the value up to the one that holds that `constructor`, that takes it: any of them shadows it.
+  const targets: object[] = [];
   for (let o: object | null = v as object, n = MAX_KEY_STEPS; o && n > 0; o = getProto(o), n--) {
-    if (gpd(o, "constructor")) {
-      holder = o;
-      break;
-    }
+    targets.push(o);
+    if (gpd(o, "constructor")) break;
   }
   let restore: (() => void) | undefined;
-  for (const target of holder && holder !== v ? [v as object, holder] : [v as object]) {
+  for (const target of targets) {
     const own = gpd(target, "constructor");
     try {
       Object.defineProperty(target, "constructor", {
@@ -654,7 +652,14 @@ export function explore<M extends AnyMachine>(
   const index = new Map<string, number>();
   const issues: Issue[] = [];
   const fired = new Set<string>();
-  const checked = new Set<string>();
+  // The rules checked for each mark. A set per mark keeps each rule name as the core gave it, so
+  // a long name is hashed once and never joined to a mark.
+  const checked: Record<string, Set<string>> = {
+    "+": new Set(),
+    "-": new Set(),
+    g: new Set(),
+    u: new Set(),
+  };
   const reached = new Set<string>();
   const stuck = new Set<number>();
   const faultedSlots = new Set<number>();
@@ -786,18 +791,22 @@ export function explore<M extends AnyMachine>(
   }
 
   /** The outcome of a probe as one string, for the stability check. */
-  const outcomeOf = (res: TransitionResult<string, string, string, unknown>): string => {
+  // An outcome is a list of parts, compared part by part, so a long refused list of long rule
+  // names is never joined into one string that could pass what a string can hold.
+  const outcomeOf = (res: TransitionResult<string, string, string, unknown>): readonly string[] => {
     if (!res.ok) {
       // Only own fields: a failure that has no rule or refused list reads none from a prototype.
       const r = res as { reason: string; rule?: string; refused?: readonly string[] };
       const rule = hasOwn(r, "rule") ? r.rule : "";
       const refused = hasOwn(r, "refused") ? (r.refused as readonly string[]) : [];
-      return `${r.reason} ${rule} ${refused.join(",")}`;
+      return [r.reason, String(rule), ...refused.map(String)];
     }
-    if (!hasOwn(res, "nextCtx")) return `ok ${res.to} ${res.rule}`;
+    if (!hasOwn(res, "nextCtx")) return ["ok", res.to, res.rule];
     const k = encode(res.nextCtx, "nextCtx");
-    return `ok ${res.to} ${res.rule} ${typeof k === "string" ? k : `!${k.path}`}`;
+    return ["ok", res.to, res.rule, typeof k === "string" ? k : `!${k.path}`];
   };
+  const sameOutcome = (a: readonly string[], b: readonly string[]): boolean =>
+    a.length === b.length && a.every((part, i) => part === b[i]);
 
   for (let head = 0; head < slotState.length; head++) {
     const state = slotState[head] as string;
@@ -831,8 +840,9 @@ export function explore<M extends AnyMachine>(
           : res.reason === "GUARD_FAULT"
             ? "g"
             : "u";
-      if (touched.some((r) => !checked.has(mark + r))) {
-        for (const r of touched) checked.add(mark + r);
+      const marked = checked[mark] as Set<string>;
+      if (touched.some((r) => !marked.has(r))) {
+        for (const r of touched) marked.add(r);
         const ctxAfter = formOf(ctx);
         const payloadAfter = input.payload === undefined ? "" : formOf(input.payload);
         // Encode the first outcome now: the second run can change an object the first returned.
@@ -852,7 +862,7 @@ export function explore<M extends AnyMachine>(
           formOf(ctx) !== ctxAfter ||
           payloadAfter !== payloadBefore ||
           (input.payload !== undefined && formOf(input.payload) !== payloadAfter);
-        if (moved || first !== outcomeOf(again)) {
+        if (moved || !sameOutcome(first, outcomeOf(again))) {
           issues.push(
             freeze({
               kind: "UNSTABLE" as const,

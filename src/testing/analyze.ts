@@ -270,6 +270,9 @@ const nameOf = (name: unknown): string => {
   return HAS_BREAK.test(text) ? q(text) : text;
 };
 
+const quote = q;
+const formatValue = formatPayload;
+
 /** One line per entry of a trace, numbered from 1, under the start point, built as it is read. */
 function* traceLines(trace: ExploreTrace<AnyMachine>): Generator<string> {
   yield `   start: ${nameOf(trace.start.state)} ${formatPayload(trace.start.ctx)}`;
@@ -279,11 +282,29 @@ function* traceLines(trace: ExploreTrace<AnyMachine>): Generator<string> {
   }
 }
 
-/** The message line of one issue. */
+/**
+ * The refused rules of a deadlock, joined until the list passes `MAX_LINE`, then a count of the
+ * rest, so a long list of long names cannot pass what a string can hold.
+ */
+const refusedText = (refused: readonly unknown[]): string => {
+  let out = "";
+  for (let i = 0; i < refused.length; i++) {
+    const name = clip(nameOf(refused[i]));
+    if (i > 0 && out.length + name.length + 2 > MAX_LINE) {
+      return `${out}, ... (${refused.length - i} more rules)`;
+    }
+    out += (i > 0 ? ", " : "") + name;
+  }
+  return out || "none";
+};
+
+/** The message line of one issue. Each part is cut first, so the line cannot pass a string. */
 const issueHead = (issue: ExploreIssue<AnyMachine>): string => {
+  const q = (name: unknown): string => clip(quote(name));
+  const formatPayload = (v: unknown): string => clip(formatValue(v));
   switch (issue.kind) {
     case "DEADLOCK":
-      return `DEADLOCK in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no input of the domain is accepted (refused: ${issue.refused.map(nameOf).join(", ") || "none"})`;
+      return `DEADLOCK in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no input of the domain is accepted (refused: ${refusedText(issue.refused)})`;
     case "CANNOT_FINISH":
       return `CANNOT_FINISH in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no sequence of the domain reaches a terminal state`;
     case "INVARIANT":

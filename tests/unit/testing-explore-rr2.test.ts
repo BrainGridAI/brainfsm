@@ -663,3 +663,46 @@ describe("FSM-35 R3: the explorer marks a native promise handled with no forward
     expect(seen).toEqual([]);
   });
 });
+
+describe("FSM-35 R11: a deadlock with many long refused rules keeps the error", () => {
+  it("FSM-35 AC14: 540 refused rules of 1,000,000 characters each give the error, not a RangeError", () => {
+    // Each event name differs at its start: names of one length share one hash, and a match would
+    // run to the end of each name.
+    const long = "E".repeat(1_000_000);
+    const names = Array.from({ length: 540 }, (_, i) => `e${i}${long}`);
+    const events = Object.fromEntries(names.map((n) => [n, null]));
+    const fromA = Object.fromEntries(names.map((n) => [n, [{ to: "B", guard: () => false }]]));
+    const machine = defineMachine({
+      name: "refused",
+      context: context<null>(),
+      events,
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: fromA, B: {} },
+    } as never);
+    let err: unknown;
+    try {
+      verifyMachine(machine, { explore: { start: [{ ctx: null }] } } as never);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MachineVerificationError);
+    const v = err as MachineVerificationError;
+    expect(v.exploration?.issues).toContainEqual(expect.objectContaining({ kind: "DEADLOCK" }));
+    expect(v.message).toContain("DEADLOCK in");
+    expect(v.message.length).toBeLessThanOrEqual(1_100_000);
+  });
+});
+
+describe("FSM-35 R3: the stand-in constructor can go on a prototype between the promise and the holder", () => {
+  it("FSM-35 AC24: a frozen inherited constructor null under an open prototype is handled", async () => {
+    const seen = await rejectionsOf(() => {
+      const mid = Object.create(Object.freeze({ constructor: null }));
+      const p = Object.preventExtensions(
+        Object.setPrototypeOf(Promise.reject(new Error("inherited")), mid),
+      );
+      exploreMachine(goMachine(), { start: [{ ctx: { n: 0 } }], abstract: () => p as never });
+    });
+    expect(seen).toEqual([]);
+  });
+});
