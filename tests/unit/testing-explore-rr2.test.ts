@@ -270,3 +270,27 @@ describe("FSM-35 R11: the machine name stays on the first line", () => {
     expect(message.startsWith("[bad\\nname] DEADLOCK")).toBe(true);
   });
 });
+
+describe("FSM-35 R14: the README promises a trace only where the issue has one", () => {
+  it("FSM-35 AC18: the README row of exploreMachine gives no trace to the two absence kinds", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const row = readme.split("\n").find((l) => l.startsWith("| `exploreMachine` |")) ?? "";
+    expect(row).toContain(
+      "Each deadlock, fault and broken invariant comes with a trace that `replay` reproduces.",
+    );
+    expect(row).not.toContain("rule never fired and state never reached, with a trace");
+    // The two absence kinds carry no trace in the result.
+    const machine = defineMachine({
+      name: "m",
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", guard: () => false }] }, B: {} },
+    });
+    const absences = exploreMachine(machine, { start: [{ ctx: {} }] }).issues.filter(
+      (i) => i.kind === "RULE_NEVER_FIRED" || i.kind === "STATE_NEVER_REACHED",
+    );
+    expect(absences).toHaveLength(2);
+    for (const issue of absences) expect("trace" in issue).toBe(false);
+  });
+});
