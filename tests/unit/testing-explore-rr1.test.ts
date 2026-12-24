@@ -1,9 +1,9 @@
 /**
  * FSM-35: reproductions of the first review round of the explorer, one per mechanism.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { paymentMachine } from "../../docs/examples/payment-retry.js";
-import { context, defineMachine } from "../../src/index.js";
+import { context, defineMachine, payload } from "../../src/index.js";
 import { exploreMachine, verifyMachine } from "../../src/testing/index.js";
 
 const fresh = { attempts: 0, amount: 0 };
@@ -170,5 +170,29 @@ describe("FSM-35 R11: verifyMachine reads explore as an own data property", () =
     }
     expect(message).toContain("unused\\nevent");
     expect(message).not.toContain("unused\nevent");
+  });
+
+  it("FSM-35 AC11: payload names are checked by a set, not a scan of the event list", () => {
+    // 60 payload events: a scan of the event list per payload key costs one includes call each.
+    const names = Array.from({ length: 60 }, (_, i) => `E${i}`);
+    const many = defineMachine({
+      name: "many",
+      events: Object.fromEntries(names.map((n) => [n, payload<{ n: number }>()])),
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: Object.fromEntries(names.map((n) => [n, [{ to: "B" }]])), B: {} },
+    } as never);
+    const payloads = Object.fromEntries(names.map((n) => [n, [{ n: 1 }]]));
+    const spy = vi.spyOn(Array.prototype, "includes");
+    let longScans = 0;
+    try {
+      exploreMachine(many as never, { start: [{ ctx: {} }], payloads } as never);
+      longScans = spy.mock.contexts.filter(
+        (c) => Array.isArray(c) && c.length >= names.length,
+      ).length;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(longScans).toBe(0);
   });
 });

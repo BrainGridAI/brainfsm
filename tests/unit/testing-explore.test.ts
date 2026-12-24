@@ -1435,7 +1435,12 @@ describe("FSM-35 R11: verifyMachine with explore", () => {
 
     it("FSM-35 AC14: the docs state exactness, sampled stability, the cost limits and the trace size", () => {
       const what = testingDocs.slice(testingDocs.indexOf("### What a result means"));
+      expect(what).not.toContain("Only then does an empty issue list show");
+      expect(what).not.toContain("Every issue in the list is still real, with a real trace.");
       for (const line of [
+        'Only with `coverage: "complete"` and `exact: true` does an empty issue list show',
+        "With `abstract`, two configurations can share a key, so a complete search can still miss a defect.",
+        "a replay of it can give one outcome, because the guard or the update is not pure.",
         "So `exact` means equal plain data.",
         "the property attributes or the extensibility of a value, or that changes a value it gets",
         "The explorer samples purity; it does not check every run.",
