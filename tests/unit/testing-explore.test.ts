@@ -1461,6 +1461,7 @@ describe("FSM-35 R11: verifyMachine with explore", () => {
         "With `abstract`, two configurations can share a key, so a complete search can still miss a defect.",
         "a replay of it can give one outcome, because the guard or the update is not pure.",
         "So `exact` means equal plain data.",
+        "gets no second run of its own.",
         "the internal slots (such as a `Date` whose prototype was changed)",
         "A change to a value that is not plain data cannot be compared.",
         "A proxy's traps, a nested exploration on the same values, and a promise from another realm",
