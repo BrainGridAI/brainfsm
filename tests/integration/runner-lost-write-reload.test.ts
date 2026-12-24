@@ -228,6 +228,52 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
     expect(lines.some((l) => l.message.includes("Ownership check threw"))).toBe(true);
   });
 
+  it("FSM-39 AC8: maxAttempts 2 and a current snapshot on each lost write: no reload, no effect, no commit log", async () => {
+    const store = losingStore(bumpVersion, false);
+    const { lines, logger } = recordingLogger();
+    let effects = 0;
+    const runner = orderRunner(store, {
+      logger,
+      maxAttempts: 2,
+      onExpired: () => {
+        effects += 1;
+      },
+    });
+    const res = await runner.dispatch(KEY, "EXPIRE");
+    expect(res).toMatchObject({ ok: false, reason: "CONFLICT", attempts: 2 });
+    expect(store.loads(KEY)).toBe(1);
+    expect(store.writes(KEY)).toBe(2);
+    expect(effects).toBe(0);
+    expect(lines.some((l) => l.message.includes("Transition committed"))).toBe(false);
+    expectRivalUntouched(store);
+  });
+
+  it("FSM-39 AC8.7: maxAttempts 2, the load before the retry gives an undeclared state: UnknownStateError, Adapter failed, no second write", async () => {
+    const store = losingStore((table) => {
+      const row = table.get(KEY);
+      if (row) table.set(KEY, { ...row, state: "GONE" as never, version: row.version + 1 });
+    });
+    const { lines, logger } = recordingLogger();
+    let effects = 0;
+    const runner = orderRunner(store, {
+      logger,
+      maxAttempts: 2,
+      onExpired: () => {
+        effects += 1;
+      },
+    });
+    await expect(runner.dispatch(KEY, "EXPIRE")).rejects.toBeInstanceOf(UnknownStateError);
+    expect(store.loads(KEY)).toBe(2);
+    expect(store.writes(KEY)).toBe(1);
+    expect(effects).toBe(0);
+    expect(lines.some((l) => l.message.includes("Transition committed"))).toBe(false);
+    // The reload is the load of the second attempt, so the line counts 2.
+    expect(lines.find((l) => l.message.endsWith("Adapter failed"))?.meta).toMatchObject({
+      attempts: 2,
+    });
+    expectRivalUntouched(store);
+  });
+
   it("FSM-39 AC8: a current snapshot still needs no reload", async () => {
     const store = losingStore(moveTo("CONFIRMED"), false);
     const obs = observed(store);

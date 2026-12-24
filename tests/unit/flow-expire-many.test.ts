@@ -166,6 +166,15 @@ describe("FSM-39 R2: the set-based move moves, skips and reports the right rows"
     expect(commitsAtNotify).toEqual([1, 1]);
   });
 
+  it("FSM-39 AC4.1: each of 500 effects runs after the one commit, never inside the transaction", () => {
+    const ids = Array.from({ length: 500 }, (_, i) => `o${i}`);
+    const { store, notified, commitsAtNotify, run } = sweep(ids.map((id) => due(id, "PENDING")));
+    run();
+    expect(store.commits()).toBe(1);
+    expect([...notified].sort()).toEqual([...ids].sort());
+    expect(commitsAtNotify).toEqual(ids.map(() => 1));
+  });
+
   it("FSM-39 AC4.5: rows of one group at different versions each move with their own version", () => {
     const { store, notified, logs, run } = sweep([
       due("o1", "PENDING", 1),
