@@ -425,6 +425,12 @@ describe("FSM-39 R2: each docs block of the set-based move equals its example so
   const expireSource = readFileSync(join(ROOT, EXPIRE_FILE), "utf8");
   const adapters = readFileSync(join(ROOT, ADAPTERS_FILE), "utf8");
 
+  it("FSM-39 AC8: the adapter contract names the one load after the last lost write, as Pattern 1 does", () => {
+    const contract = adapters.split("\n").find((l) => l.includes("If `0` rows updated")) ?? "";
+    expect(contract).toContain("also after the last attempt, at `maxAttempts: 1` too");
+    expect(contract).not.toContain("whenever `options.isOwned` is set");
+  });
+
   it("FSM-39 AC4: every region of the example is in the adapters guide, and every marker names one", () => {
     expect(compareAllExamples(expireSource, adapters)).toEqual([]);
     expect(adapters).toContain("(./examples/order-expire-many.ts)");
