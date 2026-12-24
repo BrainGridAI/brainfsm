@@ -44,20 +44,47 @@ describe("FSM-39 R7: a write-once machine with no events", () => {
       { initial: "PROCESSED", transitions: { PROCESSED: {} } },
       // A terminal state that is not the initial one.
       { initial: "NEW", terminal: ["DONE"], transitions: { NEW: {}, DONE: {} } },
-      // No state at all.
-      { initial: "NEW", transitions: {} },
-      // One state that is not the initial one.
-      { initial: "PROCESSED", terminal: ["OTHER"], transitions: { OTHER: {} } },
-      // One state, initial, with a terminal list that names a state the machine does not declare.
-      { initial: "NEW", terminal: ["OTHER"], transitions: { NEW: {} } },
-      // One state, initial, listed with a second terminal name.
-      { initial: "NEW", terminal: ["NEW", "OTHER"], transitions: { NEW: {} } },
     ];
     for (const shape of bad) {
       const define = () => defineMachine({ name: "upload", events: {}, ...shape } as never);
       expect(define).toThrow(InvalidMachineDefinitionError);
       expect(define).toThrow("empty events");
     }
+  });
+
+  it("FSM-39 AC10.2: a machine with no events and another problem is refused with the error of that problem", () => {
+    const bad: Array<[object, string]> = [
+      [{ initial: "NEW", transitions: {} }, "empty transitions"],
+      [
+        { initial: "PROCESSED", terminal: ["OTHER"], transitions: { OTHER: {} } },
+        'unknown state "PROCESSED"',
+      ],
+      [{ initial: "NEW", terminal: ["OTHER"], transitions: { NEW: {} } }, 'unknown state "OTHER"'],
+      [
+        { initial: "NEW", terminal: ["NEW", "OTHER"], transitions: { NEW: {} } },
+        'unknown state "OTHER"',
+      ],
+    ];
+    for (const [shape, message] of bad) {
+      const define = () => defineMachine({ name: "upload", events: {}, ...shape } as never);
+      expect(define).toThrow(InvalidMachineDefinitionError);
+      expect(define).toThrow(message);
+    }
+  });
+
+  it("FSM-39 AC10.2: the docs and the changelog promise empty events only for the shapes that throw it", () => {
+    const api = readFileSync(join(ROOT, "docs/api.md"), "utf8");
+    expect(api).toContain(
+      "a machine with no events and a\nsecond state, or whose initial state is not terminal, still throws",
+    );
+    const entry = readFileSync(
+      join(ROOT, "changelog/entries/2026-12-24-01-log-context-set-move-settled-states.ts"),
+      "utf8",
+    );
+    expect(entry).toContain(
+      "a second state, or an initial state that is not terminal, throws `empty events`",
+    );
+    expect(entry).not.toContain("Any other machine with no events still throws");
   });
 
   it("FSM-39 AC10.3: verifyMachine and analyzeMachine pass it with no unused-event or trap issue", () => {

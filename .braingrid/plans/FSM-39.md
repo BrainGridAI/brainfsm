@@ -354,7 +354,10 @@ so the record still has a verified machine and no event can move it.
 
 Where `events` is `{}`, `defineMachine` must accept the machine only when `transitions` holds
 exactly one state, which is `initial` and in `terminal`; every other machine with no events must
-still throw `InvalidMachineDefinitionError` "empty events". `verifyMachine` and `analyzeMachine`
+still throw `InvalidMachineDefinitionError` with the first problem `defineMachine` finds, in its
+existing check order. When the states, `initial` and `terminal` are otherwise valid, a second state or
+an initial state that is not terminal gives "empty events"; an earlier problem (such as "empty
+transitions" or an unknown state) gives its own error. `verifyMachine` and `analyzeMachine`
 must pass it with no `UNUSED_EVENT` and no `TRAP_STATE`; `can` must return `false`;
 `validEvents` must return `[]`; a runner must refuse every `dispatch` with `UnknownEventError`
 before the row is read, as for an undeclared event; `exploreMachine` must report one
