@@ -54,6 +54,7 @@ const GUARDED_FILES = [
   "tests/unit/testing-explore-types.test.ts",
   "tests/unit/testing-explore-rr1.test.ts",
   "tests/unit/testing-explore-rr2.test.ts",
+  "tests/unit/testing-explore-gaps.test.ts",
   "tests/unit/generated-machines.ts",
   "tests/unit/core-differential.test.ts",
   "tests/unit/explore-generated.test.ts",
