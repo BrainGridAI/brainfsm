@@ -568,5 +568,18 @@ create: `docs/examples/order-expire-many.ts`, `tests/unit/runner-log-context.tes
   dispatches → AC3 · stale write and race → AC4, AC8 · partial failure of a set move → AC4 · empty
   set → AC4 · malformed settled → AC6 · reload throws → AC8 · other tenant → AC3, AC4.
 - Plan review: P36 → R1 · P37 → R2 · P38 → R2 · P39 → R2 · P40 → R4 · P41 → R6 · P42 → R6 · B11 → R2 · B12 → R4 · B13 → R4 · P26 → AC2 · P27 → R1 · P28 → R2 · P29 → AC4 · P6 → AC4 · P8 → D6 · P30 → R2 · P31 → R4 · P32 → R4 · P33 → Planner's call · P34 → R5 · P35 → R5 · P23 → R6 · B7 → R2 · B8 → R4 · B9 → R4 · B10 → R4 · P1 → R1 · P2 → R1 · P3 → AC2 · P4 → R1 · P5 → Planner's call · P7 → R2 · P9 → AC4 · P10 → AC4 · P11 → Planner's call · P12 → R3 · P13 → AC5 · P14 → R3 · P15 → AC7 · P16 → R4 · P17 → R4 · P18 → R4 · P19 → R4 · P20 → not a problem (Replace or coexist now says only a runner with no isOwned makes the extra load) · P21 → R5 · P22 → D4 · P24 → AC5 · P25 → R6 · B1 → Planner's call · B2 → Planner's call · B3 → Planner's call · B4 → Planner's call · B5 → Planner's call · B6 → R5
-- Children: none yet.
-- Approval: pending.
+- Children: FSM-40, FSM-41, FSM-42, FSM-43 (see Tree).
+- Approval: "Go for all this build non stop" (Nico, through the coordinator).
+
+## Tree
+
+| Child | Title | Proves | Needs |
+|---|---|---|---|
+| FSM-40 | Each log line of one dispatch carries the host fields the caller passed | AC1, AC2, AC3 | none |
+| FSM-41 | A lost write with no current row reports why after one reload | AC8 | FSM-40 |
+| FSM-42 | A developer can move many rows in one SQL write by a tested recipe | AC4 | FSM-41 |
+| FSM-43 | A developer can mark states as valid ends that keep their edges | AC5, AC6, AC7, AC9 | FSM-40, FSM-42, and #37 merged into `dev` for AC7 |
+
+Scenario → child: AC1 to AC3 → FSM-40 · AC8 → FSM-41 · AC4 → FSM-42 · AC5 to AC7, AC9 → FSM-43.
+The improvement changelog entry lands on FSM-41, the feature entry on FSM-43. Bodies:
+`.context/bodies/c1.md` to `c4.md`, tree `.context/tree-FSM-39.json`.
