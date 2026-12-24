@@ -191,6 +191,13 @@ describe("FSM-35 R11: verifyMachine reads explore as an own data property", () =
       "reduce",
       "join",
       "slice",
+      "reduceRight",
+      "flatMap",
+      "flat",
+      "at",
+      "entries",
+      "keys",
+      "values",
     ] as const;
     const walksOf = (count: number): number => {
       const names = Array.from({ length: count }, (_, i) => `E${i}`);

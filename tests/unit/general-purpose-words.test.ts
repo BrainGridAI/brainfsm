@@ -328,6 +328,8 @@ const walk = (dir: string): string[] =>
 const readGuardedTree = (): Map<string, string> => {
   const files = new Map<string, string>();
   for (const rel of [...GUARDED_DIRS.flatMap(walk), ...GUARDED_FILES]) {
+    // A listed file that is missing fails its own test below, so the word scan still runs.
+    if (!existsSync(join(ROOT, rel))) continue;
     const content = textOf(readFileSync(join(ROOT, rel)));
     if (content !== null) files.set(rel, content);
   }
@@ -335,8 +337,11 @@ const readGuardedTree = (): Map<string, string> => {
 };
 
 describe("FSM-10 R10: the library stays general purpose", () => {
-  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
+  it("FSM-10 AC22.1: every listed file exists", () => {
     for (const rel of GUARDED_FILES) expect(existsSync(join(ROOT, rel)), rel).toBe(true);
+  });
+
+  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
     expect(findHostWords(readGuardedTree(), ALLOW)).toEqual([]);
   });
 
