@@ -190,8 +190,16 @@ const IDENT = /^[A-Za-z_$][\w$]*$/;
 /** A value for an error message, with no call of caller code: a string as JSON, else its type. */
 const describe = (v: unknown): string =>
   typeof v === "string" ? JSON.stringify(v) : `a value of type ${v === null ? "null" : typeof v}`;
-const childPath = (path: string, key: string): string =>
-  IDENT.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+/** The longest key that a path holds in full: a longer key is cut, with a count of the rest. */
+const MAX_PATH_KEY = 1000;
+
+const childPath = (path: string, key: string): string => {
+  if (key.length > MAX_PATH_KEY) {
+    const cut = JSON.stringify(key.slice(0, MAX_PATH_KEY)).slice(0, -1);
+    return `${path}[${cut}..." (${key.length - MAX_PATH_KEY} more characters)]`;
+  }
+  return IDENT.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+};
 
 /** A path that is built only when it is read: the root text, or a key under a parent path. */
 type PathNode = string | { readonly up: PathNode; readonly key: string | number };

@@ -282,7 +282,11 @@ const q = (name: unknown): string => {
 /** A name as it is, or as a JSON string when it holds a control character, so it stays on one line. */
 const nameOf = (name: unknown): string => {
   const text = String(name);
-  return HAS_BREAK.test(text) ? q(text) : text;
+  if (HAS_BREAK.test(text)) return q(text);
+  // Cut here too, so a name of the longest length a string can hold fits in its line.
+  return text.length > MAX_LINE
+    ? `${text.slice(0, MAX_LINE)}... (${text.length - MAX_LINE} more characters)`
+    : text;
 };
 
 const quote = q;
@@ -329,7 +333,7 @@ const issueHead = (issue: ExploreIssue<AnyMachine>): string => {
     case "UNSTABLE":
       return `UNSTABLE rule ${q(issue.rule)}: the same input gave two different results`;
     case "CONTEXT_NOT_PLAIN":
-      return `CONTEXT_NOT_PLAIN at ${issue.path}`;
+      return `CONTEXT_NOT_PLAIN at ${clip(issue.path)}`;
     case "RULE_NEVER_FIRED":
       return `RULE_NEVER_FIRED ${q(issue.rule)}: no sample input takes this rule`;
     case "STATE_NEVER_REACHED":

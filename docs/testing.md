@@ -42,7 +42,7 @@ export const clean = exploreMachine(paymentMachine, domain);
 | `FAULT` | A guard or an update threw or returned a value the core refuses (`GUARD_FAULT`, `UPDATE_FAULT`). One per rule. | Yes, it ends with that input |
 | `INVARIANT` | A named invariant returned `false`, returned a value that is not a boolean, or threw (`cause`). One per name and state. | Yes |
 | `UNSTABLE` | The same input gave two different results, or a guard or an update changed the context or the payload it got. | Yes, it ends with that input |
-| `CONTEXT_NOT_PLAIN` | A context holds a value that is not plain data (`path` names it). | Yes |
+| `CONTEXT_NOT_PLAIN` | A context holds a value that is not plain data (`path` names it; a key longer than 1,000 characters is cut, with a count of the rest). | Yes |
 | `RULE_NEVER_FIRED` | No probe took this rule of a reached state. | No |
 | `STATE_NEVER_REACHED` | No configuration reached this state. | No |
 

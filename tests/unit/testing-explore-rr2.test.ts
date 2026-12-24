@@ -753,3 +753,41 @@ describe("FSM-35 R3: a locked constructor object takes a stand-in species", () =
     expect(species[Symbol.species]).toBe(0);
   });
 });
+
+describe("FSM-35 R11: a state name of the longest string length keeps the error", () => {
+  it("FSM-35 AC14: an invariant that fails on such a start state gives MachineVerificationError", () => {
+    const state = "x".repeat(MAX_STRING_LENGTH);
+    const machine = defineMachine({
+      name: "long-state",
+      context: context<null>(),
+      events: { go: null },
+      initial: "A",
+      terminal: [state],
+      transitions: { A: { go: [{ to: state }] }, [state]: {} },
+    } as never);
+    let err: unknown;
+    try {
+      verifyMachine(machine, {
+        explore: {
+          start: [{ state, ctx: null }],
+          allow: { unreachedStates: ["A"] },
+          invariants: { bad: () => false },
+        },
+      } as never);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MachineVerificationError);
+    const v = err as MachineVerificationError;
+    expect(v.exploration?.issues).toContainEqual(expect.objectContaining({ kind: "INVARIANT" }));
+    expect(v.message.length).toBeLessThanOrEqual(1_100_000);
+  });
+
+  it("FSM-35 AC11: a key of 2,000,000 characters that is not plain data gives a short path", () => {
+    const key = "k".repeat(2_000_000);
+    const result = exploreMachine(goMachine(), { start: [{ ctx: { [key]: undefined } as never }] });
+    const issue = result.issues.find((i) => i.kind === "CONTEXT_NOT_PLAIN") as { path: string };
+    expect(issue.path.length).toBeLessThan(2000);
+    expect(issue.path).toContain("(1999000 more characters)");
+  });
+});
