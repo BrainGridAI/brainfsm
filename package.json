@@ -115,6 +115,7 @@
     "@xstate/store": "4.3.0",
     "@zag-js/core": "1.49.0",
     "esbuild": "0.28.2",
+    "fast-check": "5.0.1",
     "husky": "9.1.7",
     "lint-staged": "17.6.0",
     "marked": "18.4.1",

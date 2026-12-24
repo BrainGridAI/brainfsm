@@ -195,6 +195,7 @@ const diagram = toMermaid(researchRunMachine);
 ```
 
 - **Mermaid guard labels**: named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
+- **Explore the guards**: pass `explore: { start, payloads }` to `verifyMachine` to run your real guards and updates over sample start contexts and payloads. It fails CI on an order that gets stuck, with the event sequence that `replay` reproduces. `exploreMachine` returns the same result as data. See [docs/testing.md](./docs/testing.md#explore-a-machine-over-sample-inputs-exploremachine).
 - **Correlation check**: point `assertCorrelatedMachines({ rootDir })` at the folder that holds your machines, such as `src/machines`. It fails CI when a machine has no exported `correlate` projection, or when a projection key collides with a protected log field.
 - **TypeScript sources**: the check compiles `.ts`, `.tsx`, and `.jsx` files, so install the optional `typescript` peer (`>= 5.4`). Scan scope, JSX settings, and projection rules are in [docs/testing.md](./docs/testing.md).
 
@@ -446,7 +447,8 @@ The functions most apps call:
 | `defineMachine` | `@braingrid/brainfsm` | Defines and compiles a machine. Use `context<T>()` and `payload<T>()` to type it. |
 | `machine.transition`, `can`, `validEvents`, `assert` | `@braingrid/brainfsm` | Pure checks. They never log and never touch the database. |
 | `createRunner` | `@braingrid/brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
-| `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. |
+| `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. With `explore`, also on each defect `exploreMachine` finds. |
+| `exploreMachine` | `@braingrid/brainfsm/testing` | Runs the real guards and updates over sample inputs and names each deadlock, fault, broken invariant, rule never fired and state never reached. Each deadlock, fault and broken invariant comes with a trace that `replay` reproduces. |
 | `assertCorrelatedMachines` | `@braingrid/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
 | `toMermaid` | `@braingrid/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
 | `replay` | `@braingrid/brainfsm/flow` | Folds stored events through a machine with no effect, and names the first refusal. |

@@ -38,7 +38,8 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 |---|---|
 | Pure machine compiler, dispatch table, errors, `safeCorrelate` | `src/core/` and `src/index.ts` |
 | Adapter-based CAS retry runner, `isOwned` fence check, `deferEffects` | `src/runner/index.ts` |
-| Graph verifier (`verifyMachine`), TS lexer (`lex.ts`), and correlation scanner (`correlate-scanner.ts`, `scanner-*.ts`) | `src/testing/` |
+| Graph verifier (`verifyMachine`), explorer over sample inputs (`explore.ts`), TS lexer (`lex.ts`), and correlation scanner (`correlate-scanner.ts`, `scanner-*.ts`) | `src/testing/` |
+| Generated tests of the core and the explorer (fast-check, development only) | `tests/unit/generated-machines.ts` |
 | Flow entrypoint (`replay`, `subject`, `transitionAll`, `deadlines`): pure functions over a defined machine, no storage, clock or logger | `src/flow/index.ts` |
 | Mermaid `stateDiagram-v2` exporter and `inspectGraph` | `src/mermaid/index.ts` |
 | Unit, SQLite CAS concurrency integration, and V8 microbenchmarks | `tests/unit/`, `tests/integration/`, `tests/bench/` |

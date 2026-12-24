@@ -10,6 +10,14 @@ import type {
   MachineState,
 } from "../core/types.js";
 import { unwrapDefinedMachine } from "../core/verify-internal.js";
+import {
+  type Exploration,
+  type ExploreIssue,
+  type ExploreOptions,
+  type ExploreTrace,
+  explore,
+  formatPayload,
+} from "./explore.js";
 
 const freeze = Object.freeze;
 
@@ -248,13 +256,210 @@ export function analyzeMachine<M extends AnyMachine>(
   });
 }
 
+/** The options of `verifyMachine` with an exploration of sample inputs. */
+export interface VerifyAndExploreOptions<M extends AnyMachine>
+  extends VerifyMachineOptions<MachineState<M>> {
+  readonly explore: ExploreOptions<M>;
+}
+
+/** A control character, a C1 control or a line or paragraph separator: each can break a line. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+const BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+const HAS_BREAK = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+/** The text with each character of `BREAKS` written as its `\u` escape, so it stays on one line. */
+const oneLine = (text: string): string =>
+  text.replace(BREAKS, (c) => {
+    // JSON's short escape (\n, \t) when it has one, else the \u form.
+    const short = JSON.stringify(c).slice(1, -1);
+    return short.length > 1 ? short : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  });
+
+/** The longest message `verifyMachine` builds, and the longest line in it. */
+const MAX_MESSAGE = 1_000_000;
+const MAX_LINE = 10_000;
+
+/** A line cut to `MAX_LINE` characters, with a note of how much was cut. */
+const clip = (line: string): string =>
+  line.length <= MAX_LINE
+    ? line
+    : `${line.slice(0, MAX_LINE)}... (${line.length - MAX_LINE} more characters)`;
+
+/**
+ * One line of the message: the text cut to `MAX_LINE` before it is escaped, so the escapes of a
+ * text of the longest length a string can hold cannot pass that length, then cut again.
+ */
+const lineOf = (raw: string): string =>
+  raw.length <= MAX_LINE
+    ? clip(oneLine(raw))
+    : `${clip(oneLine(raw.slice(0, MAX_LINE)))}... (${raw.length - MAX_LINE} more characters)`;
+
+/** A name in double quotes, with any control character escaped. */
+const q = (name: unknown): string => {
+  // Cut before the escape, so a name of the longest length a string can hold still fits.
+  const text = String(name);
+  const head = text.length > MAX_LINE ? text.slice(0, MAX_LINE) : text;
+  const rest = text.length > MAX_LINE ? `... (${text.length - MAX_LINE} more characters)` : "";
+  return `"${oneLine(JSON.stringify(head).slice(1, -1))}"${rest}`;
+};
+
+/** A name as it is, or as a JSON string when it holds a control character, so it stays on one line. */
+const nameOf = (name: unknown): string => {
+  const text = String(name);
+  if (HAS_BREAK.test(text)) return q(text);
+  // Cut here too, so a name of the longest length a string can hold fits in its line.
+  return text.length > MAX_LINE
+    ? `${text.slice(0, MAX_LINE)}... (${text.length - MAX_LINE} more characters)`
+    : text;
+};
+
+const quote = q;
+const formatValue = formatPayload;
+
+/** One line per entry of a trace, numbered from 1, under the start point, built as it is read. */
+function* traceLines(trace: ExploreTrace<AnyMachine>): Generator<string> {
+  yield `   start: ${nameOf(trace.start.state)} ${formatPayload(trace.start.ctx)}`;
+  for (let i = 0; i < trace.entries.length; i++) {
+    const e = trace.entries[i] as { readonly event: string; readonly payload?: unknown };
+    yield `   ${i + 1}. ${nameOf(e.event)}${Object.hasOwn(e, "payload") ? ` ${formatPayload(e.payload)}` : ""}`;
+  }
+}
+
+/**
+ * The refused rules of a deadlock, joined until the list passes `MAX_LINE`, then a count of the
+ * rest, so a long list of long names cannot pass what a string can hold.
+ */
+const refusedText = (refused: readonly unknown[]): string => {
+  let out = "";
+  for (let i = 0; i < refused.length; i++) {
+    const name = clip(nameOf(refused[i]));
+    if (i > 0 && out.length + name.length + 2 > MAX_LINE) {
+      return `${out}, ... (${refused.length - i} more rules)`;
+    }
+    out += (i > 0 ? ", " : "") + name;
+  }
+  return out || "none";
+};
+
+/** The message line of one issue. Each part is cut first, so the line cannot pass a string. */
+const issueHead = (issue: ExploreIssue<AnyMachine>): string => {
+  const q = (name: unknown): string => clip(quote(name));
+  const formatPayload = (v: unknown): string => clip(formatValue(v));
+  switch (issue.kind) {
+    case "DEADLOCK":
+      return `DEADLOCK in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no input of the domain is accepted (refused: ${refusedText(issue.refused)})`;
+    case "CANNOT_FINISH":
+      return `CANNOT_FINISH in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no sequence of the domain reaches a terminal state`;
+    case "INVARIANT":
+      return `INVARIANT ${q(issue.name)} does not hold in ${q(issue.state)} with ${formatPayload(issue.ctx)}`;
+    case "FAULT":
+      return `FAULT ${issue.reason} on rule ${q(issue.rule)}`;
+    case "UNSTABLE":
+      return `UNSTABLE rule ${q(issue.rule)}: the same input gave two different results`;
+    case "CONTEXT_NOT_PLAIN":
+      return `CONTEXT_NOT_PLAIN at ${clip(issue.path)}`;
+    case "RULE_NEVER_FIRED":
+      return `RULE_NEVER_FIRED ${q(issue.rule)}: no sample input takes this rule`;
+    case "STATE_NEVER_REACHED":
+      return `STATE_NEVER_REACHED ${q(issue.state)}: no sample input reaches this state`;
+  }
+};
+
+/** The message line of one issue, then its trace lines, built as they are read. */
+function* issueLines(issue: ExploreIssue<AnyMachine>): Generator<string> {
+  yield issueHead(issue);
+  // Own only: an inherited `trace` is no part of the issue.
+  if (Object.hasOwn(issue, "trace"))
+    yield* traceLines((issue as { trace: ExploreTrace<AnyMachine> }).trace);
+}
+
+/**
+ * Runs `analyzeMachine` and throws `MachineVerificationError` on a graph violation. With
+ * `explore`, it then runs `exploreMachine` over that domain and also throws on each issue, and on
+ * a search that the default `maxConfigurations` stopped.
+ */
+export function verifyMachine<M extends AnyMachine>(
+  machine: M,
+  options: VerifyAndExploreOptions<NoInfer<M>>,
+): MachineAnalysis<MachineState<M>, MachineEvent<M>> & { readonly exploration: Exploration<M> };
 export function verifyMachine<M extends AnyMachine>(
   machine: M,
   options?: VerifyMachineOptions<MachineState<M>>,
+): MachineAnalysis<MachineState<M>, MachineEvent<M>>;
+export function verifyMachine<M extends AnyMachine>(
+  machine: M,
+  options?: VerifyMachineOptions<MachineState<M>> & {
+    readonly explore?: ExploreOptions<NoInfer<M>> | undefined;
+  },
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
-  const analysis = analyzeMachine(machine, options);
-  if (analysis.violations.length > 0) {
-    throw new MachineVerificationError(analysis.machineName, analysis.violations);
+  // Read explore first, so a getter is refused before any other code runs.
+  let domain: ExploreOptions<NoInfer<M>> | undefined;
+  // Options that are not an object are left to analyzeMachine, which refuses them.
+  if (typeof options === "object" && options !== null) {
+    const d = Object.getOwnPropertyDescriptor(options, "explore");
+    if (d && !Object.hasOwn(d, "value")) {
+      throw new TypeError("verifyMachine: explore must be a data property, not a getter");
+    }
+    domain = d?.value as ExploreOptions<NoInfer<M>> | undefined;
   }
-  return analysis;
+  const analysis = analyzeMachine(machine, options);
+  if (domain === undefined) {
+    if (analysis.violations.length > 0) {
+      throw new MachineVerificationError(analysis.machineName, analysis.violations);
+    }
+    return analysis;
+  }
+  const { exploration, bounds } = explore(machine, domain);
+  const limitLine =
+    bounds.defaultLimit === undefined
+      ? undefined
+      : `the search stopped at the default maxConfigurations ${bounds.defaultLimit}: set maxConfigurations or narrow the domain`;
+  if (analysis.violations.length > 0 || exploration.issues.length > 0 || limitLine !== undefined) {
+    // The error is made with no violations, so its constructor joins no message: the violations
+    // go on after, and the message below is the capped one.
+    // An empty name too: the constructor puts the name in its message, and a name of the longest
+    // length a string can hold would not fit. The real name goes on after.
+    const err = new MachineVerificationError("", []);
+    Object.defineProperty(err, "machineName", {
+      value: analysis.machineName,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    });
+    Object.defineProperty(err, "violations", {
+      value: analysis.violations,
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    });
+    function* allLines(): Generator<string> {
+      for (const v of analysis.violations) yield v.message;
+      for (const issue of exploration.issues) yield* issueLines(issue as ExploreIssue<AnyMachine>);
+      if (limitLine !== undefined) yield limitLine;
+    }
+    // Lines are built as they are read and the message stops at MAX_MESSAGE, so a long trace or
+    // name cannot pass what a string can hold. The whole result is on error.exploration. Each line
+    // prints a character that can break a line as its escape, so it stays one line.
+    let text = `[${lineOf(String(analysis.machineName))}] `;
+    let first = true;
+    for (const raw of allLines()) {
+      const next = lineOf(raw);
+      if (text.length + next.length + 1 > MAX_MESSAGE) {
+        text += "\n(more lines: read error.exploration)";
+        if (limitLine !== undefined) text += `\n${limitLine}`;
+        break;
+      }
+      text += (first ? "" : "\n") + next;
+      first = false;
+    }
+    Object.defineProperty(err, "message", {
+      value: text,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(err, "exploration", { value: exploration, enumerable: true });
+    throw err;
+  }
+  return freeze({ ...analysis, exploration });
 }

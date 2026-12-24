@@ -57,6 +57,15 @@ const GUARDED_FILES = [
   "tests/unit/flow-expire-many.test.ts",
   "tests/unit/testing-settled.test.ts",
   "tests/unit/write-once-machine.test.ts",
+  "tests/unit/testing-explore.test.ts",
+  "tests/unit/testing-explore-types.test.ts",
+  "tests/unit/testing-explore-rr1.test.ts",
+  "tests/unit/testing-explore-rr2.test.ts",
+  "tests/unit/testing-explore-gaps.test.ts",
+  "tests/unit/generated-machines.ts",
+  "tests/unit/core-differential.test.ts",
+  "tests/unit/explore-generated.test.ts",
+  "tests/integration/testing-explore-dist.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -86,6 +95,8 @@ const PACKAGE_NAME_FILES = [
   "src/testing/scanner-rules.ts",
   "src/testing/scanner-tsconfig.ts",
   "tests/unit/package-and-docs.test.ts",
+  "changelog/entries/2026-12-24-01-explore-a-machine.ts",
+  "docs/examples/payment-explore.ts",
 ];
 
 /** The package tests: they install the package under its scope and probe the host-package check. */
@@ -325,6 +336,8 @@ const walk = (dir: string): string[] =>
 const readGuardedTree = (): Map<string, string> => {
   const files = new Map<string, string>();
   for (const rel of [...GUARDED_DIRS.flatMap(walk), ...GUARDED_FILES]) {
+    // A listed file that is missing fails its own test below, so the word scan still runs.
+    if (!existsSync(join(ROOT, rel))) continue;
     const content = textOf(readFileSync(join(ROOT, rel)));
     if (content !== null) files.set(rel, content);
   }
@@ -332,8 +345,11 @@ const readGuardedTree = (): Map<string, string> => {
 };
 
 describe("FSM-10 R10: the library stays general purpose", () => {
-  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
+  it("FSM-10 AC22.1: every listed file exists", () => {
     for (const rel of GUARDED_FILES) expect(existsSync(join(ROOT, rel)), rel).toBe(true);
+  });
+
+  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
     expect(findHostWords(readGuardedTree(), ALLOW)).toEqual([]);
   });
 
