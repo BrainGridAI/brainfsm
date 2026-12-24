@@ -2,6 +2,30 @@
 
 All notable changes to `brainfsm` are documented in this file.
 
+## 0.4.0 - 2026-12-24
+
+### Feature
+
+**Explore a machine over sample inputs, and get each stuck order with an event sequence you can replay.** `exploreMachine` in `@braingrid/brainfsm/testing` runs your real guards and updates from start contexts you choose, with each event and each payload sample you list. It names each deadlock, each state where an order cannot finish, each guard or update fault, each invariant that breaks, each rule that never fired and each state never reached. Each stuck order and each fault comes with the shortest event sequence that `replay` reproduces. Pass the same domain as `explore` to `verifyMachine` to fail the build on any of them.
+
+- **The result holds for your samples only.** A clean result covers the start points and payloads you supplied. Rule coverage shows when the samples never reach a branch.
+- **A limit keeps what it found.** A search that leaves a configuration out at `maxConfigurations` (default `10,000`) or `maxDepth` returns `coverage: "bounded"` with every defect it found.
+- **Bundle.** No byte added to the core closure.
+
+**Tag the logs of one dispatch, move many rows in one write, and mark settled states.** Pass `logContext` to `dispatch` to add fields such as a tenant or a request id to each log line of that call. The docs show how to move many rows with `transitionAll` and one SQL update. `analyzeMachine`, `verifyMachine` and `exploreMachine` take `settled` states that are valid ends and keep their edges.
+
+- **One runner for every request.** `runner.dispatch(key, event, { logContext: { organizationId, requestId } })` adds those fields to each warning, error and `Transition committed` line of that call, inline or through `deferEffects`. Protected keys are allowed here, because you supply them. The runner reads `logContext` one time with the limits of `correlate` (at most 32 primitive fields), drops a field named like one of its own (`from`, `event`, `to`, `machineName`, `attempts`, `effects`, `error`, `effect`, `rule`, `branch`), and keeps a `logContext` field over a `correlate` field of the same name.
+- **A set-based move in the adapters guide.** A sweep such as expiring every overdue order loads the due rows, checks them with `transitionAll`, writes one `UPDATE ... RETURNING id` per pair of states with each row matched to its version, and runs effects and writes logs only for the returned ids after the commit. The worked example runs in the test suite.
+- **Settled states with no fake terminal step.** `verifyMachine(machine, { settled: ["CONFIRMED"] })` counts `CONFIRMED` as a valid end for the trap check while it keeps its outgoing edges. Names are checked as `allowUnreachable` checks them. `exploreMachine(machine, { start, settled })` counts a settled state as one that can finish, so it gives no `CANNOT_FINISH`; with `verifyMachine` and `explore`, pass `settled` at the top level.
+- **A write-once machine with no events.** `defineMachine` accepts `events: {}` when the machine has one state that is both `initial` and `terminal`, such as an uploaded file stored as processed. The verifier passes it, `exploreMachine` reports one configuration and no issue, `validEvents` returns `[]`, `can` returns `false`, and a runner refuses every `dispatch` as for an undeclared event. Any other machine with no events is still refused: a second state, or an initial state that is not terminal, throws `empty events`.
+- **Generate the inputs of your own tests with fast-check.** The testing guide shows how to generate events, payloads and start rows with fast-check in the tests of your app, and run each case through `replay` or `exploreMachine`. When a property fails, fast-check shrinks it to a smaller counterexample, such as the three events that leave a payment unable to capture. brainfsm adds no API for this and does not depend on fast-check. The worked example runs in the test suite.
+
+### Improvement
+
+**A lost write with no current row now says why.** When `compareAndSet` returns `{ applied: false }` with no `current` on the last attempt, the runner loads the row one time and returns `NOT_FOUND`, `OWNERSHIP_LOST` or `CONFLICT`, also at `maxAttempts: 1`. The runner never writes again after that load.
+
+- **Behavior change: one more `load` on that path.** A runner with no `isOwned` makes one more `load` call on that path than in 0.3.0; with `isOwned` it already did. A throw from that load, or a row with a state the machine does not declare, rejects the dispatch as every other load does. The `Transition conflict exhausted` log line now names the state of the loaded row. A miss before the last attempt still reloads and retries as in 0.3.0.
+
 ## 0.3.0 - 2026-12-21
 
 ### Feature

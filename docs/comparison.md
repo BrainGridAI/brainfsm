@@ -25,7 +25,7 @@ Every implementation below models the same multi-tenant `researchRun` lifecycle:
 
 ## Side-by-Side Implementations
 
-### 1. `brainfsm` (`0.3.0`)
+### 1. `brainfsm` (`0.4.0`)
 
 ```ts
 import { context, defineMachine, payload } from "@braingrid/brainfsm";
@@ -394,7 +394,7 @@ pnpm bench
 
 ## Ecosystem Comparison Matrix
 
-| Dimension | `brainfsm` (`0.3.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
+| Dimension | `brainfsm` (`0.4.0`) | `xstate` v5 (`5.33.5`) & `@xstate/fsm` | `robot3` (`1.4.0`) | `@zag-js/core` (`1.49.0`) | `@xstate/store` (`4.3.0`) & Client Stores | `typescript-fsm` (`1.6.0`), `typestate`, `javascript-state-machine` | `ts-pattern` (`5.9.2`) & `switch` + SQL | `Temporal`, `Inngest`, `Trigger.dev`, `DBOS` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. Primary model** | Stateless `O(1)` table + CAS runner | Actor statecharts (SCXML) | Functional UI FSM | Headless DOM widget FSM | Reactive client state store | Mutable OOP class instance | Pattern matching + manual SQL | Durable workflow replay engine |
 | **2. Latency (`ns/op`)** | **`13.84`** (`0.1.1` run) | `2,208.19` to `5,673.79` | `499.99` | `116.59` | `564.48` | `28.74` | `251.86` | Not measured (one network step per transition) |
