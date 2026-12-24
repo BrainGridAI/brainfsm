@@ -29,7 +29,7 @@ design below, and no `new:` UI entry exists.
 
 | Actor | Test login | Jobs in this plan |
 |---|---|---|
-| Application Developer | none (the npm package in a test) | J2 Move many rows in one write · J3 Mark settled states · J4 Classify a lost write |
+| Application Developer | none (the npm package in a test) | J2 Move many rows in one write · J3 Mark settled states · J4 Classify a lost write · J5 Store a write-once status |
 | Quality and Operations Engineer | none (runner log records in a test) | J1 Tag the logs of one dispatch |
 
 Starting state of every scenario: the machine `order`. Its states are `PENDING` (initial),
@@ -49,6 +49,7 @@ isolation. A `Given` replaces the part it names.
 | J2 Move many rows in one write | `transitionAll` in a docs recipe · AC4 | no change (the host's SQL write, AC4) | no change |
 | J3 Mark settled states | no change | no change | `settled` on `analyzeMachine`, `verifyMachine`, `exploreMachine` · AC5, AC6, AC7 |
 | J4 Classify a lost write | no change | one reload after a lost write with no `current` · AC8 | no change |
+| J5 Store a write-once status | `defineMachine` with `events: {}` · AC10 | every `dispatch` refused · AC10 | `verifyMachine`, `analyzeMachine`, `exploreMachine` pass it · AC10 |
 
 ## Quality and Operations Engineer
 
@@ -343,6 +344,46 @@ Scenario Outline: A lost write with no current reloads one time
 and above, with and without `isOwned`, `current` absent, `null` or a snapshot, and the
 `rival` row untouched. Out: a write after the classification load (D4).
 
+### J5 Store a write-once status
+
+Added mid-run: bypassed plan review (D8). When a record is stored once in its final state, such
+as an uploaded file inserted as processed with no step after it, I want a machine with no events,
+so the record still has a verified machine and no event can move it.
+
+#### R7 Accept a write-once machine with no events
+
+Where `events` is `{}`, `defineMachine` must accept the machine only when `transitions` holds
+exactly one state, which is `initial` and in `terminal`; every other machine with no events must
+still throw `InvalidMachineDefinitionError` "empty events". `verifyMachine` and `analyzeMachine`
+must pass it with no `UNUSED_EVENT` and no `TRAP_STATE`; `can` must return `false`;
+`validEvents` must return `[]`; a runner must refuse every `dispatch` with `UnknownEventError`
+before the row is read, as for an undeclared event; `exploreMachine` must report one
+configuration and no issue. The types must accept it, with the event type `never`. The docs must
+give a short worked example (an uploaded file stored as processed) that the test suite runs, and
+the changelog must name it. The core must stay at or below K2.
+
+```gherkin
+@AC10 @unit @core @runner @tooling
+Scenario Outline: A write-once machine with no events
+  Given the machine upload with events {}, initial "PROCESSED", terminal ["PROCESSED"] and transitions { PROCESSED: {} }
+  When the developer calls <call>
+  Then <result>
+
+  Examples:
+    | call                                                        | result                                                  |
+    | defineMachine(upload)                                       | a machine with events [] and states ["PROCESSED"]       |
+    | defineMachine with events {} and a second state, or a non-terminal initial | InvalidMachineDefinitionError "empty events" |
+    | verifyMachine(upload) and analyzeMachine(upload)            | no violation                                            |
+    | can, validEvents and transition with any event              | false, [], and UNKNOWN_EVENT                            |
+    | runner.dispatch("kernos:f-1", any event)                    | UnknownEventError, and load ran 0 times                 |
+    | runner.dispatch(key, "SHIP") in TypeScript                  | a type error                                            |
+    | exploreMachine(upload, { start: [{ ctx }] })                | one configuration and no issue                          |
+```
+
+**Scope:** a machine with no events and one state that is initial and terminal; a machine with no
+events and any other shape; each pure call, the runner, the three verifier calls, the types, the
+docs example and the changelog. Out: none.
+
 ## Always
 
 #### R6 Keep the package rules
@@ -427,6 +468,10 @@ A second entry (improvement, behavior change):
   the owner's step (d) "run effects and write logs only for the returned ids, after the commit".
 - **D7** (made): `settled` exempts a state from the trap and cannot-finish checks only, not from
   `DEADLOCK`. Decided: the planner, from the ask "for its cannot-finish check".
+- **D8** (made): add the write-once machine (J5, R7, AC10) to this pull request: `events: {}`
+  only with one state that is initial and terminal. Decided: the owner, through the coordinator,
+  "One more small general feature for this 0.4.0 PR, within Nico's go"; plan change DR16 with
+  the Codex advisor.
 - **D5** (made): no release and no npm publish in this work. Decided: the owner, "the npm release
   of 0.4.0 waits for Nico".
 
@@ -554,7 +599,8 @@ modify: `src/runner/index.ts`, `src/testing/analyze.ts`, `src/testing/explore.ts
 `tests/unit/docs-examples.test.ts`, `tests/unit/testing-and-mermaid.test.ts`,
 `tests/unit/package-surface.test.ts`, `tests/unit/general-purpose-words.test.ts`
 
-create: `docs/examples/order-expire-many.ts`, `tests/unit/runner-log-context.test.ts`,
+create: `docs/examples/upload-write-once.ts`, `tests/unit/write-once-machine.test.ts`,
+`docs/examples/order-expire-many.ts`, `tests/unit/runner-log-context.test.ts`,
 `tests/integration/runner-log-context.test.ts`, `tests/integration/runner-lost-write-reload.test.ts`,
 `tests/unit/flow-expire-many.test.ts`, `tests/unit/testing-settled.test.ts`,
 `changelog/entries/2026-12-24-01-log-context-set-move-settled-states.ts`,
@@ -568,7 +614,7 @@ create: `docs/examples/order-expire-many.ts`, `tests/unit/runner-log-context.tes
   dispatches → AC3 · stale write and race → AC4, AC8 · partial failure of a set move → AC4 · empty
   set → AC4 · malformed settled → AC6 · reload throws → AC8 · other tenant → AC3, AC4.
 - Plan review: P36 → R1 · P37 → R2 · P38 → R2 · P39 → R2 · P40 → R4 · P41 → R6 · P42 → R6 · B11 → R2 · B12 → R4 · B13 → R4 · P26 → AC2 · P27 → R1 · P28 → R2 · P29 → AC4 · P6 → AC4 · P8 → D6 · P30 → R2 · P31 → R4 · P32 → R4 · P33 → Planner's call · P34 → R5 · P35 → R5 · P23 → R6 · B7 → R2 · B8 → R4 · B9 → R4 · B10 → R4 · P1 → R1 · P2 → R1 · P3 → AC2 · P4 → R1 · P5 → Planner's call · P7 → R2 · P9 → AC4 · P10 → AC4 · P11 → Planner's call · P12 → R3 · P13 → AC5 · P14 → R3 · P15 → AC7 · P16 → R4 · P17 → R4 · P18 → R4 · P19 → R4 · P20 → not a problem (Replace or coexist now says only a runner with no isOwned makes the extra load) · P21 → R5 · P22 → D4 · P24 → AC5 · P25 → R6 · B1 → Planner's call · B2 → Planner's call · B3 → Planner's call · B4 → Planner's call · B5 → Planner's call · B6 → R5
-- Children: FSM-40, FSM-41, FSM-42, FSM-43 (see Tree).
+- Children: FSM-40, FSM-41, FSM-42, FSM-43, FSM-45 (see Tree).
 - Approval: "Go for all this build non stop" (Nico, through the coordinator).
 
 ## Tree
@@ -579,7 +625,8 @@ create: `docs/examples/order-expire-many.ts`, `tests/unit/runner-log-context.tes
 | FSM-41 | A lost write with no current row reports why after one reload | AC8 | FSM-40 |
 | FSM-42 | A developer can move many rows in one SQL write by a tested recipe | AC4 | FSM-41 |
 | FSM-43 | A developer can mark states as valid ends that keep their edges | AC5, AC6, AC7, AC9 | FSM-40, FSM-42, and #37 merged into `dev` for AC7 |
+| FSM-45 | A developer can store a write-once status with a machine that has no events (added mid-run: bypassed plan review) | AC10 | #37 merged into `dev` for its explore case |
 
-Scenario → child: AC1 to AC3 → FSM-40 · AC8 → FSM-41 · AC4 → FSM-42 · AC5 to AC7, AC9 → FSM-43.
+Scenario → child: AC1 to AC3 → FSM-40 · AC8 → FSM-41 · AC4 → FSM-42 · AC5 to AC7, AC9 → FSM-43 · AC10 → FSM-45.
 The improvement changelog entry lands on FSM-41, the feature entry on FSM-43. Bodies:
 `.context/bodies/c1.md` to `c4.md`, tree `.context/tree-FSM-39.json`.

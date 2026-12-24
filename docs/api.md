@@ -568,6 +568,43 @@ export function cancelOrder(
 }
 ```
 
+## A write-once machine (`events: {}`)
+
+Some records never change state: an uploaded file is stored as processed in one insert, with no
+step after it. Define such a machine with `events: {}` and one state that is both `initial` and
+`terminal`. `defineMachine` accepts no events only in that shape: a machine with no events and a
+second state, or whose initial state is not terminal, still throws
+`InvalidMachineDefinitionError` "empty events".
+
+`verifyMachine` and `analyzeMachine` pass it with no `UNUSED_EVENT` and no `TRAP_STATE`.
+`validEvents` returns `[]`, `can` returns `false`, and `transition` refuses any event with
+`UNKNOWN_EVENT`. A runner refuses every `dispatch` with `UnknownEventError` before it reads the
+row, as it does for an event the machine does not declare. In TypeScript the event type is
+`never`, so a `dispatch` call does not compile.
+
+The example below comes from [`examples/upload-write-once.ts`](./examples/upload-write-once.ts),
+which the test suite runs.
+
+<!-- example: write-once upload -->
+
+```ts
+export const upload = defineMachine({
+  name: "upload",
+  context: context<{ readonly fileId: string; readonly bytes: number }>(),
+  events: {},
+  initial: "PROCESSED",
+  terminal: ["PROCESSED"],
+  transitions: { PROCESSED: {} },
+});
+
+// The verifier passes it: no unused event, and no trap state.
+export const report = verifyMachine(upload);
+
+// Nothing can move a processed upload.
+export const nextEvents = upload.validEvents("PROCESSED"); // []
+export const finished = upload.isTerminal("PROCESSED"); // true
+```
+
 ## State deadlines (`deadlines`, `of`, `due`)
 
 `deadlines(machine, { STATE: { after, send } })` from `@braingrid/brainfsm/flow` declares, per

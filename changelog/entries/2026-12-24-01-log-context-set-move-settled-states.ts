@@ -20,5 +20,9 @@ export default {
       title: "Settled states with no fake terminal step",
       body: '`verifyMachine(machine, { settled: ["CONFIRMED"] })` counts `CONFIRMED` as a valid end for the trap check while it keeps its outgoing edges. Names are checked as `allowUnreachable` checks them.',
     },
+    {
+      title: "A write-once machine with no events",
+      body: "`defineMachine` accepts `events: {}` when the machine has one state that is both `initial` and `terminal`, such as an uploaded file stored as processed. The verifier passes it, `validEvents` returns `[]`, `can` returns `false`, and a runner refuses every `dispatch` as for an undeclared event. Any other machine with no events still throws `empty events`.",
+    },
   ],
 } satisfies ChangelogEntry;
