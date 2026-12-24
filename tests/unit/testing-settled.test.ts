@@ -228,6 +228,33 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
     }
   });
 
+  it("FSM-39 AC6.2: the graph check reads the entries of settled by index, never its iterator", () => {
+    const loop = defineMachine({
+      name: "loop",
+      events: { GO: null },
+      initial: "S",
+      transitions: { S: { GO: [{ to: "S" }] } },
+    });
+    const hidden = Object.assign([] as "S"[], {
+      *[Symbol.iterator]() {
+        yield "S" as const;
+      },
+    });
+    expect(trapsOf(analyzeMachine(loop, { settled: hidden }))).toEqual(["S"]);
+    const bad = Object.assign(["BAD"] as never[], { *[Symbol.iterator]() {} });
+    expect(() => analyzeMachine(order, { settled: bad })).toThrow(
+      'settled state "BAD" missing from transitions',
+    );
+  });
+
+  it("FSM-39 AC7.4: verifyMachine refuses array options that carry explore, as analyzeMachine does", () => {
+    const options = Object.assign([], { explore: { start: [{ ctx: {} }] } });
+    expect(() => verifyMachine(plan, options as never)).toThrow(InvalidMachineDefinitionError);
+    expect(() => verifyMachine(plan, options as never)).toThrow(
+      "analyzeMachine options must be an object",
+    );
+  });
+
   it("FSM-39 AC6.3: a number throws, naming it", () => {
     const call = () => analyzeMachine(order, { settled: [42 as never] });
     expect(call).toThrow(InvalidMachineDefinitionError);
