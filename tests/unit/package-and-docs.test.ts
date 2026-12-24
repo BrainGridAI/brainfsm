@@ -464,6 +464,8 @@ export const r = createRunner(m, {
     expect(matrixLatencyLine).toBeDefined();
     expect(matrixGzipLine).toBeDefined();
     expect(matrixGzipLine).toContain(`\`${brainTreeFmt}\` B`);
+    // The size comes from this tree, not from the version in the column header: the cell says so.
+    expect(matrixGzipLine).toContain(`**\`${brainTreeFmt}\` B** (measured on the current source)`);
     const brainNsInTable = /\*\*`([0-9.]+)`\*\*/.exec(brainRowLine ?? "")?.[1];
     expect(brainNsInTable).toBeDefined();
     expect(matrixLatencyLine).toContain(`**\`${brainNsInTable}\`**`);
@@ -729,8 +731,13 @@ export const r = createRunner(m, {
       ].join("\n"),
     );
 
-    // Every TypeScript fenced block in docs/adapters.md must also compile cleanly under tsc --strict
-    const adaptersMd = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    // Every TypeScript fenced block in docs/adapters.md must also compile cleanly under tsc --strict.
+    // A block under `<!-- example: <name> -->` is a copy of a region of a docs/examples file, which
+    // `pnpm type-check` compiles and tests/unit/docs-examples.test.ts compares word for word.
+    const adaptersMd = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8").replace(
+      /<!-- example: .+? -->\n+```ts\n[\s\S]*?```/g,
+      "",
+    );
     const adapterDocBlocks = [...adaptersMd.matchAll(/```ts\n([\s\S]*?)```/g)].map(
       (m) => m[1] ?? "",
     );

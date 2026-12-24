@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -53,7 +53,7 @@ const readRegions = (source: string) => {
 /** Each `<!-- example: <name> -->` block of the docs: the fenced ts code that follows it. */
 const readDocBlocks = (docs: string) => {
   const blocks = new Map<string, string[]>();
-  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```/g;
+  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```(?=\n|$)/g;
   for (const m of docs.matchAll(re)) {
     const name = m[1] as string;
     blocks.set(name, [...(blocks.get(name) ?? []), m[2] as string]);
@@ -392,6 +392,94 @@ describe("FSM-27 R13: every new API has a worked example", () => {
   }
 });
 
+const EXPIRE_FILE = "docs/examples/order-expire-many.ts";
+const ADAPTERS_FILE = "docs/adapters.md";
+
+/**
+ * Problems where a docs file and its example source disagree, over every name either side holds:
+ * a region missing from the docs, a docs marker that names no region, and a docs marker that no
+ * fenced `ts` block follows.
+ */
+const compareAllExamples = (source: string, doc: string): string[] => {
+  const { regions, problems } = readRegions(source);
+  const blocks = readDocBlocks(doc);
+  const markers = [...doc.matchAll(/<!-- example: (.+?) -->/g)].map((m) => m[1] as string);
+  const markerCount = new Map<string, number>();
+  for (const name of markers) markerCount.set(name, (markerCount.get(name) ?? 0) + 1);
+  for (const [name, count] of markerCount) {
+    // Each marker needs its own block: a second marker of a name is a problem too.
+    if (!blocks.has(name)) problems.push(`"${name}" has no ts block`);
+    else if (count > 1) problems.push(`"${name}" has ${count} markers`);
+    if (!regions.has(name)) problems.push(`"${name}" names no region`);
+  }
+  for (const [name, r] of regions) {
+    const b = blocks.get(name) ?? [];
+    if (b.length === 0) problems.push(`"${name}" is missing`);
+    else if (r.length > 1 || b.length > 1) problems.push(`"${name}" is duplicated`);
+    else if (r[0] !== b[0]) problems.push(`"${name}" is different`);
+  }
+  return problems;
+};
+
+describe("FSM-39 R2: each docs block of the set-based move equals its example source", () => {
+  const expireSource = readFileSync(join(ROOT, EXPIRE_FILE), "utf8");
+  const adapters = readFileSync(join(ROOT, ADAPTERS_FILE), "utf8");
+
+  it("FSM-39 AC8: the adapter contract names the one load after the last lost write, as Pattern 1 does", () => {
+    const contract = adapters.split("\n").find((l) => l.includes("If `0` rows updated")) ?? "";
+    expect(contract).toContain("also after the last attempt, at `maxAttempts: 1` too");
+    expect(contract).not.toContain("whenever `options.isOwned` is set");
+  });
+
+  it("FSM-39 AC4: every region of the example is in the adapters guide, and every marker names one", () => {
+    expect(compareAllExamples(expireSource, adapters)).toEqual([]);
+    expect(adapters).toContain("(./examples/order-expire-many.ts)");
+    const { regions } = readRegions(expireSource);
+    const text = [...regions.values()].flat().join("\n");
+    expect(text).toMatch(/\btransitionAll\(/);
+    expect(text).toMatch(/\bsubject\(/);
+  });
+
+  it("FSM-39 AC4: a region missing from the docs fails, naming it", () => {
+    const doc = adapters.replace("<!-- example: order machine -->", "");
+    expect(compareAllExamples(expireSource, doc)).toContain('"order machine" is missing');
+  });
+
+  it("FSM-39 AC4: a closing fence with text after the backticks fails, naming the block", () => {
+    const at = adapters.indexOf("<!-- example: order machine -->");
+    const close = adapters.indexOf("\n```\n", adapters.indexOf("```ts", at) + 5);
+    const fence = "```";
+    const doc = `${adapters.slice(0, close)}\n${fence}oops\n${adapters.slice(close + 5)}`;
+    expect(compareAllExamples(expireSource, doc)).not.toEqual([]);
+  });
+
+  it("FSM-39 AC4: a second marker of an example with no block of its own fails, naming it", () => {
+    const doc = `${adapters}\n<!-- example: order machine -->\n`;
+    expect(compareAllExamples(expireSource, doc)).toContain('"order machine" has 2 markers');
+  });
+
+  it("FSM-39 AC4: a docs marker that names no region fails, naming it", () => {
+    const doc = `${adapters}\n<!-- example: unknown sweep -->\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n`;
+    expect(compareAllExamples(expireSource, doc)).toContain('"unknown sweep" names no region');
+  });
+
+  it("FSM-39 AC4: a docs marker followed by a typescript fence fails, naming it", () => {
+    const doc = adapters.replace(
+      "<!-- example: expire due orders -->\n\n```ts",
+      "<!-- example: expire due orders -->\n\n```typescript",
+    );
+    expect(doc).not.toBe(adapters);
+    const problems = compareAllExamples(expireSource, doc);
+    expect(problems).toContain('"expire due orders" has no ts block');
+  });
+
+  it("FSM-39 AC4: one changed line of a block fails, naming it as different", () => {
+    const doc = adapters.replace('message: "Order expired"', 'message: "Order gone"');
+    expect(doc).not.toBe(adapters);
+    expect(compareAllExamples(expireSource, doc)).toEqual(['"expire due orders" is different']);
+  });
+});
+
 /** The explore examples of docs/testing.md (FSM-35 R14). */
 const EXPLORE_FILE = "docs/examples/payment-explore.ts";
 const EXPLORE_EXAMPLES = ["explore payment", "explore guarded", "verify with explore"] as const;
@@ -445,6 +533,67 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
         "   2. DECLINE\n" +
         '   3. AUTHORIZE {"amount":1}',
     );
+  });
+});
+
+/** The generated-input recipe of docs/testing.md: fast-check in the app's own tests (FSM-39 R8). */
+const GENERATED_FILE = "docs/examples/payment-generated.ts";
+const GENERATED_EXAMPLES = [
+  "generate events",
+  "shrink a stuck payment",
+  "generate the explorer's inputs",
+] as const;
+
+describe("FSM-39 R8: the fast-check recipe in the docs equals its source and gives the stated result", async () => {
+  const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+  // The import runs the two passing properties: a counterexample would reject it.
+  const ex = await import("../../docs/examples/payment-generated.js");
+
+  it("FSM-39 AC11.1: each block of the recipe equals its one region, and the docs link the file", () => {
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(compareExamples(source, testingDocs, GENERATED_EXAMPLES)).toEqual([]);
+    expect(testingDocs).toContain("(./examples/payment-generated.ts)");
+    expect(testingDocs).toContain("`pnpm add -D fast-check`");
+  });
+
+  it("FSM-39 AC11.2: fast-check shrinks the stuck payment to the three events the docs show", () => {
+    expect(ex.shrunk).toContain("Property failed after 720 tests");
+    expect(ex.shrunk).toContain(
+      'Counterexample: [[{"event":"DECLINE"},{"event":"DECLINE"},{"event":"AUTHORIZE","payload":{"amount":1}}]]',
+    );
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(source).toContain("// shrunk: Property failed after 720 tests (seed 42)");
+  });
+
+  it("FSM-39 AC11.3: the generated histories and explorer domains pass, each search complete and exact", () => {
+    // The import above ran both properties and would have rejected on a counterexample.
+    expect(ex.shrunk).not.toBe("");
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(source).toContain("{ numRuns: 500, seed: 42 }");
+    expect(source).toContain(
+      'return result.coverage === "complete" && result.exact && result.issues.length === 0;',
+    );
+    expect(source).toContain("{ numRuns: 50, seed: 42 }");
+  });
+
+  it("FSM-39 AC11.4: the recipe adds no API and no runtime dependency: only the example imports fast-check", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
+    expect(Object.keys(pkg.peerDependencies ?? {})).not.toContain("fast-check");
+    expect(pkg.devDependencies?.["fast-check"]).toBeDefined();
+    const inSrc = (dir: string): string[] =>
+      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((d) =>
+        d.isDirectory()
+          ? inSrc(join(dir, d.name))
+          : readFileSync(join(ROOT, dir, d.name), "utf8").includes("fast-check")
+            ? [join(dir, d.name)]
+            : [],
+      );
+    expect(inSrc("src")).toEqual([]);
   });
 });
 

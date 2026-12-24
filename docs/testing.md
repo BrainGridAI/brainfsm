@@ -32,13 +32,14 @@ export const clean = exploreMachine(paymentMachine, domain);
 - **`maxConfigurations`** (default `10,000`) and **`maxDepth`** (no default) bound the search. `depth` is the greatest trace length of a visited configuration.
 - **`abstract`**: replaces the context in the visit key. The result then has `exact: false` and reports no absence.
 - **`allow`**: `unfiredRules`, `deadlocks` and `unreachedStates` that this domain is expected to leave unused or stuck. A name the machine does not declare throws a `TypeError`.
+- **`settled`**: states that are valid places to stop although they have edges out, as in `analyzeMachine`. A configuration in a settled state counts as one that can finish, so it gives no `CANNOT_FINISH`, and the search still follows its edges. A settled state with no enabled input is still a `DEADLOCK` (list it in `allow.deadlocks`). With no terminal state, `settled` changes nothing. A list that is not an array, a hole or an accessor entry throws a `TypeError`; a state the machine does not declare throws `InvalidMachineDefinitionError`.
 
 ### The issue kinds
 
 | Kind | When | Trace |
 | --- | --- | --- |
 | `DEADLOCK` | A configuration that is not terminal accepts no input and no input faults there. `refused` lists the rules whose guards refused. | Yes |
-| `CANNOT_FINISH` | No sequence of the domain reaches a terminal state. One per state, the shortest. Only for a machine with terminal states. | Yes |
+| `CANNOT_FINISH` | No sequence of the domain reaches a terminal or a `settled` state. One per state, the shortest. Only for a machine with terminal states. | Yes |
 | `FAULT` | A guard or an update threw or returned a value the core refuses (`GUARD_FAULT`, `UPDATE_FAULT`). One per rule. | Yes, it ends with that input |
 | `INVARIANT` | A named invariant returned `false`, returned a value that is not a boolean, or threw (`cause`). One per name and state. | Yes |
 | `UNSTABLE` | The same input gave two different results, or a guard or an update changed the context or the payload it got. | Yes, it ends with that input |
@@ -54,7 +55,7 @@ A configuration that only faults gets its `FAULT`, and no `DEADLOCK` or `CANNOT_
 
 ```ts
 /** The payment machine with one more guard: a capture needs fewer than 2 declines. */
-const guardedPayment = defineMachine({
+export const guardedPayment = defineMachine({
   name: "payment",
   context: context<Payment>(),
   events: { AUTHORIZE: payload<{ amount: number }>(), DECLINE: null, CAPTURE: null, TIMEOUT: null },
@@ -125,7 +126,7 @@ export const verifyPayment = () => verifyMachine(guardedPayment, { explore: doma
 // DEADLOCK in "AUTHORIZED" with {"amount":4200,"attempts":2}: ...
 ```
 
-`verifyMachine` with `explore` runs the graph check, then the exploration. Pass `explore` in an options value whose type shows it: a variable typed as `VerifyMachineOptions` hides `explore` from TypeScript, and the result type then has no `exploration`. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. When you set only `maxDepth`, the default `maxConfigurations` still applies: the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.
+`verifyMachine` with `explore` runs the graph check, then the exploration. Pass `settled` at the top level: both checks use that one list, and a `settled` inside `explore` throws `InvalidMachineDefinitionError` "pass settled at the top level" (TypeScript refuses it too). Pass `explore` in an options value whose type shows it: a variable typed as `VerifyMachineOptions` hides `explore` from TypeScript, and the result type then has no `exploration`. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. When you set only `maxDepth`, the default `maxConfigurations` still applies: the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.
 
 ### What a result means
 
@@ -138,6 +139,98 @@ export const verifyPayment = () => verifyMachine(guardedPayment, { explore: doma
 - **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes. The limits do not bound the size of each context and payload (a context that shares objects can expand to a large canonical form), the number of branches, invariants and starts, the size of the machine, the size of the `allow` lists, or the length of the traces the result returns. One canonical form stops at 10,000,000 steps with a `RangeError`, so a context that shares objects cannot hang the search.
 - **Traces.** Each issue that has a trace holds the whole event sequence from its start, so the total size of the returned traces grows with the number of issues and their depth. Set `maxDepth` to keep traces short.
 - `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads. One exception: after a probe that runs two times, the search goes on with a copy of the next context of the first run, because the second run can change the object the first returned. The copy keeps the prototypes, the attributes of each key, the sharing of objects and the frozen, sealed or non-extensible state of the value, so a guard that reads that state sees the same. An issue past that point can hold the copy.
+
+## Generate the inputs with fast-check
+
+`exploreMachine` checks the samples you list, and no others. To try many more, generate the events, the payloads and the start rows in your own tests with [fast-check](https://fast-check.dev), and run each generated case through `replay` or `exploreMachine`. brainfsm adds no API for this and does not depend on fast-check: add it to the development dependencies of your app (`pnpm add -D fast-check`). The blocks below come from the worked example [docs/examples/payment-generated.ts](./examples/payment-generated.ts), which runs in the test suite.
+
+Generate histories of stored events, in any order, and replay each one. `replay` stops at the first event the machine refuses, so a history that is not valid still tests the state it reaches:
+
+<!-- example: generate events -->
+
+```ts
+/** Any one stored event of a payment, with any amount from 1 to 1,000,000. */
+const entry: fc.Arbitrary<ReplayEntry<typeof paymentMachine>> = fc.oneof(
+  fc.constant({ event: "DECLINE" as const }),
+  fc.constant({ event: "CAPTURE" as const }),
+  fc.constant({ event: "TIMEOUT" as const }),
+  fc.record({
+    event: fc.constant("AUTHORIZE" as const),
+    payload: fc.record({ amount: fc.integer({ min: 1, max: 1_000_000 }) }),
+  }),
+);
+/** A history of up to 8 events, in any order, valid or not. */
+const history = fc.array(entry, { maxLength: 8 });
+const fresh = { state: "PENDING" as const, ctx: { attempts: 0, amount: 0 } };
+
+// Each history stops at its first refused event, and the payment it leaves keeps the rule.
+await fc.assert(
+  fc.property(history, (events) => {
+    const end = replay(paymentMachine, fresh, events);
+    return end.ctx.attempts >= 0 && end.ctx.attempts <= 2;
+  }),
+  { numRuns: 500, seed: 42 },
+);
+// passes: 500 generated histories, no counterexample
+```
+
+When a property fails, fast-check shrinks the case to a short one before it reports it. Here the property says that a payment that reaches `AUTHORIZED` can still be captured, and the guarded machine of [A guard that blocks an order](#a-guard-that-blocks-an-order-and-the-trace-that-shows-it) breaks it:
+
+<!-- example: shrink a stuck payment -->
+
+```ts
+/** The property: a payment that reaches AUTHORIZED can still be captured. */
+const canCapture = fc.property(history, (events) => {
+  const end = replay(guardedPayment, fresh, events);
+  return !end.ok || end.state !== "AUTHORIZED" || guardedPayment.can(end.state, "CAPTURE", end.ctx);
+});
+
+// In a test, await fc.assert(canCapture): the test fails with the shrunk counterexample. Here the
+// file catches the error, so it can show the message.
+let report = "";
+try {
+  await fc.assert(canCapture, { numRuns: 1000, seed: 42 });
+} catch (err) {
+  report = err instanceof Error ? err.message : String(err);
+}
+export const shrunk = report;
+// shrunk: Property failed after 720 tests (seed 42), shrunk to the three events that strand it:
+// Counterexample: [[{"event":"DECLINE"},{"event":"DECLINE"},{"event":"AUTHORIZE","payload":{"amount":1}}]]
+```
+
+Generate the domain of `exploreMachine`: the payload samples and the start rows. Each generated case is one full search, so keep each list short and the run count low:
+
+<!-- example: generate the explorer's inputs -->
+
+```ts
+/** Up to 4 amounts, and a start row at 0 or 1 attempts (a start at 2 leaves the retry rule unused). */
+const domainInputs = fc.record({
+  amounts: fc.uniqueArray(fc.integer({ min: 1, max: 1_000_000 }), { minLength: 1, maxLength: 4 }),
+  attempts: fc.integer({ min: 0, max: 1 }),
+});
+
+// Each generated domain explores complete and clean: no deadlock, no fault, no broken invariant.
+await fc.assert(
+  fc.property(domainInputs, ({ amounts, attempts }) => {
+    const result = exploreMachine(paymentMachine, {
+      start: [{ ctx: { attempts, amount: 0 } }],
+      payloads: { AUTHORIZE: amounts.map((amount) => ({ amount })) },
+      invariants: {
+        "attempts stay in 0 to 2": ({ ctx }: { ctx: Payment }) =>
+          ctx.attempts >= 0 && ctx.attempts <= 2,
+      },
+    });
+    return result.coverage === "complete" && result.exact && result.issues.length === 0;
+  }),
+  { numRuns: 50, seed: 42 },
+);
+// passes: 50 generated domains, each complete and exact with no issue
+```
+
+- **Fix the seed in CI** (`seed`), so a failure gives the same counterexample on each run, or leave it out and read the seed from the failure message. To run one failing case again, pass its `seed` and `path` to `fc.assert`.
+- **Await `fc.assert`.** In fast-check 5 it returns a promise, and a failure rejects it.
+- **Keep the samples in range.** A generated start row that no real row can hold gives issues that are not defects of the machine. In the example a start at 2 attempts leaves the retry rule unused, so the generator stops at 1.
+- **A generated case is still a sample.** A passing property shows that the property held for every generated case, not that no case breaks it.
 
 ## Correlation Scanner Rules
 

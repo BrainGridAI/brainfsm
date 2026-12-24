@@ -70,6 +70,12 @@ export type ExploreOptions<M extends AnyMachine> = {
   /** Replaces the context in the visit key. The result then has `exact: false`. */
   readonly abstract?: ((point: ExplorePoint<M>) => unknown) | undefined;
   readonly allow?: ExploreAllow<M> | undefined;
+  /**
+   * States that are valid places to stop although they have edges out. The cannot-finish check
+   * counts a configuration in one as one that can finish; the search still follows its edges.
+   * A settled state with no enabled event is still a `DEADLOCK`.
+   */
+  readonly settled?: readonly MachineState<M>[] | undefined;
 } & ([PayloadEvent<M>] extends [never]
   ? { readonly payloads?: Readonly<Record<string, never>> | undefined }
   : { readonly payloads: PayloadDomain<M> });
@@ -184,6 +190,12 @@ const listOf = (v: unknown, where: string): unknown[] => {
   }
   return out;
 };
+
+/**
+ * The entries of a `settled` list, read with the list check of the explorer: a non-array, a
+ * hole or an accessor entry throws `TypeError`. The names are checked by the caller.
+ */
+export const settledList = (v: unknown): readonly unknown[] => freeze(listOf(v, "settled"));
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 
@@ -553,6 +565,8 @@ export interface ExploreBounds {
 export function explore<M extends AnyMachine>(
   machine: M,
   options: ExploreOptions<NoInfer<M>>,
+  // verifyMachine passes its checked top-level list here, and refuses a nested one.
+  topSettled?: readonly unknown[],
 ): { readonly exploration: Exploration<M>; readonly bounds: ExploreBounds } {
   type State = MachineState<M>;
   type Ctx = MachineCtx<M>;
@@ -660,6 +674,23 @@ export function explore<M extends AnyMachine>(
     read("unfiredRules", allowRules, (v) => ruleFrom.has(v), "a rule");
     read("deadlocks", allowDeadlocks, (v) => declaredStates.has(v), "a state");
     read("unreachedStates", allowUnreached, (v) => declaredStates.has(v), "a state");
+  }
+  const settledSet = new Set<string>();
+  const rawSettled = topSettled ?? field(opts, "settled", "");
+  if (rawSettled !== undefined) {
+    for (const v of topSettled ?? listOf(rawSettled, "settled")) {
+      if (typeof v !== "string" || !declaredStates.has(v)) {
+        const shown =
+          typeof v === "object" || typeof v === "function" || typeof v === "symbol"
+            ? describe(v)
+            : String(v);
+        throw new InvalidMachineDefinitionError(
+          bundle.name,
+          `settled state "${shown}" missing from transitions`,
+        );
+      }
+      settledSet.add(v);
+    }
   }
 
   const inputs: Input[] = [];
@@ -771,7 +802,8 @@ export function explore<M extends AnyMachine>(
     preds.push([]);
     index.set(key, slot);
     reached.add(state);
-    if (terminalSet.has(state)) ends.push(slot);
+    // A settled state is an end for the cannot-finish check, and its edges are still followed.
+    if (terminalSet.has(state) || settledSet.has(state)) ends.push(slot);
     if (invariantList.length > 0) {
       const point = freeze({ state: state as State, ctx: ctx as Ctx });
       for (let j = 0; j < invariantList.length; j++) {
@@ -1055,4 +1087,5 @@ const OPTION_KEYS: readonly string[] = [
   "maxDepth",
   "abstract",
   "allow",
+  "settled",
 ];

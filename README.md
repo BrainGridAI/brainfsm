@@ -17,7 +17,7 @@
 
 - **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
 - **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
-- **Small and fast.** `0` runtime dependencies. `3,525` B gzipped after tree-shaking, or `4,277` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second, measured on `0.1.1`) on an Apple Silicon Mac and allocates `0` B.
+- **Small and fast.** `0` runtime dependencies. `3,552` B gzipped after tree-shaking, or `4,300` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second, measured on `0.1.1`) on an Apple Silicon Mac and allocates `0` B.
 - **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
@@ -59,8 +59,8 @@ Apps that drive rows with `switch` statements, or with state libraries that keep
 - Two webhooks arrive at once and both workers start the same job. `@braingrid/brainfsm/runner` runs effects and writes the log only after your database accepts the write, so only the worker that wins the write runs them.
 - A slow worker finishes after a newer one took over, and overwrites its work. Pass `isOwned` and the runner checks ownership before every write, then stops the old worker with `OWNERSHIP_LOST`.
 - One transaction moves two rows. The second update fails, but the first row already sent its webhook. `deferEffects` holds logs and effects until the whole transaction commits.
-- A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both.
-- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`.
+- A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both. A state that is a valid place to stop but still has edges out, such as a confirmed order that can be cancelled, goes in `settled`, with no fake terminal step.
+- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`. To add fields that only the caller knows, such as the tenant or the request ID, pass `logContext` to one `dispatch` call.
 
 The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests/fixtures/production-machines.ts) pin each case. [Engine Architecture](./docs/architecture.md) and [Persistence Adapters](./docs/adapters.md) explain how each guarantee works.
 
@@ -211,7 +211,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.3.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,525`** | **`4,277`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.3.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,552`** | **`4,300`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -252,7 +252,7 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 - **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, `@braingrid/brainfsm/mermaid`, and `@braingrid/brainfsm/flow` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter), and `@braingrid/brainfsm/flow` (`replay`, `transitionAll`, `deadlines`). The flow entrypoint is not in the core closure.
-- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,318` B gzipped. The build fails above `4,352` B.
+- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,341` B gzipped. The build fails above `4,352` B.
 
 ## Persistence Adapters
 

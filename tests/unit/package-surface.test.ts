@@ -356,7 +356,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         TransitionBranch: ["effects", "guard", "id", "to", "update"],
       },
       "runner/index": {
-        DispatchOptions: ["deferEffects", "isOwned", "payload"],
+        DispatchOptions: ["deferEffects", "isOwned", "logContext", "payload"],
         RunnerConfig: ["adapter", "effects", "logger", "maxAttempts"],
       },
       "testing/index": {
@@ -369,10 +369,11 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
           "maxConfigurations",
           "maxDepth",
           "payloads",
+          "settled",
           "start",
         ],
-        VerifyAndExploreOptions: ["allowUnreachable", "explore"],
-        VerifyMachineOptions: ["allowUnreachable"],
+        VerifyAndExploreOptions: ["allowUnreachable", "explore", "settled"],
+        VerifyMachineOptions: ["allowUnreachable", "settled"],
       },
       "mermaid/index": { MermaidOptions: ["direction"] },
       "flow/index": {},

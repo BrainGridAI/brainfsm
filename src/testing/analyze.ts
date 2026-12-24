@@ -17,14 +17,36 @@ import {
   type ExploreTrace,
   explore,
   formatPayload,
+  settledList,
 } from "./explore.js";
 
 const freeze = Object.freeze;
 
 export type { GraphViolation } from "../core/errors.js";
 
+/** A list entry for an error message, with no call of caller code: an object or a function by type. */
+/** The length of a list option, read one time: a length no real array can have is refused. */
+const listLength = (list: readonly unknown[], name: string, machine: string): number => {
+  const n: unknown = list.length;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+    throw new InvalidMachineDefinitionError(machine, `${name} must be an array`);
+  }
+  return n;
+};
+
+const entryName = (v: unknown): string =>
+  typeof v === "object" || typeof v === "function" || typeof v === "symbol"
+    ? `a value of type ${v === null ? "null" : typeof v}`
+    : String(v);
+
 export interface VerifyMachineOptions<State extends string> {
   readonly allowUnreachable?: readonly NoInfer<State>[] | undefined;
+  /**
+   * States that are valid places to stop although they have edges out, such as a confirmed order
+   * that can still be cancelled. The trap check counts each as an end; it keeps its edges, so the
+   * reachable states and every other check stay the same.
+   */
+  readonly settled?: readonly NoInfer<State>[] | undefined;
 }
 
 export interface MachineAnalysis<State extends string, Event extends string = string> {
@@ -67,14 +89,34 @@ export function analyzeMachine<M extends AnyMachine>(
     if (!Array.isArray(rawAllowUnreachable)) {
       throw new InvalidMachineDefinitionError(nameVal, "allowUnreachable must be an array");
     }
-    for (const allowed of rawAllowUnreachable) {
+    const count = listLength(rawAllowUnreachable, "allowUnreachable", nameVal);
+    for (let i = 0; i < count; i++) {
+      const allowed = rawAllowUnreachable[i] as string;
       if (!declaredStates.has(allowed)) {
         throw new InvalidMachineDefinitionError(
           nameVal,
-          `allowUnreachable state "${String(allowed)}" missing from transitions`,
+          `allowUnreachable state "${entryName(allowed)}" missing from transitions`,
         );
       }
       allowSet.add(allowed);
+    }
+  }
+  const settledSet = new Set<string>();
+  const rawSettled = options?.settled;
+  if (rawSettled !== undefined) {
+    if (!Array.isArray(rawSettled)) {
+      throw new InvalidMachineDefinitionError(nameVal, "settled must be an array");
+    }
+    const count = listLength(rawSettled, "settled", nameVal);
+    for (let i = 0; i < count; i++) {
+      const settled = rawSettled[i] as string;
+      if (!declaredStates.has(settled)) {
+        throw new InvalidMachineDefinitionError(
+          nameVal,
+          `settled state "${entryName(settled)}" missing from transitions`,
+        );
+      }
+      settledSet.add(settled);
     }
   }
 
@@ -122,10 +164,12 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   }
 
-  // 2. Trap-state check (reverse co-reachability to terminal, or non-self exit when terminal is empty)
+  // 2. Trap-state check (reverse co-reachability to terminal and settled states, or non-self exit
+  //    when terminal is empty). A settled state is a valid end that keeps its edges.
   if (terminalCopy.length > 0) {
-    const coReachable = new Set<string>(terminalCopy);
-    const revQueue: string[] = [...terminalCopy];
+    const ends = [...terminalCopy, ...[...settledSet].filter((st) => !terminalSet.has(st))];
+    const coReachable = new Set<string>(ends);
+    const revQueue: string[] = [...ends];
     for (let rHead = 0; rHead < revQueue.length; rHead++) {
       const target = revQueue[rHead];
       if (target === undefined) continue;
@@ -153,6 +197,7 @@ export function analyzeMachine<M extends AnyMachine>(
   } else {
     for (const state of statesCopy) {
       if (allowSet.has(state) && !reachableSet.has(state)) continue;
+      if (settledSet.has(state)) continue;
       const edges = outgoing.get(state) ?? [];
       const hasExternalExit = edges.some((e) => e.to !== state);
       if (!hasExternalExit) {
@@ -234,7 +279,8 @@ export function analyzeMachine<M extends AnyMachine>(
 /** The options of `verifyMachine` with an exploration of sample inputs. */
 export interface VerifyAndExploreOptions<M extends AnyMachine>
   extends VerifyMachineOptions<MachineState<M>> {
-  readonly explore: ExploreOptions<M>;
+  /** Pass `settled` at the top level: the exploration uses that list. */
+  readonly explore: ExploreOptions<M> & { readonly settled?: never };
 }
 
 /** A control character, a C1 control or a line or paragraph separator: each can break a line. */
@@ -360,7 +406,8 @@ export function verifyMachine<M extends AnyMachine>(
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> & { readonly exploration: Exploration<M> };
 export function verifyMachine<M extends AnyMachine>(
   machine: M,
-  options?: VerifyMachineOptions<MachineState<M>>,
+  // No explore here: a value with explore must match the overload above, nested settled too.
+  options?: VerifyMachineOptions<MachineState<M>> & { readonly explore?: undefined },
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>>;
 export function verifyMachine<M extends AnyMachine>(
   machine: M,
@@ -378,14 +425,34 @@ export function verifyMachine<M extends AnyMachine>(
     }
     domain = d?.value as ExploreOptions<NoInfer<M>> | undefined;
   }
-  const analysis = analyzeMachine(machine, options);
   if (domain === undefined) {
+    const analysis = analyzeMachine(machine, options);
+
     if (analysis.violations.length > 0) {
       throw new MachineVerificationError(analysis.machineName, analysis.violations);
     }
     return analysis;
   }
-  const { exploration, bounds } = explore(machine, domain);
+  // With explore, settled is read as explore is: an own data property only, with the list check
+  // of the explorer first. Both checks get that one checked copy, and no other list.
+  let topSettled: readonly unknown[] | undefined;
+  let graphOptions = options;
+  if (typeof options === "object" && options !== null && !Array.isArray(options)) {
+    const d = Object.getOwnPropertyDescriptor(options, "settled");
+    if (d && !Object.hasOwn(d, "value")) {
+      throw new TypeError("verifyMachine: settled must be a data property, not a getter");
+    }
+    if (d?.value !== undefined) topSettled = settledList(d.value);
+    graphOptions = {
+      allowUnreachable: options.allowUnreachable,
+      settled: topSettled as readonly MachineState<M>[] | undefined,
+    };
+  }
+  const analysis = analyzeMachine(machine, graphOptions);
+  if (typeof domain === "object" && domain !== null && Object.hasOwn(domain, "settled")) {
+    throw new InvalidMachineDefinitionError(analysis.machineName, "pass settled at the top level");
+  }
+  const { exploration, bounds } = explore(machine, domain, topSettled ?? []);
   const limitLine =
     bounds.defaultLimit === undefined
       ? undefined

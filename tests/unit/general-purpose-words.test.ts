@@ -50,6 +50,15 @@ const GUARDED_FILES = [
   "tests/unit/workflow-receipt-keys.test.ts",
   "tests/support/runner-diagnostics-calls.ts",
   "tests/unit/package-and-docs.test.ts",
+  "tests/support/order-runner.ts",
+  "tests/unit/runner-log-context.test.ts",
+  "tests/integration/runner-log-context.test.ts",
+  "tests/integration/runner-lost-write-reload.test.ts",
+  "tests/unit/flow-expire-many.test.ts",
+  "tests/unit/testing-settled.test.ts",
+  "tests/unit/write-once-machine.test.ts",
+  "tests/unit/testing-settled-types.test.ts",
+  "tests/unit/package-rules-fsm-39.test.ts",
   "tests/unit/testing-explore.test.ts",
   "tests/unit/testing-explore-types.test.ts",
   "tests/unit/testing-explore-rr1.test.ts",
@@ -90,6 +99,7 @@ const PACKAGE_NAME_FILES = [
   "tests/unit/package-and-docs.test.ts",
   "changelog/entries/2026-12-24-01-explore-a-machine.ts",
   "docs/examples/payment-explore.ts",
+  "docs/examples/payment-generated.ts",
 ];
 
 /** The package tests: they install the package under its scope and probe the host-package check. */
