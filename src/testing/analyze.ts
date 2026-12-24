@@ -17,6 +17,7 @@ import {
   type ExploreTrace,
   explore,
   formatPayload,
+  settledList,
 } from "./explore.js";
 
 const freeze = Object.freeze;
@@ -259,7 +260,8 @@ export function analyzeMachine<M extends AnyMachine>(
 /** The options of `verifyMachine` with an exploration of sample inputs. */
 export interface VerifyAndExploreOptions<M extends AnyMachine>
   extends VerifyMachineOptions<MachineState<M>> {
-  readonly explore: ExploreOptions<M>;
+  /** Pass `settled` at the top level: the exploration uses that list. */
+  readonly explore: ExploreOptions<M> & { readonly settled?: never };
 }
 
 /** A control character, a C1 control or a line or paragraph separator: each can break a line. */
@@ -403,14 +405,36 @@ export function verifyMachine<M extends AnyMachine>(
     }
     domain = d?.value as ExploreOptions<NoInfer<M>> | undefined;
   }
-  const analysis = analyzeMachine(machine, options);
   if (domain === undefined) {
+    const analysis = analyzeMachine(machine, options);
+
     if (analysis.violations.length > 0) {
       throw new MachineVerificationError(analysis.machineName, analysis.violations);
     }
     return analysis;
   }
-  const { exploration, bounds } = explore(machine, domain);
+  // With explore, the top-level settled list gets the list check of the explorer first, and
+  // both checks use that one checked copy.
+  let topSettled: readonly unknown[] | undefined;
+  let graphOptions = options;
+  if (typeof options === "object" && options !== null) {
+    const d = Object.getOwnPropertyDescriptor(options, "settled");
+    if (d && !Object.hasOwn(d, "value")) {
+      throw new TypeError("verifyMachine: settled must be a data property, not a getter");
+    }
+    if (d?.value !== undefined) {
+      topSettled = settledList(d.value);
+      graphOptions = {
+        allowUnreachable: options.allowUnreachable,
+        settled: topSettled as readonly MachineState<M>[],
+      };
+    }
+  }
+  const analysis = analyzeMachine(machine, graphOptions);
+  if (typeof domain === "object" && domain !== null && Object.hasOwn(domain, "settled")) {
+    throw new InvalidMachineDefinitionError(analysis.machineName, "pass settled at the top level");
+  }
+  const { exploration, bounds } = explore(machine, domain, topSettled ?? []);
   const limitLine =
     bounds.defaultLimit === undefined
       ? undefined

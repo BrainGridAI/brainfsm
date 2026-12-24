@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deadlines } from "../../src/flow/index.js";
 import { defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
-import { analyzeMachine, verifyMachine } from "../../src/testing/index.js";
+import { analyzeMachine, exploreMachine, verifyMachine } from "../../src/testing/index.js";
 
 /** TRIAL (initial) ends or starts; ACTIVE and PAUSED cycle, and reach no terminal state. */
 const plan = defineMachine({
@@ -179,5 +179,126 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
     expect(() => analyzeMachine(order, { settled: [42 as never] })).toThrow(
       'settled state "42" missing from transitions',
     );
+  });
+});
+
+describe("FSM-39 R4: exploreMachine accepts settled states", () => {
+  const start = [{ ctx: {} }];
+  const kinds = (issues: readonly { kind: string; state?: string }[]) =>
+    issues.map((i) => `${i.kind}:${i.state ?? ""}`);
+
+  it("FSM-39 AC7.1: settled ACTIVE gives no CANNOT_FINISH issue, and PAUSED is reached", () => {
+    const x = exploreMachine(plan, { start, settled: ["ACTIVE"] });
+    expect(x.coverage).toBe("complete");
+    expect(x.exact).toBe(true);
+    expect(x.issues).toEqual([]);
+    // PAUSED is reached only through ACTIVE: the edges out of a settled state are followed.
+    expect(x.configurations).toBe(4);
+  });
+
+  it("FSM-39 AC7.2: with no settled state, ACTIVE and PAUSED each give a CANNOT_FINISH issue", () => {
+    const x = exploreMachine(plan, { start });
+    expect(kinds(x.issues)).toEqual(["CANNOT_FINISH:ACTIVE", "CANNOT_FINISH:PAUSED"]);
+  });
+
+  it('FSM-39 AC7.3: an undeclared state throws settled state "NOPE" missing from transitions', () => {
+    const call = () => exploreMachine(plan, { start, settled: ["NOPE" as never] });
+    expect(call).toThrow(InvalidMachineDefinitionError);
+    expect(call).toThrow('settled state "NOPE" missing from transitions');
+  });
+
+  it("FSM-39 AC7.4: verifyMachine with top-level settled and explore returns with no violation and no issue", () => {
+    const a = verifyMachine(plan, { settled: ["ACTIVE"], explore: { start } });
+    expect(a.violations).toEqual([]);
+    expect(a.exploration.issues).toEqual([]);
+  });
+
+  it("FSM-39 AC7.5: a nested settled with a top-level list throws pass settled at the top level", () => {
+    const call = () =>
+      // @ts-expect-error settled goes at the top level, never inside explore
+      verifyMachine(plan, {
+        settled: ["ACTIVE"],
+        explore: { start, settled: ["ACTIVE"] },
+      });
+    expect(call).toThrow(InvalidMachineDefinitionError);
+    expect(call).toThrow("pass settled at the top level");
+  });
+
+  it("FSM-39 AC7.6: a nested settled with no top-level list throws pass settled at the top level", () => {
+    // @ts-expect-error settled goes at the top level, never inside explore
+    const call = () => verifyMachine(plan, { explore: { start, settled: ["ACTIVE"] } });
+    expect(call).toThrow(InvalidMachineDefinitionError);
+    expect(call).toThrow("pass settled at the top level");
+  });
+
+  it("FSM-39 AC7.7: with no terminal state, settled changes no issue", () => {
+    const withSettled = exploreMachine(open, { start, settled: ["B"] });
+    expect(withSettled.issues).toEqual(exploreMachine(open, { start }).issues);
+  });
+
+  it("FSM-39 AC7.8: the list check of the explorer refuses a getter entry, a hole and a non-array", () => {
+    const getter = Object.defineProperty([] as string[], 0, {
+      get: () => "ACTIVE",
+      enumerable: true,
+    });
+    // biome-ignore lint/suspicious/noSparseArray: a hole is the case under test
+    const hole = [, "ACTIVE"] as string[];
+    for (const bad of [getter, hole, "ACTIVE"]) {
+      expect(() => exploreMachine(plan, { start, settled: bad as never })).toThrow(TypeError);
+      expect(() => verifyMachine(plan, { settled: bad as never, explore: { start } })).toThrow(
+        TypeError,
+      );
+    }
+  });
+
+  it("FSM-39 AC7.9: verifyMachine reads the top-level list one time and both checks use that copy", () => {
+    let reads = 0;
+    const list = ["ACTIVE"];
+    const counted = new Proxy(list, {
+      get(target, key, receiver) {
+        if (key === "0") reads += 1;
+        return Reflect.get(target, key, receiver);
+      },
+      getOwnPropertyDescriptor(target, key) {
+        if (key === "0") reads += 1;
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    const a = verifyMachine(plan, { settled: counted as never, explore: { start } });
+    expect(a.exploration.issues).toEqual([]);
+    expect(reads).toBe(1);
+  });
+
+  it("FSM-39 AC7: a settled state with no enabled event is still a DEADLOCK", () => {
+    const threeStates = defineMachine({
+      name: "threeStates",
+      events: { GO: null, STOP: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }], STOP: [{ to: "C" }] }, B: {}, C: {} },
+    });
+    const x = exploreMachine(threeStates, { start, settled: ["B"] });
+    expect(kinds(x.issues)).toEqual(["DEADLOCK:B", "DEADLOCK:C"]);
+    expect(x.issues).toEqual(exploreMachine(threeStates, { start }).issues);
+  });
+
+  it("FSM-39 AC7: a cycle of two settled states with no path to a terminal state passes", () => {
+    expect(exploreMachine(plan, { start, settled: ["ACTIVE", "PAUSED"] }).issues).toEqual([]);
+  });
+
+  it("FSM-39 AC7: the owner's example explores clean with A and B settled", () => {
+    const example = defineMachine({
+      name: "example",
+      events: { GO: null, END: null, BACK: null },
+      initial: "A",
+      terminal: ["Z"],
+      transitions: {
+        A: { GO: [{ to: "B" }], END: [{ to: "Z" }] },
+        B: { BACK: [{ to: "A" }] },
+        Z: {},
+      },
+    });
+    const a = verifyMachine(example, { settled: ["A", "B"], explore: { start } });
+    expect(a.exploration.issues).toEqual([]);
+    expect(a.exploration.configurations).toBe(3);
   });
 });

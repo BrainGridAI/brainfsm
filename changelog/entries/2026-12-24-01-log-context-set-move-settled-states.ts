@@ -6,7 +6,7 @@ export default {
   title: "Tag the logs of one dispatch, move many rows in one write, and mark settled states",
   date: "2026-12-24",
   summary:
-    "Pass `logContext` to `dispatch` to add fields such as a tenant or a request id to each log line of that call. The docs show how to move many rows with `transitionAll` and one SQL update. `analyzeMachine` and `verifyMachine` take `settled` states that are valid ends and keep their edges.",
+    "Pass `logContext` to `dispatch` to add fields such as a tenant or a request id to each log line of that call. The docs show how to move many rows with `transitionAll` and one SQL update. `analyzeMachine`, `verifyMachine` and `exploreMachine` take `settled` states that are valid ends and keep their edges.",
   items: [
     {
       title: "One runner for every request",
@@ -18,11 +18,11 @@ export default {
     },
     {
       title: "Settled states with no fake terminal step",
-      body: '`verifyMachine(machine, { settled: ["CONFIRMED"] })` counts `CONFIRMED` as a valid end for the trap check while it keeps its outgoing edges. Names are checked as `allowUnreachable` checks them.',
+      body: '`verifyMachine(machine, { settled: ["CONFIRMED"] })` counts `CONFIRMED` as a valid end for the trap check while it keeps its outgoing edges. Names are checked as `allowUnreachable` checks them. `exploreMachine(machine, { start, settled })` counts a settled state as one that can finish, so it gives no `CANNOT_FINISH`; with `verifyMachine` and `explore`, pass `settled` at the top level.',
     },
     {
       title: "A write-once machine with no events",
-      body: "`defineMachine` accepts `events: {}` when the machine has one state that is both `initial` and `terminal`, such as an uploaded file stored as processed. The verifier passes it, `validEvents` returns `[]`, `can` returns `false`, and a runner refuses every `dispatch` as for an undeclared event. Any other machine with no events still throws `empty events`.",
+      body: "`defineMachine` accepts `events: {}` when the machine has one state that is both `initial` and `terminal`, such as an uploaded file stored as processed. The verifier passes it, `exploreMachine` reports one configuration and no issue, `validEvents` returns `[]`, `can` returns `false`, and a runner refuses every `dispatch` as for an undeclared event. Any other machine with no events still throws `empty events`.",
     },
   ],
 } satisfies ChangelogEntry;

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { report, upload } from "../../docs/examples/upload-write-once.js";
 import { defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
 import { createRunner, UnknownEventError } from "../../src/runner/index.js";
-import { analyzeMachine, verifyMachine } from "../../src/testing/index.js";
+import { analyzeMachine, exploreMachine, verifyMachine } from "../../src/testing/index.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const CTX = { fileId: "f-1", bytes: 10 };
@@ -119,5 +119,16 @@ describe("FSM-39 R7: a write-once machine with no events", () => {
     expect(region).toBeDefined();
     expect(block).toBe(region);
     expect(docs).toContain("(./examples/upload-write-once.ts)");
+  });
+
+  it("FSM-39 AC10.8: exploreMachine reports one configuration and no issue", () => {
+    const x = exploreMachine(upload, { start: [{ ctx: CTX }] });
+    expect(x.coverage).toBe("complete");
+    expect(x.configurations).toBe(1);
+    expect(x.probes).toBe(0);
+    expect(x.issues).toEqual([]);
+    expect(
+      verifyMachine(upload, { explore: { start: [{ ctx: CTX }] } }).exploration.issues,
+    ).toEqual([]);
   });
 });

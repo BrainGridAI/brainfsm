@@ -32,13 +32,14 @@ export const clean = exploreMachine(paymentMachine, domain);
 - **`maxConfigurations`** (default `10,000`) and **`maxDepth`** (no default) bound the search. `depth` is the greatest trace length of a visited configuration.
 - **`abstract`**: replaces the context in the visit key. The result then has `exact: false` and reports no absence.
 - **`allow`**: `unfiredRules`, `deadlocks` and `unreachedStates` that this domain is expected to leave unused or stuck. A name the machine does not declare throws a `TypeError`.
+- **`settled`**: states that are valid places to stop although they have edges out, as in `analyzeMachine`. A configuration in a settled state counts as one that can finish, so it gives no `CANNOT_FINISH`, and the search still follows its edges. A settled state with no enabled input is still a `DEADLOCK` (list it in `allow.deadlocks`). With no terminal state, `settled` changes nothing. A list that is not an array, a hole or an accessor entry throws a `TypeError`; a state the machine does not declare throws `InvalidMachineDefinitionError`.
 
 ### The issue kinds
 
 | Kind | When | Trace |
 | --- | --- | --- |
 | `DEADLOCK` | A configuration that is not terminal accepts no input and no input faults there. `refused` lists the rules whose guards refused. | Yes |
-| `CANNOT_FINISH` | No sequence of the domain reaches a terminal state. One per state, the shortest. Only for a machine with terminal states. | Yes |
+| `CANNOT_FINISH` | No sequence of the domain reaches a terminal or a `settled` state. One per state, the shortest. Only for a machine with terminal states. | Yes |
 | `FAULT` | A guard or an update threw or returned a value the core refuses (`GUARD_FAULT`, `UPDATE_FAULT`). One per rule. | Yes, it ends with that input |
 | `INVARIANT` | A named invariant returned `false`, returned a value that is not a boolean, or threw (`cause`). One per name and state. | Yes |
 | `UNSTABLE` | The same input gave two different results, or a guard or an update changed the context or the payload it got. | Yes, it ends with that input |
@@ -125,7 +126,7 @@ export const verifyPayment = () => verifyMachine(guardedPayment, { explore: doma
 // DEADLOCK in "AUTHORIZED" with {"amount":4200,"attempts":2}: ...
 ```
 
-`verifyMachine` with `explore` runs the graph check, then the exploration. Pass `explore` in an options value whose type shows it: a variable typed as `VerifyMachineOptions` hides `explore` from TypeScript, and the result type then has no `exploration`. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. When you set only `maxDepth`, the default `maxConfigurations` still applies: the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.
+`verifyMachine` with `explore` runs the graph check, then the exploration. Pass `settled` at the top level: both checks use that one list, and a `settled` inside `explore` throws `InvalidMachineDefinitionError` "pass settled at the top level" (TypeScript refuses it too). Pass `explore` in an options value whose type shows it: a variable typed as `VerifyMachineOptions` hides `explore` from TypeScript, and the result type then has no `exploration`. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. When you set only `maxDepth`, the default `maxConfigurations` still applies: the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.
 
 ### What a result means
 
