@@ -294,6 +294,23 @@ const encode = (v: unknown, path: string): string | { readonly path: string } =>
 };
 
 const ignore = () => {};
+const PROMISE_THEN = Promise.prototype.then;
+
+/**
+ * Marks a native promise handled, so its rejection cannot end the process. The check is the
+ * brand check of `then`, so a promise with a changed prototype is found, and an object that only
+ * inherits `Promise.prototype` is not a promise.
+ */
+const handlePromise = (v: unknown): boolean => {
+  if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
+  try {
+    PROMISE_THEN.call(v, undefined, ignore);
+    return true;
+  } catch {
+    // Not a native promise: it is checked as data.
+    return false;
+  }
+};
 
 /** A frozen replay entry with no prototype, so no inherited `payload` can reach `replay`. */
 const entryOf = (event: string, withPayload: boolean, payload: unknown): Input => {
@@ -327,7 +344,8 @@ export const formatPayload = (v: unknown): string => {
  * Runs only guards, updates, invariants and `abstract`: no effect handler, no `correlate`, no
  * logger and no clock.
  *
- * @throws TypeError when the machine was not made by `defineMachine`, or an option is malformed.
+ * @throws InvalidMachineDefinitionError when the machine was not made by `defineMachine`.
+ * @throws TypeError when an option is malformed.
  * @throws RangeError when `maxConfigurations` or `maxDepth` is out of range.
  */
 export function exploreMachine<M extends AnyMachine>(
@@ -517,11 +535,11 @@ export function explore<M extends AnyMachine>(
     let value: unknown;
     try {
       value = abstractFn(freeze({ state: state as State, ctx: ctx as Ctx }));
-      // A promise is not plain data: mark it handled, so its rejection cannot end the process.
-      if (value instanceof Promise) Promise.prototype.then.call(value, undefined, ignore);
     } catch (cause) {
       throw new TypeError("exploreMachine: abstract threw", { cause });
     }
+    // A promise is not plain data, also with a changed prototype.
+    if (handlePromise(value)) return { path: "abstract" };
     const a = encode(value, "abstract");
     return typeof a === "string" ? head + a : a;
   };
@@ -565,7 +583,7 @@ export function explore<M extends AnyMachine>(
         try {
           const r = fn(point);
           // A promise is not a boolean: mark it handled, so its rejection cannot end the process.
-          if (r instanceof Promise) Promise.prototype.then.call(r, undefined, ignore);
+          handlePromise(r);
           if (typeof r === "boolean") held = r;
           else cause = new TypeError(`invariant "${name}" returned ${typeof r}, not a boolean`);
         } catch (err) {
@@ -653,6 +671,8 @@ export function explore<M extends AnyMachine>(
         for (const r of touched) checked.add(mark + r);
         const ctxAfter = formOf(ctx);
         const payloadAfter = input.payload === undefined ? "" : formOf(input.payload);
+        // Encode the first outcome now: the second run can change an object the first returned.
+        const first = outcomeOf(res);
         const again = probe(state, input.event, ctx, input.payload);
         // A context or a payload that a probe changed is a guard or an update that is not pure.
         const moved =
@@ -660,7 +680,7 @@ export function explore<M extends AnyMachine>(
           formOf(ctx) !== ctxAfter ||
           payloadAfter !== payloadBefore ||
           (input.payload !== undefined && formOf(input.payload) !== payloadAfter);
-        if (moved || outcomeOf(res) !== outcomeOf(again)) {
+        if (moved || first !== outcomeOf(again)) {
           issues.push(
             freeze({
               kind: "UNSTABLE" as const,

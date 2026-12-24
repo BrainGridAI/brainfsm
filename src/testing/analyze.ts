@@ -237,14 +237,27 @@ export interface VerifyAndExploreOptions<M extends AnyMachine>
   readonly explore: ExploreOptions<M>;
 }
 
+/** A control character, a C1 control or a line or paragraph separator: each can break a line. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+const BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+const HAS_BREAK = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+/** The text with each character of `BREAKS` written as its `\u` escape, so it stays on one line. */
+const oneLine = (text: string): string =>
+  text.replace(BREAKS, (c) => {
+    // JSON's short escape (\n, \t) when it has one, else the \u form.
+    const short = JSON.stringify(c).slice(1, -1);
+    return short.length > 1 ? short : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  });
+
 /** A name in double quotes, with any control character escaped. */
-const q = (name: unknown): string => JSON.stringify(String(name));
+const q = (name: unknown): string => `"${oneLine(JSON.stringify(String(name)).slice(1, -1))}"`;
 
 /** A name as it is, or as a JSON string when it holds a control character, so it stays on one line. */
 const nameOf = (name: unknown): string => {
   const text = String(name);
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
-  return /[\u0000-\u001f\u007f]/.test(text) ? JSON.stringify(text) : text;
+  return HAS_BREAK.test(text) ? q(text) : text;
 };
 
 /** One line per entry of a trace, numbered from 1, under the start point. */
@@ -314,7 +327,8 @@ export function verifyMachine<M extends AnyMachine>(
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
   // Read explore first, so a getter is refused before any other code runs.
   let domain: ExploreOptions<NoInfer<M>> | undefined;
-  if (options !== undefined) {
+  // Options that are not an object are left to analyzeMachine, which refuses them.
+  if (typeof options === "object" && options !== null) {
     const d = Object.getOwnPropertyDescriptor(options, "explore");
     if (d && !Object.hasOwn(d, "value")) {
       throw new TypeError("verifyMachine: explore must be a data property, not a getter");
@@ -330,13 +344,10 @@ export function verifyMachine<M extends AnyMachine>(
   }
   const { exploration, bounds } = explore(machine, domain);
   const lines = [
-    // A graph message prints a control character of a name as its escape, so it stays on one line.
-    ...analysis.violations.map((v) =>
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
-      v.message.replace(/[\u0000-\u001f\u007f]/g, (c) => JSON.stringify(c).slice(1, -1)),
-    ),
+    ...analysis.violations.map((v) => v.message),
     ...exploration.issues.flatMap((issue) => issueLines(issue as ExploreIssue<AnyMachine>)),
-  ];
+    // Each line prints a character that can break a line as its escape, so it stays one line.
+  ].map(oneLine);
   if (bounds.defaultLimit !== undefined) {
     lines.push(
       `the search stopped at the default maxConfigurations ${bounds.defaultLimit}: set maxConfigurations or narrow the domain`,
