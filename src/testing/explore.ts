@@ -304,23 +304,41 @@ const PROMISE_THEN = Promise.prototype.then;
  */
 const handlePromise = (v: unknown): boolean => {
   if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
-  const own = gpd(v, "constructor");
-  let set: "defined" | "assigned" | undefined;
-  try {
-    Object.defineProperty(v, "constructor", {
-      value: Promise,
-      configurable: true,
-      writable: true,
-    });
-    set = "defined";
-  } catch {
-    // An own `constructor` that is writable but not configurable takes the stand-in by value.
-    if (own && hasOwn(own, "value") && own.writable) {
-      try {
-        (v as { constructor: unknown }).constructor = Promise;
-        set = "assigned";
-      } catch {
-        // A value that takes no stand-in: `then` reads its own `constructor`.
+  // `then` reads the first `constructor` on the chain. Put the stand-in on the value, or, when the
+  // value takes no new key, on the object that holds that `constructor`.
+  let holder: object | null = null;
+  for (let o: object | null = v as object, n = 16; o && n > 0; o = getProto(o), n--) {
+    if (gpd(o, "constructor")) {
+      holder = o;
+      break;
+    }
+  }
+  let restore: (() => void) | undefined;
+  for (const target of holder && holder !== v ? [v as object, holder] : [v as object]) {
+    const own = gpd(target, "constructor");
+    try {
+      Object.defineProperty(target, "constructor", {
+        value: Promise,
+        configurable: true,
+        writable: true,
+      });
+      restore = () => {
+        if (own) Object.defineProperty(target, "constructor", own);
+        else delete (target as { constructor?: unknown }).constructor;
+      };
+      break;
+    } catch {
+      // An own `constructor` that is writable but not configurable takes the stand-in by value.
+      if (own && hasOwn(own, "value") && own.writable) {
+        try {
+          (target as { constructor: unknown }).constructor = Promise;
+          restore = () => {
+            (target as { constructor: unknown }).constructor = own.value;
+          };
+          break;
+        } catch {
+          // This target takes no stand-in: try the next one.
+        }
       }
     }
   }
@@ -328,15 +346,39 @@ const handlePromise = (v: unknown): boolean => {
     PROMISE_THEN.call(v, undefined, ignore);
     return true;
   } catch {
-    // Not a native promise, or a frozen one whose `constructor` no code can replace.
+    // Not a native promise, or one whose `constructor` no code can replace.
     return false;
   } finally {
-    if (set === "assigned") (v as { constructor: unknown }).constructor = own?.value;
-    else if (set === "defined") {
-      if (own) Object.defineProperty(v, "constructor", own);
-      else delete (v as { constructor?: unknown }).constructor;
-    }
+    restore?.();
   }
+};
+
+/**
+ * A copy of a value that `encode` showed is plain data, with the same prototypes. Each key is
+ * defined, never assigned, so a key named `__proto__` stays a key.
+ */
+const clonePlain = (root: unknown): unknown => {
+  const box: Record<string, unknown> = Object.create(null);
+  const stack: Array<[unknown, object, PropertyKey]> = [[root, box, "v"]];
+  while (stack.length > 0) {
+    const [value, into, key] = stack.pop() as [unknown, object, PropertyKey];
+    let copy: unknown = value;
+    if (typeof value === "object" && value !== null) {
+      const array = isArray(value);
+      copy = array ? [] : Object.create(getProto(value));
+      for (const k of ownKeys(value)) {
+        if (array && k === "length") continue;
+        stack.push([gpd(value, k)?.value, copy as object, k]);
+      }
+    }
+    Object.defineProperty(into, key, {
+      value: copy,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return box.v;
 };
 
 /** A frozen replay entry with no prototype, so no inherited `payload` can reach `replay`. */
@@ -681,9 +723,10 @@ export function explore<M extends AnyMachine>(
       probes++;
       const ctxBefore = formOf(ctx);
       const payloadBefore = input.payload === undefined ? "" : formOf(input.payload);
-      const res = probe(state, input.event, ctx, input.payload);
+      let res = probe(state, input.event, ctx, input.payload);
       let unstable = false;
-      let first = "";
+      // The next context of the first run, kept as a copy when the second run may overwrite it.
+      let firstNext: { readonly value: unknown } | undefined;
       const touched: readonly string[] = res.ok
         ? [res.rule]
         : res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT"
@@ -704,7 +747,15 @@ export function explore<M extends AnyMachine>(
         const ctxAfter = formOf(ctx);
         const payloadAfter = input.payload === undefined ? "" : formOf(input.payload);
         // Encode the first outcome now: the second run can change an object the first returned.
-        first = outcomeOf(res);
+        const first = outcomeOf(res);
+        // Copy a plain next context now, so the second run cannot overwrite the first outcome.
+        if (
+          res.ok &&
+          hasOwn(res, "nextCtx") &&
+          typeof encode(res.nextCtx, "nextCtx") === "string"
+        ) {
+          firstNext = { value: clonePlain(res.nextCtx) };
+        }
         const again = probe(state, input.event, ctx, input.payload);
         // A context or a payload that a probe changed is a guard or an update that is not pure.
         const moved =
@@ -725,19 +776,22 @@ export function explore<M extends AnyMachine>(
           bounded = true;
           unstable = true;
         }
-      }
-      if (unstable && res.ok && outcomeOf(res) !== first) {
-        // The second run changed the object the first returned, so the first outcome is gone:
-        // follow neither, so no issue comes from an outcome the search cannot name. A first
-        // outcome that is still as it was is followed.
-        enabled = true;
-        fired.add(res.rule);
-        continue;
+        // Go on with a third run when a run changed the context or the payload, else with the
+        // first run, whose next context may since have been overwritten by the second.
+        if (moved) {
+          res = probe(state, input.event, ctx, input.payload);
+          firstNext = undefined;
+        }
       }
       if (res.ok) {
         enabled = true;
         fired.add(res.rule);
-        const next = hasOwn(res, "nextCtx") ? res.nextCtx : ctx;
+        const next =
+          unstable && firstNext !== undefined
+            ? firstNext.value
+            : hasOwn(res, "nextCtx")
+              ? res.nextCtx
+              : ctx;
         const key = keyOf(res.to, next);
         if (typeof key !== "string") {
           notPlain(key.path, () => traceOf(head, i));

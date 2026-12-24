@@ -140,7 +140,7 @@ export const verifyMessage = message;
 - **Rule coverage shows a thin domain.** A clean result with a `RULE_NEVER_FIRED` says that your samples never reach that branch. Add a sample that does, or list the rule in `allow.unfiredRules`.
 - **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes. The limits do not bound the size of each context and payload (a context that shares objects can expand to a large canonical form), the number of branches, invariants and starts, the size of the machine, the size of the `allow` lists, or the length of the traces the result returns.
 - **Traces.** Each issue that has a trace holds the whole event sequence from its start, so the total size of the returned traces grows with the number of issues and their depth. Set `maxDepth` to keep traces short.
-- `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads.
+- `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads. One exception: after an `UNSTABLE`, the search goes on with a copy of the next context of the first run, because the second run can change the object the first returned; an issue past that point can hold the copy.
 
 ## Correlation Scanner Rules
 

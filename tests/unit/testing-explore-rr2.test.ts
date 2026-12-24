@@ -181,6 +181,8 @@ describe("FSM-35 R7: no issue comes from the second run of an unstable probe", (
     });
     expect(result.issues.map((i) => i.kind)).toEqual(["UNSTABLE"]);
     expect(result.coverage).toBe("bounded");
+    // B was visited, with the first run's n=1, so the invariant held there.
+    expect(result.configurations).toBe(2);
   });
 });
 
@@ -203,15 +205,55 @@ describe("FSM-35 R7: the first success of an unstable probe is followed", () => 
     expect(result.issues.find((i) => i.kind === "INVARIANT")).toMatchObject({ state: "B" });
   });
 
-  it("FSM-35 AC10: the shared-object update follows no successor, as its first outcome is gone", () => {
+  it("FSM-35 AC10: the shared-object update goes on with its first outcome, n=1, as R7 says", () => {
     const out = { n: 0 };
     const machine = goMachine(() => {
       out.n++;
       return out;
     });
-    const result = exploreMachine(machine, { start: [{ ctx: { n: 0 } }] });
-    expect(result.configurations).toBe(1);
+    const result = exploreMachine(machine, {
+      start: [{ ctx: { n: 0 } }],
+      invariants: { "B holds n 2": ({ state, ctx }) => state === "A" || ctx.n === 2 },
+    });
+    // B is visited with the n of the first run, so the invariant fails there with n=1.
+    expect(result.configurations).toBe(2);
+    expect(result.issues.map((i) => i.kind).sort()).toEqual(["INVARIANT", "UNSTABLE"]);
+    expect(result.issues.find((i) => i.kind === "INVARIANT")).toMatchObject({
+      state: "B",
+      ctx: { n: 1 },
+    });
+  });
+});
+
+describe("FSM-35 R7: a run that changed the context is followed by a third run", () => {
+  it("FSM-35 AC10: a guard that adds 1 to ctx.cycles runs three times, and the search goes on", () => {
+    let runs = 0;
+    const machine = defineMachine({
+      name: "light",
+      context: context<{ cycles: number }>(),
+      events: { NEXT: null },
+      initial: "RED",
+      terminal: ["GREEN"],
+      transitions: {
+        RED: {
+          NEXT: [
+            {
+              to: "GREEN",
+              guard: ({ ctx }) => {
+                runs++;
+                (ctx as { cycles: number }).cycles++;
+                return true;
+              },
+            },
+          ],
+        },
+        GREEN: {},
+      },
+    });
+    const result = exploreMachine(machine, { start: [{ ctx: { cycles: 0 } }] });
+    expect(runs).toBe(3);
     expect(result.issues.map((i) => i.kind)).toEqual(["UNSTABLE"]);
+    expect(result.configurations).toBe(2);
   });
 });
 
@@ -224,6 +266,13 @@ describe("FSM-35 R13: a promise with a bad constructor is still handled", () => 
     [
       "an own constructor 0",
       () => Object.assign(Promise.reject(new Error("oops")), { constructor: 0 }),
+    ],
+    [
+      "a prototype constructor null on a promise that takes no new key",
+      () =>
+        Object.preventExtensions(
+          Object.setPrototypeOf(Promise.reject(new Error("oops")), { constructor: null }),
+        ),
     ],
     [
       "an own writable constructor 1 that is not configurable",
@@ -252,8 +301,10 @@ describe("FSM-35 R13: a promise with a bad constructor is still handled", () => 
     );
     // The stand-in constructor is gone again, and an own one has its old value.
     const after = Object.getOwnPropertyDescriptor(made as object, "constructor");
-    if (_name === "a prototype whose constructor is null") expect(after).toBeUndefined();
-    else expect(after?.value).toBe(_name === "an own constructor 0" ? 0 : 1);
+    if (_name.startsWith("a prototype")) {
+      expect(after).toBeUndefined();
+      expect(Object.getPrototypeOf(made).constructor).toBe(null);
+    } else expect(after?.value).toBe(_name === "an own constructor 0" ? 0 : 1);
   });
 });
 
