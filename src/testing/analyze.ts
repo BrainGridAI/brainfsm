@@ -251,6 +251,16 @@ const oneLine = (text: string): string =>
     return short.length > 1 ? short : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
   });
 
+/** The longest message `verifyMachine` builds, and the longest line in it. */
+const MAX_MESSAGE = 1_000_000;
+const MAX_LINE = 10_000;
+
+/** A line cut to `MAX_LINE` characters, with a note of how much was cut. */
+const clip = (line: string): string =>
+  line.length <= MAX_LINE
+    ? line
+    : `${line.slice(0, MAX_LINE)}... (${line.length - MAX_LINE} more characters)`;
+
 /** A name in double quotes, with any control character escaped. */
 const q = (name: unknown): string => `"${oneLine(JSON.stringify(String(name)).slice(1, -1))}"`;
 
@@ -260,51 +270,42 @@ const nameOf = (name: unknown): string => {
   return HAS_BREAK.test(text) ? q(text) : text;
 };
 
-/** One line per entry of a trace, numbered from 1, under the start point. */
-const traceLines = (trace: ExploreTrace<AnyMachine>): string[] => {
-  const lines = [`   start: ${nameOf(trace.start.state)} ${formatPayload(trace.start.ctx)}`];
-  trace.entries.forEach((entry, i) => {
-    const e = entry as { readonly event: string; readonly payload?: unknown };
-    lines.push(
-      `   ${i + 1}. ${nameOf(e.event)}${Object.hasOwn(e, "payload") ? ` ${formatPayload(e.payload)}` : ""}`,
-    );
-  });
-  return lines;
-};
+/** One line per entry of a trace, numbered from 1, under the start point, built as it is read. */
+function* traceLines(trace: ExploreTrace<AnyMachine>): Generator<string> {
+  yield `   start: ${nameOf(trace.start.state)} ${formatPayload(trace.start.ctx)}`;
+  for (let i = 0; i < trace.entries.length; i++) {
+    const e = trace.entries[i] as { readonly event: string; readonly payload?: unknown };
+    yield `   ${i + 1}. ${nameOf(e.event)}${Object.hasOwn(e, "payload") ? ` ${formatPayload(e.payload)}` : ""}`;
+  }
+}
 
-/** The message line of one issue, then its trace lines. */
-const issueLines = (issue: ExploreIssue<AnyMachine>): string[] => {
+/** The message line of one issue. */
+const issueHead = (issue: ExploreIssue<AnyMachine>): string => {
   switch (issue.kind) {
     case "DEADLOCK":
-      return [
-        `DEADLOCK in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no input of the domain is accepted (refused: ${issue.refused.map(nameOf).join(", ") || "none"})`,
-        ...traceLines(issue.trace),
-      ];
+      return `DEADLOCK in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no input of the domain is accepted (refused: ${issue.refused.map(nameOf).join(", ") || "none"})`;
     case "CANNOT_FINISH":
-      return [
-        `CANNOT_FINISH in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no sequence of the domain reaches a terminal state`,
-        ...traceLines(issue.trace),
-      ];
+      return `CANNOT_FINISH in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no sequence of the domain reaches a terminal state`;
     case "INVARIANT":
-      return [
-        `INVARIANT ${q(issue.name)} does not hold in ${q(issue.state)} with ${formatPayload(issue.ctx)}`,
-        ...traceLines(issue.trace),
-      ];
+      return `INVARIANT ${q(issue.name)} does not hold in ${q(issue.state)} with ${formatPayload(issue.ctx)}`;
     case "FAULT":
-      return [`FAULT ${issue.reason} on rule ${q(issue.rule)}`, ...traceLines(issue.trace)];
+      return `FAULT ${issue.reason} on rule ${q(issue.rule)}`;
     case "UNSTABLE":
-      return [
-        `UNSTABLE rule ${q(issue.rule)}: the same input gave two different results`,
-        ...traceLines(issue.trace),
-      ];
+      return `UNSTABLE rule ${q(issue.rule)}: the same input gave two different results`;
     case "CONTEXT_NOT_PLAIN":
-      return [`CONTEXT_NOT_PLAIN at ${issue.path}`, ...traceLines(issue.trace)];
+      return `CONTEXT_NOT_PLAIN at ${issue.path}`;
     case "RULE_NEVER_FIRED":
-      return [`RULE_NEVER_FIRED ${q(issue.rule)}: no sample input takes this rule`];
+      return `RULE_NEVER_FIRED ${q(issue.rule)}: no sample input takes this rule`;
     case "STATE_NEVER_REACHED":
-      return [`STATE_NEVER_REACHED ${q(issue.state)}: no sample input reaches this state`];
+      return `STATE_NEVER_REACHED ${q(issue.state)}: no sample input reaches this state`;
   }
 };
+
+/** The message line of one issue, then its trace lines, built as they are read. */
+function* issueLines(issue: ExploreIssue<AnyMachine>): Generator<string> {
+  yield issueHead(issue);
+  if ("trace" in issue) yield* traceLines(issue.trace);
+}
 
 /**
  * Runs `analyzeMachine` and throws `MachineVerificationError` on a graph violation. With
@@ -343,34 +344,31 @@ export function verifyMachine<M extends AnyMachine>(
     return analysis;
   }
   const { exploration, bounds } = explore(machine, domain);
-  const lines = [
-    ...analysis.violations.map((v) => v.message),
-    ...exploration.issues.flatMap((issue) => issueLines(issue as ExploreIssue<AnyMachine>)),
-    // Each line prints a character that can break a line as its escape, so it stays one line.
-  ].map(oneLine);
-  if (bounds.defaultLimit !== undefined) {
-    lines.push(
-      `the search stopped at the default maxConfigurations ${bounds.defaultLimit}: set maxConfigurations or narrow the domain`,
-    );
-  }
-  if (lines.length > 0) {
+  const limitLine =
+    bounds.defaultLimit === undefined
+      ? undefined
+      : `the search stopped at the default maxConfigurations ${bounds.defaultLimit}: set maxConfigurations or narrow the domain`;
+  if (analysis.violations.length > 0 || exploration.issues.length > 0 || limitLine !== undefined) {
     const err = new MachineVerificationError(analysis.machineName, analysis.violations);
-    const head = `[${oneLine(String(analysis.machineName))}] `;
-    let text: string;
-    try {
-      text = head + lines.join("\n");
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
-      // A message longer than a string can hold keeps one line per violation and issue.
-      text =
-        head +
-        [
-          ...analysis.violations.map((v) => v.message),
-          ...exploration.issues.map((i) => issueLines(i as ExploreIssue<AnyMachine>)[0] as string),
-          "(the traces are longer than a string can hold: read error.exploration)",
-        ]
-          .map(oneLine)
-          .join("\n");
+    function* allLines(): Generator<string> {
+      for (const v of analysis.violations) yield v.message;
+      for (const issue of exploration.issues) yield* issueLines(issue as ExploreIssue<AnyMachine>);
+      if (limitLine !== undefined) yield limitLine;
+    }
+    // Lines are built as they are read and the message stops at MAX_MESSAGE, so a long trace or
+    // name cannot pass what a string can hold. The whole result is on error.exploration. Each line
+    // prints a character that can break a line as its escape, so it stays one line.
+    let text = `[${clip(oneLine(String(analysis.machineName)))}] `;
+    let first = true;
+    for (const raw of allLines()) {
+      const next = clip(oneLine(raw));
+      if (text.length + next.length + 1 > MAX_MESSAGE) {
+        text += "\n(more lines: read error.exploration)";
+        if (limitLine !== undefined) text += `\n${limitLine}`;
+        break;
+      }
+      text += (first ? "" : "\n") + next;
+      first = false;
     }
     Object.defineProperty(err, "message", {
       value: text,

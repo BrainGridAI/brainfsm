@@ -3,7 +3,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { context, defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
 import {
   exploreMachine,
@@ -427,44 +427,59 @@ describe("FSM-35 R6: a context that shares objects stops with a RangeError, not 
   });
 });
 
-describe("FSM-35 R11: a message too long for a string keeps the error and its exploration", () => {
-  it("FSM-35 AC14: when joining the trace lines fails, the error keeps one line per issue", () => {
+describe("FSM-35 R6: a long string shared many times stops at the character limit", () => {
+  it("FSM-35 AC9: a 65,536-character string in 16 levels of shared pairs throws a RangeError", () => {
+    let v: unknown = "Y".repeat(65_536);
+    for (let i = 0; i < 16; i++) v = { a: v, b: v };
     const machine = defineMachine({
-      name: "m",
+      name: "go",
       events: { GO: null },
       initial: "A",
       terminal: ["B"],
-      transitions: { A: { GO: [{ to: "B", guard: () => false }] }, B: {} },
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
     });
-    const join = Array.prototype.join;
-    let failed = false;
-    const spy = vi.spyOn(Array.prototype, "join").mockImplementation(function (
-      this: unknown[],
-      sep,
-    ) {
-      // The first join of the message lines fails as a string past the engine's limit does.
-      if (!failed && sep === "\n" && this.some((l) => String(l).startsWith("   start:"))) {
-        failed = true;
-        throw new RangeError("Invalid string length");
-      }
-      return join.call(this, sep);
-    });
+    expect(() => exploreMachine(machine, { start: [{ ctx: v as never }] })).toThrow(
+      /passed 50000000 characters/,
+    );
+  });
+});
+
+describe("FSM-35 R11: a message too long for a string keeps the error and its exploration", () => {
+  it("FSM-35 AC14: a trace of 300 entries with a 20,000-character event name gives a capped message", () => {
+    const name = "X".repeat(20_000);
+    const machine = defineMachine({
+      name: "long",
+      context: context<number>(),
+      events: { [name]: null },
+      initial: "A",
+      transitions: {
+        A: {
+          [name]: [
+            {
+              to: "A",
+              guard: ({ ctx }: { ctx: number }) => ctx < 300,
+              update: ({ ctx }: { ctx: number }) => ctx + 1,
+            },
+          ],
+        },
+      },
+    } as never);
     let thrown: unknown;
     try {
-      verifyMachine(machine, { explore: { start: [{ ctx: {} }] } });
+      verifyMachine(machine, { explore: { start: [{ ctx: 0 }] } } as never);
     } catch (error) {
       thrown = error;
-    } finally {
-      spy.mockRestore();
     }
-    expect(failed).toBe(true);
     expect(thrown).toBeInstanceOf(MachineVerificationError);
     const err = thrown as MachineVerificationError & {
       exploration?: { issues: readonly unknown[] };
     };
-    expect(err.exploration?.issues.length).toBeGreaterThan(0);
-    expect(err.message).toContain('[m] DEADLOCK in "A"');
-    expect(err.message).toContain("read error.exploration");
+    expect(err.exploration?.issues).toContainEqual(expect.objectContaining({ kind: "DEADLOCK" }));
+    expect(err.message.length).toBeLessThanOrEqual(1_000_100);
+    expect(err.message).toContain("more characters)");
+    expect(err.message).toContain("(more lines: read error.exploration)");
+    expect(err.message.startsWith("[long] ")).toBe(true);
+    expect(err.message).toContain('DEADLOCK in "A" with 300');
   });
 });
 
@@ -476,6 +491,8 @@ describe("FSM-35 R14: the CI example lets the error fail the run", () => {
     const block = docs.slice(docs.lastIndexOf("```ts", at), docs.indexOf("```", at));
     expect(block).not.toContain("catch");
     expect(block).not.toContain("try {");
+    // A line that runs the check, with no wrapper, as a CI file would have it.
+    expect(block).toContain("\nverifyMachine(paymentMachine, { explore: domain });\n");
     const ex = await import("../../docs/examples/payment-explore.js");
     expect(() => ex.verifyPayment()).toThrow(MachineVerificationError);
   });

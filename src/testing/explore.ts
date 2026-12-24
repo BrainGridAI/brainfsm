@@ -28,6 +28,8 @@ const gpd = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
 
 /** The most steps one canonical form may take, so a value that shares objects cannot hang. */
 const MAX_KEY_STEPS = 10_000_000;
+/** The most characters one canonical form may hold. */
+const MAX_KEY_CHARS = 50_000_000;
 
 /** The default of `maxConfigurations`. */
 const DEFAULT_MAX_CONFIGURATIONS = 10_000;
@@ -208,20 +210,27 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
   const open = new Set<object>();
   const stack: Step[] = [{ t: 0, v: root, path: rootPath }];
   let steps = 0;
+  let size = 0;
+  // A value that shares objects is walked once per reference, so its form can grow fast: stop it
+  // at a step and a character limit, before it can take the memory of the process.
+  const tooLarge = (what: string) =>
+    new RangeError(
+      `exploreMachine: the canonical form of ${rootPath} passed ${what}; a context that shares objects is walked once per reference, so narrow it or set abstract`,
+    );
+  const emit = (text: string) => {
+    size += text.length;
+    if (size > MAX_KEY_CHARS) throw tooLarge(`${MAX_KEY_CHARS} characters`);
+    out.push(text);
+  };
   while (stack.length > 0) {
-    // A value that shares objects is walked once per reference, so its form can grow fast.
-    if (++steps > MAX_KEY_STEPS) {
-      throw new RangeError(
-        `exploreMachine: the canonical form of ${rootPath} passed ${MAX_KEY_STEPS} steps; a context that shares objects is walked once per reference, so narrow it or set abstract`,
-      );
-    }
+    if (++steps > MAX_KEY_STEPS) throw tooLarge(`${MAX_KEY_STEPS} steps`);
     const step = stack.pop() as Step;
     if (step.t === 2) {
-      out.push(step.text);
+      emit(step.text);
       continue;
     }
     if (step.t === 3) {
-      out.push(step.text);
+      emit(step.text);
       open.delete(step.of);
       continue;
     }
@@ -238,14 +247,14 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
     }
     switch (typeof v) {
       case "string":
-        out.push(JSON.stringify(v));
+        emit(JSON.stringify(v));
         continue;
       case "number":
         if (!Number.isFinite(v)) return path;
-        out.push(Object.is(v, -0) ? "-0" : String(v));
+        emit(Object.is(v, -0) ? "-0" : String(v));
         continue;
       case "boolean":
-        out.push(v ? "t" : "f");
+        emit(v ? "t" : "f");
         continue;
       case "object":
         break;
@@ -253,7 +262,7 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
         return path;
     }
     if (v === null) {
-      out.push("n");
+      emit("n");
       continue;
     }
     const obj = v as object;
@@ -268,7 +277,7 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
         for (let i = 0; i < (n as number); i++) if (!gpd(obj, i)) return `${path}[${i}]`;
         return path;
       }
-      out.push("[");
+      emit("[");
       for (let i = 0; i < (n as number); i++) {
         if (i > 0) children.push({ t: 2, text: "," });
         children.push({ t: 1, of: obj, key: i, at: `${path}[${i}]` });
@@ -283,7 +292,7 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
         names.push(key);
       }
       names.sort();
-      out.push("{");
+      emit("{");
       for (let i = 0; i < names.length; i++) {
         const key = names[i] as string;
         children.push({ t: 2, text: `${i > 0 ? "," : ""}${JSON.stringify(key)}:` });

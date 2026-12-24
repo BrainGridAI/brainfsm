@@ -112,9 +112,11 @@ Each trace is the input of `replay` from `@braingrid/brainfsm/flow`: paste `trac
 <!-- example: verify with explore -->
 
 ```ts
-// In a CI test, call it as it is: the MachineVerificationError fails the run.
+// In CI, call it at the top level: a thrown MachineVerificationError fails the run.
+// The payment machine passes, so this line throws nothing:
+verifyMachine(paymentMachine, { explore: domain });
+// The guarded machine throws, with this message:
 export const verifyPayment = () => verifyMachine(guardedPayment, { explore: domain });
-// The message of that error:
 // [payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)
 //    start: PENDING {"amount":0,"attempts":0}
 //    1. DECLINE
