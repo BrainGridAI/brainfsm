@@ -25,6 +25,15 @@ const freeze = Object.freeze;
 export type { GraphViolation } from "../core/errors.js";
 
 /** A list entry for an error message, with no call of caller code: an object or a function by type. */
+/** The length of a list option, read one time: a length no real array can have is refused. */
+const listLength = (list: readonly unknown[], name: string, machine: string): number => {
+  const n: unknown = list.length;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+    throw new InvalidMachineDefinitionError(machine, `${name} must be an array`);
+  }
+  return n;
+};
+
 const entryName = (v: unknown): string =>
   typeof v === "object" || typeof v === "function" || typeof v === "symbol"
     ? `a value of type ${v === null ? "null" : typeof v}`
@@ -80,7 +89,8 @@ export function analyzeMachine<M extends AnyMachine>(
     if (!Array.isArray(rawAllowUnreachable)) {
       throw new InvalidMachineDefinitionError(nameVal, "allowUnreachable must be an array");
     }
-    for (let i = 0; i < rawAllowUnreachable.length; i++) {
+    const count = listLength(rawAllowUnreachable, "allowUnreachable", nameVal);
+    for (let i = 0; i < count; i++) {
       const allowed = rawAllowUnreachable[i] as string;
       if (!declaredStates.has(allowed)) {
         throw new InvalidMachineDefinitionError(
@@ -97,7 +107,8 @@ export function analyzeMachine<M extends AnyMachine>(
     if (!Array.isArray(rawSettled)) {
       throw new InvalidMachineDefinitionError(nameVal, "settled must be an array");
     }
-    for (let i = 0; i < rawSettled.length; i++) {
+    const count = listLength(rawSettled, "settled", nameVal);
+    for (let i = 0; i < count; i++) {
       const settled = rawSettled[i] as string;
       if (!declaredStates.has(settled)) {
         throw new InvalidMachineDefinitionError(

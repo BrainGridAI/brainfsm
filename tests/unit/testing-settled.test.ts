@@ -247,6 +247,25 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
     );
   });
 
+  it("FSM-39 AC6.1: a list proxy with a length no array can have is refused, and its length is read once", () => {
+    for (const key of ["settled", "allowUnreachable"] as const) {
+      let lengthReads = 0;
+      const endless = new Proxy(["PENDING"], {
+        get(t, k, r) {
+          if (k === "length") {
+            lengthReads += 1;
+            return Number.POSITIVE_INFINITY;
+          }
+          return typeof k === "string" && /^\d+$/.test(k) ? "PENDING" : Reflect.get(t, k, r);
+        },
+      });
+      const call = () => analyzeMachine(order, { [key]: endless as never });
+      expect(call).toThrow(InvalidMachineDefinitionError);
+      expect(call).toThrow(`${key} must be an array`);
+      expect(lengthReads).toBe(2);
+    }
+  });
+
   it("FSM-39 AC7.4: verifyMachine refuses array options that carry explore, as analyzeMachine does", () => {
     const options = Object.assign([], { explore: { start: [{ ctx: {} }] } });
     expect(() => verifyMachine(plan, options as never)).toThrow(InvalidMachineDefinitionError);
