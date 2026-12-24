@@ -7,7 +7,7 @@
 **State machines for TypeScript that keep your database rows correct when many workers change them at once.**
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![npm: @braingrid/brainfsm v0.3.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.3.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
+[![npm: @braingrid/brainfsm v0.4.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.4.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
 
 <sub>Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)</sub>
 
@@ -211,7 +211,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.3.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,552`** | **`4,300`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.4.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,552`** | **`4,300`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
