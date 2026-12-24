@@ -464,6 +464,8 @@ export const r = createRunner(m, {
     expect(matrixLatencyLine).toBeDefined();
     expect(matrixGzipLine).toBeDefined();
     expect(matrixGzipLine).toContain(`\`${brainTreeFmt}\` B`);
+    // The size comes from this tree, not from the version in the column header: the cell says so.
+    expect(matrixGzipLine).toContain(`**\`${brainTreeFmt}\` B** (measured on the current source)`);
     const brainNsInTable = /\*\*`([0-9.]+)`\*\*/.exec(brainRowLine ?? "")?.[1];
     expect(brainNsInTable).toBeDefined();
     expect(matrixLatencyLine).toContain(`**\`${brainNsInTable}\`**`);
