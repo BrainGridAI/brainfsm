@@ -192,6 +192,10 @@ export function defineMachine<
     // An empty events map is allowed only for a write-once machine (checked below).
     const [rawEvents, eventList] = reqMap<Event>("events");
     const [rawTransitions, stateList] = reqMap<State>("transitions");
+    // A write-once machine: no events and one state, the initial one (terminal, checked below).
+    if (!eventList.length && (stateList.length !== 1 || own(config, "initial") !== stateList[0])) {
+      throw fail("empty events");
+    }
     if (!stateList.length) throw fail("empty transitions");
 
     const rawCorrelate = own<MachineConfig<Ctx, EventsMap, State, Effect, Terminal>["correlate"]>(
@@ -233,10 +237,7 @@ export function defineMachine<
     };
     const terminalSet = new Set<string>();
     for (const term of optArr("terminal")) terminalSet.add(reqState(term, "terminal"));
-    // A write-once machine: no events, one state, the initial one, declared terminal.
-    if (!eventList.length && (stateList.length > 1 || !terminalSet.has(initialState))) {
-      throw fail("empty events");
-    }
+    if (!eventList.length && !terminalSet.has(initialState)) throw fail("empty events");
 
     const E = eventList.length;
     const cells: Array<readonly CompiledBranch<State, Event, Ctx, Effect>[] | undefined> = [];

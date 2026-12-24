@@ -540,13 +540,15 @@ function readLogContext(raw: unknown, machineName: string, read: boolean): HostF
   };
   if (raw === null || typeof raw !== "object") return refuse();
   let plain: boolean;
-  // A proxy trap that throws, here or on any later read, gives no host field at all.
+  // A proxy trap that throws, here or on any later read, gives no host field at all, whatever
+  // it throws. The refusal is thrown only after this block.
   try {
-    if (Array.isArray(raw)) return refuse();
-    const proto = Object.getPrototypeOf(raw) as object | null;
-    plain = proto === null || isRealmRootObjectPrototype(proto);
-  } catch (err) {
-    if (err instanceof InvalidRunnerConfigError) throw err;
+    plain = !Array.isArray(raw);
+    if (plain) {
+      const proto = Object.getPrototypeOf(raw) as object | null;
+      plain = proto === null || isRealmRootObjectPrototype(proto);
+    }
+  } catch {
     return NO_HOST_FIELDS;
   }
   if (!plain) return refuse();

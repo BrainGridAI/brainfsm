@@ -44,6 +44,10 @@ describe("FSM-39 R7: a write-once machine with no events", () => {
       { initial: "PROCESSED", transitions: { PROCESSED: {} } },
       // A terminal state that is not the initial one.
       { initial: "NEW", terminal: ["DONE"], transitions: { NEW: {}, DONE: {} } },
+      // No state at all.
+      { initial: "NEW", transitions: {} },
+      // One state that is not the initial one.
+      { initial: "PROCESSED", terminal: ["OTHER"], transitions: { OTHER: {} } },
     ];
     for (const shape of bad) {
       const define = () => defineMachine({ name: "upload", events: {}, ...shape } as never);

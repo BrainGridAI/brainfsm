@@ -120,6 +120,21 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     expect(Object.hasOwn(meta, "a")).toBe(false);
   });
 
+  it("FSM-39 AC2.15: a trap that throws InvalidRunnerConfigError itself still gives no field, and the dispatch commits", async () => {
+    const inner = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new InvalidRunnerConfigError("from the trap");
+        },
+      },
+    );
+    const value = new Proxy({ a: "1" }, { getPrototypeOf: () => inner });
+    const { meta, ok } = await expireWith(value);
+    expect(ok).toBe(true);
+    expect(Object.hasOwn(meta, "a")).toBe(false);
+  });
+
   it("FSM-39 AC2.4: __proto__, an Object.prototype name and a non-ASCII key are dropped", async () => {
     const value = JSON.parse('{"__proto__": "x", "toString": "y", "ten\\u0430nt": "cyrillic a"}');
     const { meta } = await expireWith(value);
