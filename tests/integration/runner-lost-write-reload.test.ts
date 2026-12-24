@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { UnknownStateError } from "../../src/runner/index.js";
+import { createRunner, UnknownStateError } from "../../src/runner/index.js";
 import {
+  makeOrder,
   orderRunner,
   orderStore,
   pending,
@@ -172,8 +173,43 @@ describe("FSM-39 R5: a lost write with no current reloads one time", () => {
     const obs = observed(store);
     await expect(obs.runner.dispatch(KEY, "EXPIRE")).rejects.toBeInstanceOf(UnknownStateError);
     obs.expectNoCommit();
+    expect(obs.lines.find((l) => l.message.endsWith("Adapter failed"))?.meta).toMatchObject({
+      attempts: 1,
+    });
     expect(store.loads(KEY)).toBe(2);
     expect(store.writes(KEY)).toBe(1);
+  });
+
+  it("FSM-39 AC8.7: the reload gives a snapshot with no row: TypeError, Adapter failed, and no further write", async () => {
+    const store = losingStore(bumpVersion);
+    const { lines, logger } = recordingLogger();
+    let effects = 0;
+    let loads = 0;
+    const runner = createRunner(makeOrder(), {
+      adapter: {
+        load: async (key: string) => {
+          loads += 1;
+          if (loads === 2)
+            return { state: "PENDING", ctx: { tenantId: "kernos", orderId: "order-1" } } as never;
+          return store.adapter.load(key);
+        },
+        compareAndSet: (input) => store.adapter.compareAndSet(input),
+      },
+      logger,
+      effects: {
+        NOTIFY_EXPIRED: async () => {
+          effects += 1;
+        },
+      },
+    });
+    await expect(runner.dispatch(KEY, "EXPIRE")).rejects.toBeInstanceOf(TypeError);
+    expect(loads).toBe(2);
+    expect(store.writes(KEY)).toBe(1);
+    expect(effects).toBe(0);
+    expect(lines.some((l) => l.message.includes("Transition committed"))).toBe(false);
+    expect(lines.find((l) => l.message.endsWith("Adapter failed"))?.meta).toMatchObject({
+      attempts: 1,
+    });
   });
 
   it("FSM-39 AC8.8: isOwned throws on the new row: the dispatch rejects with that error", async () => {

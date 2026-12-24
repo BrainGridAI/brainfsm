@@ -48,6 +48,20 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     for (let i = 32; i < 40; i++) expect(Object.hasOwn(meta, `k${i}`)).toBe(false);
   });
 
+  it("FSM-39 AC2.2: a finite number, a boolean and null are kept, and both infinities are dropped", async () => {
+    const { meta } = await expireWith({
+      count: 0,
+      ratio: -1.5,
+      enabled: false,
+      parent: null,
+      up: Number.POSITIVE_INFINITY,
+      down: Number.NEGATIVE_INFINITY,
+    });
+    expect(meta).toMatchObject({ count: 0, ratio: -1.5, enabled: false, parent: null });
+    expect(Object.hasOwn(meta, "up")).toBe(false);
+    expect(Object.hasOwn(meta, "down")).toBe(false);
+  });
+
   it("FSM-39 AC2.2: a nested object, a function, NaN and a bigint are dropped", async () => {
     const { meta } = await expireWith({ nested: { a: 1 }, fn: () => 1, n: Number.NaN, big: 1n });
     for (const k of ["nested", "fn", "n", "big"]) expect(Object.hasOwn(meta, k)).toBe(false);
@@ -86,15 +100,13 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     expect(Object.hasOwn(meta, "good")).toBe(false);
   });
 
-  it("FSM-39 AC2.15: a proxy whose descriptor trap throws on a later read gives no field at all", async () => {
-    // The trap answers the first read of b, which lists it, and throws on the next read of b,
-    // which takes its value: a's field is collected first, and then the read of b fails.
-    let readsOfB = 0;
+  it("FSM-39 AC2.15: a proxy whose descriptor trap throws for one key gives no field at all", async () => {
+    // The read of a succeeds and the read of b throws, in whatever order the runner reads them.
     const value = new Proxy(
       { a: "1", b: "2" },
       {
         getOwnPropertyDescriptor(t, k) {
-          if (k === "b" && ++readsOfB > 1) throw new Error("trap");
+          if (k === "b") throw new Error("trap");
           return Reflect.getOwnPropertyDescriptor(t, k);
         },
       },
@@ -105,31 +117,44 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     expect(Object.hasOwn(meta, "b")).toBe(false);
   });
 
-  it("FSM-39 AC2.15: a prototype whose own prototype trap throws gives no field, and the dispatch commits", async () => {
-    const inner = new Proxy(
-      {},
+  it("FSM-39 AC2.15: a proxy whose prototype trap throws gives no field, and the dispatch commits", async () => {
+    const value = new Proxy(
+      { a: "1" },
       {
         getPrototypeOf() {
           throw new Error("trap");
         },
       },
     );
-    const value = new Proxy({ a: "1" }, { getPrototypeOf: () => inner });
     const { meta, ok } = await expireWith(value);
     expect(ok).toBe(true);
     expect(Object.hasOwn(meta, "a")).toBe(false);
   });
 
-  it("FSM-39 AC2.15: a trap that throws InvalidRunnerConfigError itself still gives no field, and the dispatch commits", async () => {
+  it("FSM-39 AC2.14: a proxy whose prototype is a custom object is refused before the row is read", async () => {
+    let innerCalls = 0;
     const inner = new Proxy(
       {},
+      {
+        getPrototypeOf() {
+          innerCalls += 1;
+          throw new Error("trap");
+        },
+      },
+    );
+    await refusedBeforeLoad(new Proxy({ a: "1" }, { getPrototypeOf: () => inner }));
+    expect(innerCalls).toBe(0);
+  });
+
+  it("FSM-39 AC2.15: a trap that throws InvalidRunnerConfigError itself still gives no field, and the dispatch commits", async () => {
+    const value = new Proxy(
+      { a: "1" },
       {
         getPrototypeOf() {
           throw new InvalidRunnerConfigError("from the trap");
         },
       },
     );
-    const value = new Proxy({ a: "1" }, { getPrototypeOf: () => inner });
     const { meta, ok } = await expireWith(value);
     expect(ok).toBe(true);
     expect(Object.hasOwn(meta, "a")).toBe(false);
@@ -221,12 +246,35 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     await refusedBeforeLoad(Object.assign(Object.create(proto), { id: "1" }));
   });
 
-  it("FSM-39 AC2.14: an object of another realm is still read", async () => {
+  it("FSM-39 AC2.14: an object of another realm, and a class named Object over a null parent, are refused", async () => {
     const { runInNewContext } = await import("node:vm");
-    const value = runInNewContext('({ requestId: "r-1" })') as object;
+    await refusedBeforeLoad(runInNewContext('({ requestId: "r-1" })'));
+    // biome-ignore lint/suspicious/noShadowRestrictedNames: a class named Object is the case under test
+    const Custom = class Object extends null {
+      get __proto__() {
+        return null;
+      }
+    };
+    await refusedBeforeLoad(
+      globalThis.Object.assign(globalThis.Object.create(Custom.prototype), { requestId: "r" }),
+    );
+  });
+
+  it("FSM-39 AC2.3: a descriptor that turns non-enumerable when its value is read gives no field", async () => {
+    let reads = 0;
+    const value = new Proxy(
+      { a: "public" },
+      {
+        getOwnPropertyDescriptor(t, k) {
+          reads += 1;
+          if (reads === 1) return Reflect.getOwnPropertyDescriptor(t, k);
+          return { value: "hidden", configurable: true, enumerable: false, writable: true };
+        },
+      },
+    );
     const { meta, ok } = await expireWith(value);
     expect(ok).toBe(true);
-    expect(meta.requestId).toBe("r-1");
+    expect(Object.values(meta)).not.toContain("hidden");
   });
 
   it("FSM-39 AC2.14: a Map is refused before the row is read", async () => {

@@ -216,6 +216,18 @@ describe("FSM-39 R3: settled is validated as allowUnreachable is", () => {
     expect(calls).toBe(0);
   });
 
+  it("FSM-39 AC7.3: the graph check and the explorer name a null or a symbol entry the same way", () => {
+    for (const entry of [null, Symbol("s")]) {
+      const graph = () => analyzeMachine(plan, { settled: [entry as never] });
+      const explorer = () =>
+        exploreMachine(plan, { start: [{ ctx: {} }], settled: [entry as never] });
+      const name = entry === null ? "null" : "symbol";
+      const message = `settled state "a value of type ${name}" missing from transitions`;
+      expect(graph).toThrow(message);
+      expect(explorer).toThrow(message);
+    }
+  });
+
   it("FSM-39 AC6.3: a number throws, naming it", () => {
     const call = () => analyzeMachine(order, { settled: [42 as never] });
     expect(call).toThrow(InvalidMachineDefinitionError);
@@ -381,6 +393,13 @@ describe("FSM-39 R4: exploreMachine accepts settled states", () => {
       allow: { deadlocks: ["B"], unfiredRules: ["B:OUT:0"] },
     });
     expect(allowed.issues).toEqual([]);
+  });
+
+  it("FSM-39 AC7: with settled ACTIVE, LOCKED still gives CANNOT_FINISH, since it reaches no end", () => {
+    const x = exploreMachine(planWithLock, { start, settled: ["ACTIVE"] });
+    expect(kinds(x.issues).filter((k) => k.startsWith("CANNOT_FINISH"))).toEqual([
+      "CANNOT_FINISH:LOCKED",
+    ]);
   });
 
   it("FSM-39 AC7: a cycle of two settled states with no path to a terminal state passes", () => {

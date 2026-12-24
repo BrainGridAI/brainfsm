@@ -545,15 +545,10 @@ function readLogContext(raw: unknown, machineName: string, read: boolean): HostF
   try {
     plain = !Array.isArray(raw);
     if (plain) {
+      // Only an object literal of this realm or a null-prototype record: an object of another
+      // realm, or any prototype made to look like one, is refused.
       const proto = Object.getPrototypeOf(raw) as object | null;
-      plain = proto === null || isRealmRootObjectPrototype(proto);
-      if (plain && proto !== null && proto !== Object.prototype) {
-        const ctor: unknown = ownDesc(proto, "constructor")?.value;
-        plain =
-          typeof ctor === "function" &&
-          ownDesc(ctor, "prototype")?.value === proto &&
-          ownDesc(ctor, "name")?.value === "Object";
-      }
+      plain = proto === null || proto === Object.prototype;
     }
   } catch {
     return NO_HOST_FIELDS;
@@ -573,7 +568,7 @@ function readLogContext(raw: unknown, machineName: string, read: boolean): HostF
       }
       if (!ascii) continue;
       const d = ownDesc(raw, k);
-      if (d && "value" in d) {
+      if (d?.enumerable && "value" in d) {
         const v: unknown = d.value;
         if (
           v === null ||

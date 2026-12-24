@@ -26,8 +26,8 @@ export type { GraphViolation } from "../core/errors.js";
 
 /** A list entry for an error message, with no call of caller code: an object or a function by type. */
 const entryName = (v: unknown): string =>
-  (typeof v === "object" && v !== null) || typeof v === "function"
-    ? `a value of type ${typeof v}`
+  typeof v === "object" || typeof v === "function" || typeof v === "symbol"
+    ? `a value of type ${v === null ? "null" : typeof v}`
     : String(v);
 
 export interface VerifyMachineOptions<State extends string> {
