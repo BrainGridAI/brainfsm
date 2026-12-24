@@ -791,3 +791,38 @@ describe("FSM-35 R11: a state name of the longest string length keeps the error"
     expect(issue.path).toContain("(1999000 more characters)");
   });
 });
+
+describe("FSM-35 R7: the copy that the explorer follows shares objects as the value does", () => {
+  it("FSM-35 AC10: 16 levels of one shared pair give a copy of 17 objects, not 65,536", () => {
+    let v: unknown = 0;
+    for (let i = 0; i < 16; i++) v = [v, v];
+    const seen: unknown[] = [];
+    const machine = defineMachine({
+      name: "shared",
+      context: context<unknown>(),
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", update: () => ({ v }) }] }, B: {} },
+    });
+    exploreMachine(machine, {
+      start: [{ ctx: {} }],
+      invariants: {
+        record: ({ state, ctx }) => {
+          if (state === "B") seen.push(ctx);
+          return true;
+        },
+      },
+    });
+    expect(seen).toHaveLength(1);
+    const objects = new Set<object>();
+    const stack: unknown[] = [seen[0]];
+    while (stack.length > 0) {
+      const x = stack.pop();
+      if (typeof x !== "object" || x === null || objects.has(x)) continue;
+      objects.add(x);
+      stack.push(...Object.values(x));
+    }
+    expect(objects.size).toBe(17);
+  });
+});

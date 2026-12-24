@@ -445,7 +445,8 @@ const handlePromise = (v: unknown): boolean => {
 
 /**
  * A copy of a value that `encode` showed is plain data, with the same prototypes, the same
- * attributes on each key, and the same frozen, sealed or non-extensible state, so a guard or an
+ * attributes on each key, the same sharing of objects, and the same frozen, sealed or
+ * non-extensible state, so a guard or an
  * update that reads that state sees what it would see on the value itself. Each key is defined,
  * never assigned, so a key named `__proto__` stays a key.
  */
@@ -454,6 +455,8 @@ const clonePlain = (root: unknown): unknown => {
   const stack: Array<[unknown, object, PropertyKey, PropertyDescriptor | undefined]> = [
     [root, box, "v", undefined],
   ];
+  // The copy of each object, so a shared object has one copy. `encode` showed there is no cycle.
+  const copies = new Map<object, object>();
   // Containers to lock after all keys are in, in the order they were made.
   const locks: Array<[object, object]> = [];
   while (stack.length > 0) {
@@ -464,7 +467,12 @@ const clonePlain = (root: unknown): unknown => {
       PropertyDescriptor | undefined,
     ];
     let copy: unknown = value;
-    if (typeof value === "object" && value !== null) {
+    const known = typeof value === "object" && value !== null ? copies.get(value) : undefined;
+    if (known !== undefined) {
+      // A shared object is copied once, so the copy shares it as the value does, and a value
+      // with a few objects shared many times stays a few objects.
+      copy = known;
+    } else if (typeof value === "object" && value !== null) {
       const array = isArray(value);
       copy = array ? [] : Object.create(getProto(value));
       for (const k of ownKeys(value)) {
@@ -472,6 +480,7 @@ const clonePlain = (root: unknown): unknown => {
         const d = gpd(value, k);
         stack.push([d?.value, copy as object, k, d]);
       }
+      copies.set(value, copy as object);
       locks.push([value, copy as object]);
     }
     Object.defineProperty(into, key, {
