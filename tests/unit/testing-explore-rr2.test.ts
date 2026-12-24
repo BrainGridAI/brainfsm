@@ -194,6 +194,15 @@ describe("FSM-35 R13: a promise with a bad constructor is still handled", () => 
       "an own constructor 0",
       () => Object.assign(Promise.reject(new Error("oops")), { constructor: 0 }),
     ],
+    [
+      "an own writable constructor 1 that is not configurable",
+      () =>
+        Object.defineProperty(Promise.reject(new Error("oops")), "constructor", {
+          value: 1,
+          writable: true,
+          configurable: false,
+        }),
+    ],
   ])("FSM-35 AC24: a rejected promise with %s from abstract is handled and not plain", async (_name, make) => {
     let result: ReturnType<typeof exploreMachine> | undefined;
     let made: unknown;
@@ -210,8 +219,10 @@ describe("FSM-35 R13: a promise with a bad constructor is still handled", () => 
     expect(result?.issues).toContainEqual(
       expect.objectContaining({ kind: "CONTEXT_NOT_PLAIN", path: "abstract" }),
     );
-    // The stand-in constructor is gone again.
-    expect(Object.hasOwn(made as object, "constructor")).toBe(_name === "an own constructor 0");
+    // The stand-in constructor is gone again, and an own one has its old value.
+    const after = Object.getOwnPropertyDescriptor(made as object, "constructor");
+    if (_name === "a prototype whose constructor is null") expect(after).toBeUndefined();
+    else expect(after?.value).toBe(_name === "an own constructor 0" ? 0 : 1);
   });
 });
 

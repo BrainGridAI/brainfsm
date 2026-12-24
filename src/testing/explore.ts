@@ -305,25 +305,34 @@ const PROMISE_THEN = Promise.prototype.then;
 const handlePromise = (v: unknown): boolean => {
   if ((typeof v !== "object" && typeof v !== "function") || v === null) return false;
   const own = gpd(v, "constructor");
-  let set = false;
+  let set: "defined" | "assigned" | undefined;
   try {
     Object.defineProperty(v, "constructor", {
       value: Promise,
       configurable: true,
       writable: true,
     });
-    set = true;
+    set = "defined";
   } catch {
-    // A value that takes no stand-in: `then` reads its own `constructor`.
+    // An own `constructor` that is writable but not configurable takes the stand-in by value.
+    if (own && hasOwn(own, "value") && own.writable) {
+      try {
+        (v as { constructor: unknown }).constructor = Promise;
+        set = "assigned";
+      } catch {
+        // A value that takes no stand-in: `then` reads its own `constructor`.
+      }
+    }
   }
   try {
     PROMISE_THEN.call(v, undefined, ignore);
     return true;
   } catch {
-    // Not a native promise: it is checked as data.
+    // Not a native promise, or a frozen one whose `constructor` no code can replace.
     return false;
   } finally {
-    if (set) {
+    if (set === "assigned") (v as { constructor: unknown }).constructor = own?.value;
+    else if (set === "defined") {
       if (own) Object.defineProperty(v, "constructor", own);
       else delete (v as { constructor?: unknown }).constructor;
     }
