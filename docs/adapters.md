@@ -41,6 +41,8 @@ Status-only CAS (`WHERE id = $1 AND status = $2`) works for acyclic machines wit
 
 Include a monotonic integer `version INTEGER NOT NULL DEFAULT 0` column (`SET status = $3, version = version + 1 WHERE tenant_id = $1 AND id = $2 AND status = $4 AND version = $5`) on every mutable entity table, and map `token: row.version` in `LoadedSnapshot`. On PostgreSQL 11+, `ALTER TABLE runs ADD COLUMN version INTEGER NOT NULL DEFAULT 0` populates existing and concurrent rows atomically in one metadata-only statement; on engines without instant `NOT NULL DEFAULT`, add `version INTEGER DEFAULT 0` first so new inserts default to `0`, backfill `UPDATE ... SET version = 0 WHERE version IS NULL`, and then apply `NOT NULL`. Always return the updated row from a single atomic `UPDATE ... RETURNING *` statement (such as `tx.$queryRaw` in Prisma) rather than a separate `UPDATE` followed by `SELECT`, which under `READ COMMITTED` isolation can observe a later writer's row.
 
+When a write loses, return `{ applied: false, current }` with the row you read back, `current: null` when the row is gone, or no `current` when the adapter cannot read it in the same statement. With no `current` on the last attempt, the runner loads the row one time and returns `NOT_FOUND` (no row), `OWNERSHIP_LOST` (`isOwned` refuses the loaded row) or `CONFLICT`, also at `maxAttempts: 1`, and writes nothing more. Before the last attempt, a lost write with no `current` loads the row and retries.
+
 ## Pattern 2: Lease and Turn-Fence Checks (`isOwned`)
 
 Background workers, streaming LLM turns, and queue consumers often hold a generation counter or lease token (`turnFence`, `leaseToken`). Checking the fence only inside `compareAndSet` leaves two failure windows:

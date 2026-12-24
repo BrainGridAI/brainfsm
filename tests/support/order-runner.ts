@@ -108,12 +108,14 @@ export const orderStore = (rows: Record<string, StoredOrder>, hooks: StoreHooks 
     { CONFIRM: null; EXPIRE: null; CANCEL: null }
   > = {
     async load(key) {
-      await hooks.beforeLoad?.(key, count(loads, key));
+      const n = count(loads, key);
+      await hooks.beforeLoad?.(key, n);
       const row = table.get(key);
       return row ? snapshotOf(row) : null;
     },
     async compareAndSet(input): Promise<CasWriteResult<OrderState, OrderCtx, number, StoredOrder>> {
-      await hooks.beforeWrite?.(input.key, count(writes, input.key));
+      const n = count(writes, input.key);
+      await hooks.beforeWrite?.(input.key, n);
       const row = table.get(input.key);
       if (!row || row.version !== input.token || row.state !== input.from) {
         if (hooks.noCurrent) return { applied: false };

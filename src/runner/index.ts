@@ -1450,7 +1450,9 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         continue;
       }
 
-      const terminalSnap = isOwned ? await loadSafe(key, event, attempt, host, snapshot) : snapshot;
+      // The last write lost and the adapter gave no current row: load it one time to tell a
+      // deleted row, a lost lease and a conflict apart. No write follows this load.
+      const terminalSnap = await loadSafe(key, event, attempt, host, snapshot);
       if (terminalSnap === null) {
         return {
           outcome: failSimple("NOT_FOUND", event, attempt),

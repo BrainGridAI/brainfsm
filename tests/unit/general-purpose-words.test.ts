@@ -53,6 +53,7 @@ const GUARDED_FILES = [
   "tests/support/order-runner.ts",
   "tests/unit/runner-log-context.test.ts",
   "tests/integration/runner-log-context.test.ts",
+  "tests/integration/runner-lost-write-reload.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {

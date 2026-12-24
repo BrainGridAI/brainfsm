@@ -214,6 +214,23 @@ const expectRecordedPlusNextCtx = (actual: RunnerOutput, recorded: RunnerOutput,
   ).toEqual(recorded.handled);
 };
 
+/**
+ * The one change of FSM-39 R5 to a recorded 0.2.0 run: a last lost write with no `current` now
+ * loads the row one time, so its `Transition conflict exhausted` line names the state of the
+ * loaded row (the winner moved it to "B"), not the state the loser read. Every other field and
+ * every other record stays as recorded.
+ */
+const withReloadOfFsm39 = (name: string, recorded: RunnerOutput): RunnerOutput => {
+  if (name !== "AC14 one commit and one lost write") return recorded;
+  const logs = (recorded.logs as Array<{ message: string; meta: Record<string, unknown> }>).map(
+    (line) =>
+      line.message.endsWith("Transition conflict exhausted")
+        ? { ...line, meta: { ...line.meta, from: "B" } }
+        : line,
+  );
+  return { ...recorded, logs };
+};
+
 describe("FSM-27 R10: the runner keeps its 0.2.0 results for a machine with no update", () => {
   it("FSM-27 AC16.runner: results, errors, logs and compareAndSet inputs equal 0.2.0 plus nextCtx", async () => {
     const actual = await runnerRecord();
@@ -229,7 +246,11 @@ describe("FSM-27 R10: the runner keeps its 0.2.0 results for a machine with no u
     if (!recorded) return;
     expect(Object.keys(actual)).toEqual(Object.keys(recorded));
     for (const [name, record] of Object.entries(actual)) {
-      expectRecordedPlusNextCtx(record, recorded[name] as RunnerOutput, name);
+      expectRecordedPlusNextCtx(
+        record,
+        withReloadOfFsm39(name, recorded[name] as RunnerOutput),
+        name,
+      );
     }
   });
 
