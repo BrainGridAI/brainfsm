@@ -286,6 +286,20 @@ const encodeInto = (root: unknown, rootPath: string, out: string[]): string | nu
     } else {
       const proto: unknown = getProto(obj);
       if (proto !== OBJECT_PROTO && proto !== null) return path;
+      // An own `constructor` that is locked to a value that is no object can be a native promise
+      // whose brand only `then` sees, and `then` fails on it: such a value is not followed.
+      const ctor = gpd(obj, "constructor");
+      if (
+        ctor &&
+        hasOwn(ctor, "value") &&
+        !ctor.writable &&
+        !ctor.configurable &&
+        ctor.value !== undefined &&
+        (typeof ctor.value !== "object" || ctor.value === null) &&
+        typeof ctor.value !== "function"
+      ) {
+        return path;
+      }
       const names: string[] = [];
       for (const key of keys) {
         if (typeof key !== "string") return path;

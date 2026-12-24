@@ -497,3 +497,47 @@ describe("FSM-35 R14: the CI example lets the error fail the run", () => {
     expect(() => ex.verifyPayment()).toThrow(MachineVerificationError);
   });
 });
+
+describe("FSM-35 R3: an object with a locked constructor that is no object is not followed", () => {
+  /** A resolved promise, so no rejection escapes, with no prototype and a locked constructor 0. */
+  const locked = () =>
+    Object.defineProperty(Object.setPrototypeOf(Promise.resolve(1), null), "constructor", {
+      value: 0,
+      enumerable: true,
+    });
+
+  it("FSM-35 AC11: an update that returns such a promise gives CONTEXT_NOT_PLAIN at ctx", () => {
+    const machine = defineMachine({
+      name: "u",
+      context: context<unknown>(),
+      events: { GO: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B", update: () => locked() }] }, B: {} },
+    });
+    const result = exploreMachine(machine, { start: [{ ctx: {} }] });
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ kind: "CONTEXT_NOT_PLAIN", path: "ctx" }),
+    );
+    expect(result.coverage).toBe("bounded");
+  });
+
+  it("FSM-35 AC34: abstract that returns such a promise gives CONTEXT_NOT_PLAIN at abstract", () => {
+    const result = exploreMachine(goMachine(), {
+      start: [{ ctx: { n: 0 } }],
+      abstract: () => locked(),
+    });
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ kind: "CONTEXT_NOT_PLAIN", path: "abstract" }),
+    );
+    expect(result.coverage).toBe("bounded");
+  });
+
+  it("FSM-35 AC11: a plain object with a writable key named constructor is still plain data", () => {
+    const result = exploreMachine(goMachine(), {
+      start: [{ ctx: { n: 0, constructor: 0 } as never }],
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.coverage).toBe("complete");
+  });
+});
