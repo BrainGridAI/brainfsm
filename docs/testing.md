@@ -128,7 +128,7 @@ try {
 export const verifyMessage = message;
 ```
 
-`verifyMachine` with `explore` runs the graph check, then the exploration. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. `maxDepth` alone does not do this, because the default `maxConfigurations` still applies and still throws.
+`verifyMachine` with `explore` runs the graph check, then the exploration. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. When you set only `maxDepth`, the default `maxConfigurations` still applies: the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.
 
 ### What a result means
 

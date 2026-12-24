@@ -1401,6 +1401,54 @@ describe("FSM-35 R11: verifyMachine with explore", () => {
     expect(err.message).toContain("maxConfigurations 10000");
   });
 
+  describe("FSM-35 AC14: docs/testing.md states what the call does", () => {
+    const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8").replace(/\s+/g, " ");
+
+    it("FSM-35 AC14: the docs say the call, not TypeScript, refuses an empty sample list", () => {
+      // The public type allows [], so the runtime is the check that refuses it.
+      const empty: ExploreOptions<typeof paymentMachine> = {
+        ...domain,
+        payloads: { AUTHORIZE: [] },
+      };
+      expect(() => exploreMachine(paymentMachine, empty)).toThrow(TypeError);
+      expect(testingDocs).toContain(
+        "TypeScript refuses a missing list, and the call throws a `TypeError` on a missing or an empty list.",
+      );
+      expect(testingDocs).not.toContain(
+        "TypeScript and the call refuse a missing or an empty list",
+      );
+    });
+
+    it("FSM-35 AC14: the docs say maxDepth alone can return bounded or throw on the default limit", () => {
+      const start = [{ ctx: { count: 0 } }];
+      expect(verifyMachine(meter, { explore: { start, maxDepth: 20 } }).exploration.coverage).toBe(
+        "bounded",
+      );
+      expect(() => verifyMachine(meter, { explore: { start, maxDepth: 50_000 } })).toThrow(
+        "maxConfigurations 10000",
+      );
+      expect(testingDocs).toContain(
+        "the call returns a bounded result when the depth stops the search first, and throws when the default limit stops it first.",
+      );
+      expect(testingDocs).not.toContain("Set `maxConfigurations` or `maxDepth` to choose a bound");
+    });
+
+    it("FSM-35 AC14: the docs state exactness, sampled stability, the cost limits and the trace size", () => {
+      const what = testingDocs.slice(testingDocs.indexOf("### What a result means"));
+      for (const line of [
+        "So `exact` means equal plain data.",
+        "the property attributes or the extensibility of a value, or that changes a value it gets",
+        "The explorer samples purity; it does not check every run.",
+        "On the first success, the first refusal and the first fault of each rule, the probe runs two times; other probes run once.",
+        "a guard that runs only on a later probe can change with no report",
+        "The limits do not bound the size of each context and payload",
+        "**Traces.** Each issue that has a trace holds the whole event sequence from its start",
+      ]) {
+        expect(what, line).toContain(line);
+      }
+    });
+  });
+
   it("FSM-35 AC14.6: maxDepth 20 returns a bounded exploration with no issue", () => {
     const report = verifyMachine(meter, {
       explore: { start: [{ ctx: { count: 0 } }], maxDepth: 20 },
