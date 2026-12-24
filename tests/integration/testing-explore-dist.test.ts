@@ -25,6 +25,7 @@ interface Built {
       issues: readonly { kind: string; state?: string; ctx?: unknown; trace?: unknown }[];
     };
     verifyMachine: (machine: unknown, options: unknown) => unknown;
+    MachineVerificationError: new (...args: never[]) => Error;
   };
   readonly flow: { replay: (machine: unknown, start: unknown, entries: unknown) => unknown };
 }
@@ -96,7 +97,18 @@ const check = (built: Built) => {
     state: "AUTHORIZED",
     ctx: { attempts: 2, amount: 1 },
   });
-  expect(() => built.testing.verifyMachine(machine, { explore: domain })).toThrow(/DEADLOCK/);
+  let thrown: unknown;
+  try {
+    built.testing.verifyMachine(machine, { explore: domain });
+  } catch (error) {
+    thrown = error;
+  }
+  // The error is the class of this build, with the exploration on it.
+  expect(thrown).toBeInstanceOf(built.testing.MachineVerificationError);
+  expect((thrown as Error).message).toMatch(/DEADLOCK/);
+  expect(
+    (thrown as { exploration?: { issues: readonly unknown[] } }).exploration?.issues,
+  ).toHaveLength(2);
 };
 
 describe("FSM-35 R12: the built package explores the guarded copy", () => {

@@ -499,6 +499,27 @@ describe("FSM-35 R3: the library owns the visit key", () => {
     });
     expect(result.configurations).toBe(5);
     expect(result.coverage).toBe("complete");
+    // Each rule alone, so two wrong rules cannot cancel out.
+    const order = exploreMachine(setMachine, {
+      start: [{ ctx: { value: null } }],
+      payloads: {
+        SET: [
+          { a: 1, b: 2 },
+          { b: 2, a: 1 },
+        ],
+      },
+    });
+    expect(order.configurations).toBe(2);
+    const zero = exploreMachine(setMachine, {
+      start: [{ ctx: { value: null } }],
+      payloads: {
+        SET: [
+          { a: 0, b: 0 },
+          { a: -0, b: 0 },
+        ],
+      },
+    });
+    expect(zero.configurations).toBe(3);
   });
 });
 
@@ -1249,6 +1270,34 @@ describe("FSM-35 R10: every trace replays", () => {
     ["lock", lock, ac2Cases.lock().issues as never],
     ["zero", paymentMachine, ac2Cases.zero().issues as never],
     ["throwing", paymentMachine, ac2Cases.throwing().issues as never],
+    ...(
+      [
+        { guard: () => "yes" },
+        {
+          update: (): never => {
+            throw new Error("motor");
+          },
+        },
+        { update: (): undefined => undefined },
+      ] as const
+    ).map((branch, i): [string, Parameters<typeof replay>[0], readonly AnyIssue[]] => {
+      const m = defineMachine({
+        name: "lock",
+        initial: "LOCKED",
+        events: { OPEN: null },
+        terminal: ["OPEN"],
+        transitions: { LOCKED: { OPEN: [{ to: "OPEN", ...branch } as never] }, OPEN: {} },
+      });
+      return [`lock ${i}`, m, exploreMachine(m, { start: [{ ctx: {} }] }).issues as never];
+    }),
+    [
+      "says yes",
+      paymentMachine,
+      exploreMachine(paymentMachine, {
+        ...domain,
+        invariants: { "says yes": () => "yes" as unknown as boolean },
+      }).issues as never,
+    ],
     [
       "stored row",
       guarded,
@@ -1260,7 +1309,8 @@ describe("FSM-35 R10: every trace replays", () => {
   ];
   it("FSM-35 AC13: each DEADLOCK, INVARIANT, CANNOT_FINISH and FAULT trace replays to its issue", () => {
     let checked = 0;
-    for (const [, machine, issues] of all) {
+    const perCase = new Map<string, number>();
+    for (const [name, machine, issues] of all) {
       for (const issue of issues) {
         if (!("trace" in issue)) continue;
         const res = replay(machine, issue.trace.start, issue.trace.entries as never);
@@ -1273,15 +1323,21 @@ describe("FSM-35 R10: every trace replays", () => {
           expect(res).toMatchObject({ ok: true, state: issue.state, ctx: issue.ctx });
         }
         checked++;
+        perCase.set(name, (perCase.get(name) ?? 0) + 1);
       }
     }
-    expect(checked).toBe(7);
-    // The entries of an UNSTABLE or CONTEXT_NOT_PLAIN trace, but the last, replay ok.
-    const unstable = exploreMachine(
-      light(() => true),
-      { start: [{ ctx: { cycles: 0 } }] },
-    );
-    expect(unstable.issues).toEqual([]);
+    // Every case gives at least one trace, so no case passes with nothing checked.
+    expect(all.filter(([name]) => !perCase.has(name)).map(([name]) => name)).toEqual([]);
+    expect(checked).toBe(14);
+    // The entries of an UNSTABLE or CONTEXT_NOT_PLAIN trace, but the last, replay ok, and the
+    // last is the input that gave two outcomes.
+    let calls = 0;
+    const flipping = light(() => calls++ % 2 === 0);
+    const unstable = exploreMachine(flipping, { start: [{ ctx: { cycles: 0 } }] });
+    const shaky = unstable.issues.find((i) => i.kind === "UNSTABLE");
+    if (!shaky || !("trace" in shaky)) throw new Error("no UNSTABLE");
+    expect(shaky.trace.entries.at(-1)).toEqual({ event: "NEXT" });
+    expect(replay(flipping, shaky.trace.start, shaky.trace.entries.slice(0, -1)).ok).toBe(true);
     const notPlain = exploreMachine(
       noteMachine(() => Number.NaN),
       { start: [{ ctx: { note: "a" } }] },
@@ -1490,6 +1546,30 @@ describe("FSM-35 R11: verifyMachine with explore", () => {
 });
 
 describe("FSM-35 R12: no byte is added to the core", () => {
+  it("FSM-35 AC16: the built core and flow closures reach no file of dist/testing", () => {
+    const closure = (entry: string): string[] => {
+      const seen = new Set<string>();
+      const walk = (file: string) => {
+        if (seen.has(file)) return;
+        seen.add(file);
+        const text = readFileSync(join(ROOT, file), "utf8");
+        for (const m of text.matchAll(/(?:from|import)\s*\(?\s*"(\.[^"]+)"/g)) {
+          walk(join(file, "..", m[1] as string));
+        }
+      };
+      walk(entry);
+      return [...seen];
+    };
+    for (const entry of ["dist/index.mjs", "dist/flow/index.mjs"]) {
+      const files = closure(entry);
+      expect(files.length, entry).toBeGreaterThan(1);
+      expect(
+        files.filter((f) => f.startsWith("dist/testing")),
+        entry,
+      ).toEqual([]);
+    }
+  });
+
   it("FSM-35 AC16: the explorer imports no node: module and no Node builtin", () => {
     const file = join(ROOT, "src", "testing", "explore.ts");
     const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ES2022, true);
@@ -1546,9 +1626,11 @@ describe("FSM-35 R13: exploration is silent, clock-free and frozen", () => {
         CAPTURED: {},
       },
     });
-    const consoles = (["log", "info", "warn", "error", "debug", "trace"] as const).map((m) =>
-      vi.spyOn(console, m),
-    );
+    const methods = Object.keys(console).filter(
+      (m) => typeof (console as unknown as Record<string, unknown>)[m] === "function",
+    ) as (keyof Console)[];
+    expect(methods.length).toBeGreaterThan(6);
+    const consoles = methods.map((m) => vi.spyOn(console, m as "log"));
     vi.spyOn(Date, "now").mockImplementation(() => {
       throw new Error("clock");
     });

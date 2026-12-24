@@ -95,6 +95,8 @@ describe("FSM-35 R17: the core agrees with a reference scan of the branch lists"
   const seen = (async () => {
     const out = new Set<string>();
     for (const { data, inputs } of await fc.sample(caseArb, { seed: 35, numRuns: RUNS })) {
+      // Each counted step is also compared with the core, so a counted row is a checked row.
+      agrees(data, inputs);
       for (const step of walk(data, inputs)) for (const c of outcomeClass(step.ref)) out.add(c);
     }
     return out;

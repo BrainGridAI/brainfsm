@@ -97,7 +97,9 @@ describe("FSM-35 R18: the explorer agrees with replay and a brute-force search",
         expect(result).toMatchObject({ coverage: "complete", exact: true });
         for (const issue of result.issues) {
           expect(["UNSTABLE", "CONTEXT_NOT_PLAIN"]).not.toContain(issue.kind);
-          if (!issue.trace) continue;
+          // Only RULE_NEVER_FIRED and STATE_NEVER_REACHED have no trace by contract.
+          if (issue.kind === "RULE_NEVER_FIRED" || issue.kind === "STATE_NEVER_REACHED") continue;
+          if (!issue.trace) throw new Error(`${issue.kind} has no trace`);
           const r = replay(
             machine as never,
             issue.trace.start as never,

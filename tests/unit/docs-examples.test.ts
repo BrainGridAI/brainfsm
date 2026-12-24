@@ -418,6 +418,12 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
   });
 
   it("FSM-35 AC18: the guarded copy deadlocks in AUTHORIZED, and its trace replays to GUARD_BLOCKED", () => {
+    expect(
+      ex.stuck.issues.filter((i) => i.kind === "DEADLOCK").map((i) => ("ctx" in i ? i.ctx : null)),
+    ).toEqual([
+      { attempts: 2, amount: 1 },
+      { attempts: 2, amount: 4200 },
+    ]);
     expect(ex.stuck.issues[0]).toMatchObject({
       kind: "DEADLOCK",
       state: "AUTHORIZED",
@@ -442,7 +448,7 @@ describe("FSM-35 R14: the explore example in the docs equals its source and give
   });
 });
 
-/** The files of FSM-35 whose copy must say "explore" and "check", never claim a proof (R15). */
+/** The files of FSM-35 whose copy must say "explore" and "check", and claim no more (R15). */
 const PROOF_SCOPE = [
   "README.md",
   "docs/testing.md",
@@ -462,10 +468,12 @@ const PROOF_SCOPE = [
   "tests/unit/core-differential.test.ts",
   "tests/unit/explore-generated.test.ts",
   "tests/integration/testing-explore-dist.test.ts",
+  "tests/unit/testing-explore-rr1.test.ts",
+  "tests/unit/docs-examples.test.ts",
 ] as const;
 
-describe("FSM-35 R15: the new copy says explore, never prove", () => {
-  it("FSM-35 AC19: no file of the scope holds a proof claim", () => {
+describe("FSM-35 R15: the new copy says explore and check, and claims no more", () => {
+  it("FSM-35 AC19: no file of the scope claims more than explore and check", () => {
     // Built from parts, so this file does not hold the words it looks for.
     const words = ["pro" + "ve", "pro" + "ves", "pro" + "ven", "pro" + "of"];
     const claim = new RegExp(`\\b(?:${words.join("|")})\\b|\\bformally\\s+verified\\b`, "i");

@@ -27,7 +27,7 @@ export const clean = exploreMachine(paymentMachine, domain);
 ```
 
 - **`start`**: one or more start points. `state` defaults to `machine.initial`. Add stored rows here, so the search also starts from orders that are already in flight.
-- **`payloads`**: one sample list per event declared with `payload()`. TypeScript and the call refuse a missing or an empty list. An event with no payload needs no entry: the explorer tries each one.
+- **`payloads`**: one sample list per event declared with `payload()`. TypeScript refuses a missing list, and the call throws a `TypeError` on a missing or an empty list. An event with no payload needs no entry: the explorer tries each one.
 - **`invariants`**: optional named rules that each visited configuration must keep.
 - **`maxConfigurations`** (default `10,000`) and **`maxDepth`** (no default) bound the search. `depth` is the greatest trace length of a visited configuration.
 - **`abstract`**: replaces the context in the visit key. The result then has `exact: false` and reports no absence.
@@ -128,17 +128,18 @@ try {
 export const verifyMessage = message;
 ```
 
-`verifyMachine` with `explore` runs the graph check, then the exploration. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` or `maxDepth` to choose a bound, and the call then returns a result with `coverage: "bounded"`.
+`verifyMachine` with `explore` runs the graph check, then the exploration. It throws one `MachineVerificationError`: `violations` holds the graph violations, `exploration` holds the whole result, and the message lists the violations, then each issue with its trace, one line per entry. It also throws when the default `maxConfigurations` stopped the search, because a domain larger than you expect is not a pass. Set `maxConfigurations` to choose the bound: when that limit stops the search and no issue is found, the call returns a result with `coverage: "bounded"`. `maxDepth` alone does not do this, because the default `maxConfigurations` still applies and still throws.
 
 ### What a result means
 
 - **`coverage: "complete"`** means the search left out no configuration that a probe reached. Only then does an empty issue list show that this domain has no such defect, and only then does the explorer report `CANNOT_FINISH`, `RULE_NEVER_FIRED` and `STATE_NEVER_REACHED`.
 - **`coverage: "bounded"`** means a limit, a context that is not plain data, or an `UNSTABLE` guard left a configuration out. Every issue in the list is still real, with a real trace.
-- **The library owns the visit key.** It encodes the state and the whole context in one canonical form: key order does not matter, `-0` and `0` are different, and two equal objects are one value. A guard that reads key order, object identity or the prototype is outside what `exact` means.
+- **The library owns the visit key.** It encodes the state and the whole context in one canonical form: key order does not matter, `-0` and `0` are different, and two equal objects are one value. So `exact` means equal plain data. A guard, an update, an invariant or `abstract` that reads key order, object identity, the prototype, the property attributes or the extensibility of a value, or that changes a value it gets, is outside what `exact` means and what a replayed trace shows.
 - **Plain data** is a string, a finite number, a boolean, `null`, a dense array of plain data, or an object with the prototype `Object.prototype` or `null` whose own enumerable data properties are plain data, with no cycle. `NaN`, `undefined`, a class instance, a getter and a cycle are `CONTEXT_NOT_PLAIN`.
-- **Stability.** On the first success and the first refusal of each rule, the probe runs two times. Keep guards and updates pure: a clock, a random value or a change to the context breaks every result, and the explorer reports it as `UNSTABLE`.
+- **Stability.** The explorer samples purity; it does not check every run. On the first success, the first refusal and the first fault of each rule, the probe runs two times; other probes run once. Keep guards and updates pure: a clock, a random value or a change to the context breaks every result. When the two runs differ, the explorer reports `UNSTABLE` with the first rule of the probe, and a guard that runs only on a later probe can change with no report.
 - **Rule coverage shows a thin domain.** A clean result with a `RULE_NEVER_FIRED` says that your samples never reach that branch. Add a sample that does, or list the rule in `allow.unfiredRules`.
-- **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes.
+- **Cost.** The search keeps one parent link per configuration and builds a trace only for a reported issue, so its time and memory grow with the number of configurations and probes. The limits do not bound the size of each context and payload (a context that shares objects can expand to a large canonical form), the number of branches, invariants and starts, or the size of the machine.
+- **Traces.** Each issue that has a trace holds the whole event sequence from its start, so the total size of the returned traces grows with the number of issues and their depth. Set `maxDepth` to keep traces short.
 - `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads.
 
 ## Correlation Scanner Rules
