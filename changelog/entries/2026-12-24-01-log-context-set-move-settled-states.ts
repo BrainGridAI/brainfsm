@@ -1,0 +1,24 @@
+import type { ChangelogEntry } from "../changelog-data.js";
+
+export default {
+  slug: "log-context-set-move-settled-states",
+  kind: "feature",
+  title: "Tag the logs of one dispatch, move many rows in one write, and mark settled states",
+  date: "2026-12-24",
+  summary:
+    "Pass `logContext` to `dispatch` to add fields such as a tenant or a request id to each log line of that call. The docs show how to move many rows with `transitionAll` and one SQL update. `analyzeMachine` and `verifyMachine` take `settled` states that are valid ends and keep their edges.",
+  items: [
+    {
+      title: "One runner for every request",
+      body: "`runner.dispatch(key, event, { logContext: { organizationId, requestId } })` adds those fields to each warning, error and `Transition committed` line of that call, inline or through `deferEffects`. Protected keys are allowed here, because you supply them. The runner reads `logContext` one time with the limits of `correlate` (at most 32 primitive fields), drops a field named like one of its own (`from`, `event`, `to`, `machineName`, `attempts`, `effects`, `error`, `effect`, `rule`, `branch`), and keeps a `logContext` field over a `correlate` field of the same name.",
+    },
+    {
+      title: "A set-based move in the adapters guide",
+      body: "A sweep such as expiring every overdue order loads the due rows, checks them with `transitionAll`, writes one `UPDATE ... RETURNING id` per pair of states with each row matched to its version, and runs effects and writes logs only for the returned ids after the commit. The worked example runs in the test suite.",
+    },
+    {
+      title: "Settled states with no fake terminal step",
+      body: '`verifyMachine(machine, { settled: ["CONFIRMED"] })` counts `CONFIRMED` as a valid end for the trap check while it keeps its outgoing edges. Names are checked as `allowUnreachable` checks them.',
+    },
+  ],
+} satisfies ChangelogEntry;

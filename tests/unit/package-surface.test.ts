@@ -349,7 +349,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       },
       "testing/index": {
         CorrelatedMachinesOptions: ["exclude", "include", "rootDir"],
-        VerifyMachineOptions: ["allowUnreachable"],
+        VerifyMachineOptions: ["allowUnreachable", "settled"],
       },
       "mermaid/index": { MermaidOptions: ["direction"] },
       "flow/index": {},

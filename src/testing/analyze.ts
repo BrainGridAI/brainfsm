@@ -17,6 +17,12 @@ export type { GraphViolation } from "../core/errors.js";
 
 export interface VerifyMachineOptions<State extends string> {
   readonly allowUnreachable?: readonly NoInfer<State>[] | undefined;
+  /**
+   * States that are valid places to stop although they have edges out, such as a confirmed order
+   * that can still be cancelled. The trap check counts each as an end; it keeps its edges, so the
+   * reachable states and every other check stay the same.
+   */
+  readonly settled?: readonly NoInfer<State>[] | undefined;
 }
 
 export interface MachineAnalysis<State extends string, Event extends string = string> {
@@ -69,6 +75,22 @@ export function analyzeMachine<M extends AnyMachine>(
       allowSet.add(allowed);
     }
   }
+  const settledSet = new Set<string>();
+  const rawSettled = options?.settled;
+  if (rawSettled !== undefined) {
+    if (!Array.isArray(rawSettled)) {
+      throw new InvalidMachineDefinitionError(nameVal, "settled must be an array");
+    }
+    for (const settled of rawSettled) {
+      if (!declaredStates.has(settled)) {
+        throw new InvalidMachineDefinitionError(
+          nameVal,
+          `settled state "${String(settled)}" missing from transitions`,
+        );
+      }
+      settledSet.add(settled);
+    }
+  }
 
   const terminalSet = new Set<string>(terminalCopy);
   const outgoing = new Map<string, InternalEdgeDescriptor[]>();
@@ -114,10 +136,12 @@ export function analyzeMachine<M extends AnyMachine>(
     }
   }
 
-  // 2. Trap-state check (reverse co-reachability to terminal, or non-self exit when terminal is empty)
+  // 2. Trap-state check (reverse co-reachability to terminal and settled states, or non-self exit
+  //    when terminal is empty). A settled state is a valid end that keeps its edges.
   if (terminalCopy.length > 0) {
-    const coReachable = new Set<string>(terminalCopy);
-    const revQueue: string[] = [...terminalCopy];
+    const ends = [...terminalCopy, ...[...settledSet].filter((st) => !terminalSet.has(st))];
+    const coReachable = new Set<string>(ends);
+    const revQueue: string[] = [...ends];
     for (let rHead = 0; rHead < revQueue.length; rHead++) {
       const target = revQueue[rHead];
       if (target === undefined) continue;
@@ -145,6 +169,7 @@ export function analyzeMachine<M extends AnyMachine>(
   } else {
     for (const state of statesCopy) {
       if (allowSet.has(state) && !reachableSet.has(state)) continue;
+      if (settledSet.has(state)) continue;
       const edges = outgoing.get(state) ?? [];
       const hasExternalExit = edges.some((e) => e.to !== state);
       if (!hasExternalExit) {

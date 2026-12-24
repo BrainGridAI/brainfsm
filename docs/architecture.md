@@ -93,7 +93,7 @@ Every runner log payload merges `safeCorrelate(correlate, ctx)` behind fixed cor
 `verifyMachine(machine)` in `@braingrid/brainfsm/testing` runs in CI and throws `MachineVerificationError` on `4` kinds of graph defect. `analyzeMachine(machine)` returns the same violations as data.
 
 1. **`UNREACHABLE_STATE`.** A forward BFS from `initial` never reaches the state. List deprecated database values in `allowUnreachable` to accept them.
-2. **`TRAP_STATE`.** When the machine declares `terminal` states, a reverse BFS from them finds every state with a path to completion, and any other non-terminal state fails. This catches zero-edge states, self-loop-only `RUNNING -> RUNNING` traps, and closed `A <-> B` cycles. Without `terminal` states, a state fails when it has no edge to another state.
+2. **`TRAP_STATE`.** When the machine declares `terminal` states, a reverse BFS from them finds every state with a path to completion, and any other non-terminal state fails. This catches zero-edge states, self-loop-only `RUNNING -> RUNNING` traps, and closed `A <-> B` cycles. Without `terminal` states, a state fails when it has no edge to another state. A state in `settled` counts as a valid end for this check: it seeds the reverse BFS beside the terminal states, or needs no edge to another state, and it keeps its edges.
 3. **`SHADOWED_BRANCH`.** An unguarded branch wins every time on its `(state, event)` pair, so any branch after it never runs. The common case is a guarded retry branch placed after an unguarded fallback.
 4. **`UNUSED_EVENT`.** A declared event has `0` transitions.
 
