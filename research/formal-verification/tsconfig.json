@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "declaration": false,
+    "noEmitOnError": true,
+    "rootDir": "../..",
+    "outDir": "../../.context/formal-verification"
+  },
+  "include": ["*.ts"]
+}
