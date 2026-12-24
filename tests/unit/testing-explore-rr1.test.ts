@@ -1,0 +1,174 @@
+/**
+ * FSM-35: reproductions of the first review round of the explorer, one per mechanism.
+ */
+import { describe, expect, it } from "vitest";
+import { paymentMachine } from "../../docs/examples/payment-retry.js";
+import { context, defineMachine } from "../../src/index.js";
+import { exploreMachine, verifyMachine } from "../../src/testing/index.js";
+
+const fresh = { attempts: 0, amount: 0 };
+const domain = {
+  start: [{ ctx: fresh }],
+  payloads: { AUTHORIZE: [{ amount: 1 }, { amount: 4200 }] },
+};
+
+describe("FSM-35 R3: a deep context is plain data, not a crash", () => {
+  it("FSM-35 AC5: a context nested 10000 arrays deep is keyed with no stack overflow", () => {
+    const deep = Array.from({ length: 10_000 }).reduce<unknown>((a) => [a], 0);
+    const keeper = defineMachine({
+      name: "keeper",
+      context: context<{ v: unknown }>(),
+      events: { DONE: null },
+      initial: "OPEN",
+      terminal: ["CLOSED"],
+      transitions: { OPEN: { DONE: [{ to: "CLOSED" }] }, CLOSED: {} },
+    });
+    const r = exploreMachine(keeper, { start: [{ ctx: { v: deep } }] });
+    expect(r).toMatchObject({ coverage: "complete", configurations: 2, issues: [] });
+  });
+});
+
+describe("FSM-35 R2: a configuration where an input faulted gets no CANNOT_FINISH", () => {
+  it("FSM-35 AC2: a LOOP that succeeds beside an END that faults gives the FAULT only", () => {
+    const loop = defineMachine({
+      name: "loop",
+      events: { LOOP: null, END: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: {
+        A: {
+          LOOP: [{ to: "A" }],
+          END: [
+            {
+              to: "B",
+              guard: () => {
+                throw new Error("sensor");
+              },
+            },
+          ],
+        },
+        B: {},
+      },
+    });
+    const r = exploreMachine(loop, { start: [{ ctx: {} }], allow: { unreachedStates: ["B"] } });
+    expect(r.issues.map((i) => i.kind)).toEqual(["FAULT"]);
+  });
+});
+
+describe("FSM-35 R7: a guard that changes the context blames its own rule only", () => {
+  it("FSM-35 AC10: MOVE changes ctx.x, and OTHER on the same configuration is not UNSTABLE", () => {
+    const two = defineMachine({
+      name: "two",
+      context: context<{ x: number }>(),
+      events: { MOVE: null, OTHER: null },
+      initial: "A",
+      terminal: ["B"],
+      transitions: {
+        A: {
+          MOVE: [
+            {
+              to: "B",
+              guard: ({ ctx }) => {
+                (ctx as { x: number }).x++;
+                return true;
+              },
+            },
+          ],
+          OTHER: [{ to: "B" }],
+        },
+        B: {},
+      },
+    });
+    const r = exploreMachine(two, { start: [{ ctx: { x: 0 } }] });
+    const unstable = r.issues.filter((i) => i.kind === "UNSTABLE");
+    expect(unstable).toEqual([expect.objectContaining({ rule: "A:MOVE:0" })]);
+  });
+});
+
+describe("FSM-35 R8: lists, undefined options and error text", () => {
+  it("FSM-35 AC11: a start list with a null prototype throws a TypeError before any guard", () => {
+    const start = Object.setPrototypeOf([{ ctx: fresh }], null);
+    expect(() => exploreMachine(paymentMachine, { ...domain, start })).toThrow(
+      "start must be an array",
+    );
+  });
+
+  it("FSM-35 AC11: a sample list that is an Array subclass throws a TypeError", () => {
+    class Samples extends Array<{ amount: number }> {}
+    const list = Samples.from([{ amount: 1 }]);
+    expect(() =>
+      exploreMachine(paymentMachine, { ...domain, payloads: { AUTHORIZE: list } }),
+    ).toThrow("payloads.AUTHORIZE must be an array");
+  });
+
+  it("FSM-35 AC21: a start whose own state is undefined starts in the initial state", () => {
+    const r = exploreMachine(paymentMachine, {
+      ...domain,
+      start: [{ state: undefined, ctx: fresh }],
+    });
+    expect(r).toMatchObject({ coverage: "complete", configurations: 18 });
+  });
+
+  it("FSM-35 AC11: a state with a throwing toString gives the TypeError, and toString never runs", () => {
+    let ran = 0;
+    const state = {
+      toString() {
+        ran++;
+        throw new Error("coercion");
+      },
+    };
+    expect(() =>
+      exploreMachine(paymentMachine, { ...domain, start: [{ state, ctx: fresh }] } as never),
+    ).toThrow("start[0].state a value of type object is not a state of the machine");
+    expect(() =>
+      exploreMachine(paymentMachine, { ...domain, allow: { deadlocks: [state] } } as never),
+    ).toThrow("allow.deadlocks names a value of type object");
+    expect(ran).toBe(0);
+  });
+});
+
+describe("FSM-35 R11: verifyMachine reads explore as an own data property", () => {
+  it("FSM-35 AC14: an inherited value on Object.prototype does not hide an explore getter", () => {
+    let ran = 0;
+    const options = Object.defineProperty({}, "explore", {
+      enumerable: true,
+      get: () => {
+        ran++;
+        return domain;
+      },
+    });
+    // Only the call runs with the polluted prototype: the test runner's own code needs a clean one.
+    let thrown: unknown;
+    Object.defineProperty(Object.prototype, "value", { value: 1, configurable: true });
+    try {
+      verifyMachine(paymentMachine, options as never);
+    } catch (error) {
+      thrown = error;
+    } finally {
+      delete (Object.prototype as { value?: unknown }).value;
+    }
+    expect((thrown as Error).message).toBe(
+      "verifyMachine: explore must be a data property, not a getter",
+    );
+    expect(ran).toBe(0);
+  });
+
+  it("FSM-35 AC14: a graph message prints a line break of a name as \\n, on one line", () => {
+    const events = { GO: null, "unused\nevent": null };
+    const m = defineMachine({
+      name: "names",
+      events,
+      initial: "A",
+      terminal: ["B"],
+      transitions: { A: { GO: [{ to: "B" }] }, B: {} },
+    } as never);
+    let message = "";
+    try {
+      verifyMachine(m, { explore: { start: [{ ctx: {} }] } } as never);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("unused\\nevent");
+    expect(message).not.toContain("unused\nevent");
+  });
+});

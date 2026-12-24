@@ -148,7 +148,7 @@ const fail = (detail: string): never => {
 const field = (obj: object, key: string, where: string): unknown => {
   const d = gpd(obj, key);
   if (!d) return undefined;
-  if (!("value" in d)) fail(`${where}${key} must be a data property, not a getter`);
+  if (!hasOwn(d, "value")) fail(`${where}${key} must be a data property, not a getter`);
   return d.value;
 };
 
@@ -167,98 +167,129 @@ const objectOf = (v: unknown, allowed: readonly string[] | null, where: string):
 
 /** The items of an array, each read as an own data property. */
 const listOf = (v: unknown, where: string): unknown[] => {
-  if (!isArray(v)) return fail(`${where} must be an array`);
+  // FND6: an array with another prototype (null, or a subclass) is refused.
+  if (!isArray(v) || getProto(v) !== ARRAY_PROTO) return fail(`${where} must be an array`);
   const n: unknown = gpd(v, "length")?.value;
   if (!isSafeInteger(n) || (n as number) < 0) return fail(`${where} must be an array`);
   const out: unknown[] = [];
   for (let i = 0; i < (n as number); i++) {
     const d = gpd(v, i);
-    if (!d || !("value" in d)) return fail(`${where}[${i}] must be a data item`);
+    if (!d || !hasOwn(d, "value")) return fail(`${where}[${i}] must be a data item`);
     out.push(d.value);
   }
   return out;
 };
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
+
+/** A value for an error message, with no call of caller code: a string as JSON, else its type. */
+const describe = (v: unknown): string =>
+  typeof v === "string" ? JSON.stringify(v) : `a value of type ${v === null ? "null" : typeof v}`;
 const childPath = (path: string, key: string): string =>
   IDENT.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+
+/** One step of the encoder: a value, a slot of a container, a text, or the end of a container. */
+type Step =
+  | { readonly t: 0; readonly v: unknown; readonly path: string }
+  | { readonly t: 1; readonly of: object; readonly key: string | number; readonly at: string }
+  | { readonly t: 2; readonly text: string }
+  | { readonly t: 3; readonly of: object; readonly text: string };
 
 /**
  * Writes the canonical form of plain data to `out`, or returns the path of the first value that is
  * not plain data. Object keys are sorted, `-0` stays apart from `0`, and a repeated value that is
- * not a cycle is plain.
+ * not a cycle is plain. It walks an explicit stack, so a deep value cannot exhaust the call stack,
+ * and it reads each slot in the order of a depth-first walk.
  */
-const encodeInto = (v: unknown, path: string, out: string[], open: Set<object>): string | null => {
-  switch (typeof v) {
-    case "string":
-      out.push(JSON.stringify(v));
-      return null;
-    case "number":
-      if (!Number.isFinite(v)) return path;
-      out.push(Object.is(v, -0) ? "-0" : String(v));
-      return null;
-    case "boolean":
-      out.push(v ? "t" : "f");
-      return null;
-    case "object": {
-      if (v === null) {
-        out.push("n");
-        return null;
-      }
-      if (open.has(v)) return path;
-      open.add(v);
-      const keys = ownKeys(v);
-      if (isArray(v)) {
-        if (getProto(v) !== ARRAY_PROTO) return path;
-        const n: unknown = gpd(v, "length")?.value;
-        if (!isSafeInteger(n) || keys.length !== (n as number) + 1) {
-          for (let i = 0; i < (n as number); i++) if (!gpd(v, i)) return `${path}[${i}]`;
-          return path;
-        }
-        out.push("[");
-        for (let i = 0; i < (n as number); i++) {
-          const d = gpd(v, i);
-          const at = `${path}[${i}]`;
-          if (!d || !("value" in d) || !d.enumerable) return at;
-          if (i > 0) out.push(",");
-          const bad = encodeInto(d.value, at, out, open);
-          if (bad !== null) return bad;
-        }
-        out.push("]");
-      } else {
-        const proto: unknown = getProto(v);
-        if (proto !== OBJECT_PROTO && proto !== null) return path;
-        const names: string[] = [];
-        for (const key of keys) {
-          if (typeof key !== "string") return path;
-          names.push(key);
-        }
-        names.sort();
-        out.push("{");
-        for (let i = 0; i < names.length; i++) {
-          const key = names[i] as string;
-          const d = gpd(v, key);
-          const at = childPath(path, key);
-          if (!d || !("value" in d) || !d.enumerable) return at;
-          if (i > 0) out.push(",");
-          out.push(JSON.stringify(key), ":");
-          const bad = encodeInto(d.value, at, out, open);
-          if (bad !== null) return bad;
-        }
-        out.push("}");
-      }
-      open.delete(v);
-      return null;
+const encodeInto = (root: unknown, rootPath: string, out: string[]): string | null => {
+  const open = new Set<object>();
+  const stack: Step[] = [{ t: 0, v: root, path: rootPath }];
+  while (stack.length > 0) {
+    const step = stack.pop() as Step;
+    if (step.t === 2) {
+      out.push(step.text);
+      continue;
     }
-    default:
-      return path;
+    if (step.t === 3) {
+      out.push(step.text);
+      open.delete(step.of);
+      continue;
+    }
+    let v: unknown;
+    let path: string;
+    if (step.t === 1) {
+      const d = gpd(step.of, step.key);
+      if (!d || !hasOwn(d, "value") || !d.enumerable) return step.at;
+      v = d.value;
+      path = step.at;
+    } else {
+      v = step.v;
+      path = step.path;
+    }
+    switch (typeof v) {
+      case "string":
+        out.push(JSON.stringify(v));
+        continue;
+      case "number":
+        if (!Number.isFinite(v)) return path;
+        out.push(Object.is(v, -0) ? "-0" : String(v));
+        continue;
+      case "boolean":
+        out.push(v ? "t" : "f");
+        continue;
+      case "object":
+        break;
+      default:
+        return path;
+    }
+    if (v === null) {
+      out.push("n");
+      continue;
+    }
+    const obj = v as object;
+    if (open.has(obj)) return path;
+    open.add(obj);
+    const keys = ownKeys(obj);
+    const children: Step[] = [];
+    if (isArray(obj)) {
+      if (getProto(obj) !== ARRAY_PROTO) return path;
+      const n: unknown = gpd(obj, "length")?.value;
+      if (!isSafeInteger(n) || keys.length !== (n as number) + 1) {
+        for (let i = 0; i < (n as number); i++) if (!gpd(obj, i)) return `${path}[${i}]`;
+        return path;
+      }
+      out.push("[");
+      for (let i = 0; i < (n as number); i++) {
+        if (i > 0) children.push({ t: 2, text: "," });
+        children.push({ t: 1, of: obj, key: i, at: `${path}[${i}]` });
+      }
+      children.push({ t: 3, of: obj, text: "]" });
+    } else {
+      const proto: unknown = getProto(obj);
+      if (proto !== OBJECT_PROTO && proto !== null) return path;
+      const names: string[] = [];
+      for (const key of keys) {
+        if (typeof key !== "string") return path;
+        names.push(key);
+      }
+      names.sort();
+      out.push("{");
+      for (let i = 0; i < names.length; i++) {
+        const key = names[i] as string;
+        children.push({ t: 2, text: `${i > 0 ? "," : ""}${JSON.stringify(key)}:` });
+        children.push({ t: 1, of: obj, key, at: childPath(path, key) });
+      }
+      children.push({ t: 3, of: obj, text: "}" });
+    }
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i] as Step);
   }
+  return null;
 };
 
 /** The canonical form of plain data, or `{ path }` of the first value that is not plain data. */
 const encode = (v: unknown, path: string): string | { readonly path: string } => {
   const out: string[] = [];
-  const bad = encodeInto(v, path, out, new Set());
+  const bad = encodeInto(v, path, out);
   return bad === null ? out.join("") : { path: bad };
 };
 
@@ -345,23 +376,26 @@ export function explore<M extends AnyMachine>(
   const starts: ExplorePoint<M>[] = startItems.map((item, i) => {
     const o = objectOf(item, ["state", "ctx"], `start[${i}].`);
     if (!hasOwn(o, "ctx")) fail(`start[${i}] needs a ctx`);
-    const state = hasOwn(o, "state") ? field(o, "state", `start[${i}].`) : bundle.initial;
+    const given = hasOwn(o, "state") ? field(o, "state", `start[${i}].`) : undefined;
+    const state = given === undefined ? bundle.initial : given;
     if (typeof state !== "string" || !declaredStates.has(state)) {
-      fail(`start[${i}].state "${String(state)}" is not a state of the machine`);
+      fail(`start[${i}].state ${describe(state)} is not a state of the machine`);
     }
     return freeze({ state: state as State, ctx: field(o, "ctx", `start[${i}].`) as Ctx });
   });
 
   const eventNames: readonly string[] = events;
   const payloadEvents: readonly string[] = events.filter((e) => internal.hasPayload(e));
+  const payloadEventSet = new Set<string>(payloadEvents);
+  const eventNameSet = new Set<string>(eventNames);
   const rawPayloads = field(opts, "payloads", "");
   const samples = new Map<string, unknown[]>();
   if (rawPayloads !== undefined) {
     const p = objectOf(rawPayloads, null, "payloads.");
     for (const key of ownKeys(p) as string[]) {
-      if (!payloadEvents.includes(key)) {
+      if (!payloadEventSet.has(key)) {
         fail(
-          eventNames.includes(key)
+          eventNameSet.has(key)
             ? `payloads names "${key}", which takes no payload`
             : `payloads names "${key}", which the machine does not declare`,
         );
@@ -409,7 +443,7 @@ export function explore<M extends AnyMachine>(
       if (raw === undefined) return;
       for (const v of listOf(raw, `allow.${key}`)) {
         if (typeof v !== "string" || !known(v)) {
-          fail(`allow.${key} names "${String(v)}", which is not ${what} of the machine`);
+          fail(`allow.${key} names ${describe(v)}, which is not ${what} of the machine`);
         }
         into.add(v as string);
       }
@@ -420,17 +454,13 @@ export function explore<M extends AnyMachine>(
   }
 
   const inputs: Input[] = [];
-  /** The canonical form of each payload when the search starts, to see a probe change one. */
-  const payloadForm: Array<string | null> = [];
   for (const event of events) {
     const list = samples.get(event);
     if (list === undefined) {
       inputs.push(entryOf(event, false, undefined));
-      payloadForm.push("");
     } else {
       for (const payload of list) {
         inputs.push(entryOf(event, true, payload));
-        payloadForm.push(formOf(payload));
       }
     }
   }
@@ -451,6 +481,7 @@ export function explore<M extends AnyMachine>(
   const checked = new Set<string>();
   const reached = new Set<string>();
   const stuck = new Set<number>();
+  const faultedSlots = new Set<number>();
   const ends: number[] = [];
   const reportedFaults = new Set<string>();
   const reportedPaths = new Set<string>();
@@ -593,7 +624,6 @@ export function explore<M extends AnyMachine>(
     const state = slotState[head] as string;
     if (terminalSet.has(state)) continue;
     const ctx = slotCtx[head];
-    const ctxForm = formOf(ctx);
     let enabled = false;
     let faulted = false;
     const refused: string[] = [];
@@ -601,6 +631,8 @@ export function explore<M extends AnyMachine>(
     for (let i = 0; i < inputs.length; i++) {
       const input = inputs[i] as Input;
       probes++;
+      const ctxBefore = formOf(ctx);
+      const payloadBefore = input.payload === undefined ? "" : formOf(input.payload);
       let res = probe(state, input.event, ctx, input.payload);
       const touched: readonly string[] = res.ok
         ? [res.rule]
@@ -624,9 +656,9 @@ export function explore<M extends AnyMachine>(
         const again = probe(state, input.event, ctx, input.payload);
         // A context or a payload that a probe changed is a guard or an update that is not pure.
         const moved =
-          ctxAfter !== ctxForm ||
+          ctxAfter !== ctxBefore ||
           formOf(ctx) !== ctxAfter ||
-          payloadAfter !== payloadForm[i] ||
+          payloadAfter !== payloadBefore ||
           (input.payload !== undefined && formOf(input.payload) !== payloadAfter);
         if (moved || outcomeOf(res) !== outcomeOf(again)) {
           issues.push(
@@ -666,6 +698,7 @@ export function explore<M extends AnyMachine>(
         (preds[child] as number[]).push(head);
       } else if (res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT") {
         faulted = true;
+        faultedSlots.add(head);
         if (!reportedFaults.has(res.rule)) {
           reportedFaults.add(res.rule);
           issues.push(
@@ -721,7 +754,7 @@ export function explore<M extends AnyMachine>(
       const shown = new Set<string>();
       for (let s = 0; s < slotState.length; s++) {
         const state = slotState[s] as string;
-        if (canFinish[s] === 1 || stuck.has(s) || shown.has(state)) continue;
+        if (canFinish[s] === 1 || stuck.has(s) || faultedSlots.has(s) || shown.has(state)) continue;
         shown.add(state);
         issues.push(
           freeze({

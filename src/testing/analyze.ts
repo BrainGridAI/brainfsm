@@ -312,15 +312,16 @@ export function verifyMachine<M extends AnyMachine>(
     readonly explore?: ExploreOptions<NoInfer<M>> | undefined;
   },
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
-  const analysis = analyzeMachine(machine, options);
+  // Read explore first, so a getter is refused before any other code runs.
   let domain: ExploreOptions<NoInfer<M>> | undefined;
   if (options !== undefined) {
     const d = Object.getOwnPropertyDescriptor(options, "explore");
-    if (d && !("value" in d)) {
+    if (d && !Object.hasOwn(d, "value")) {
       throw new TypeError("verifyMachine: explore must be a data property, not a getter");
     }
     domain = d?.value as ExploreOptions<NoInfer<M>> | undefined;
   }
+  const analysis = analyzeMachine(machine, options);
   if (domain === undefined) {
     if (analysis.violations.length > 0) {
       throw new MachineVerificationError(analysis.machineName, analysis.violations);
@@ -329,7 +330,11 @@ export function verifyMachine<M extends AnyMachine>(
   }
   const { exploration, bounds } = explore(machine, domain);
   const lines = [
-    ...analysis.violations.map((v) => v.message),
+    // A graph message prints a control character of a name as its escape, so it stays on one line.
+    ...analysis.violations.map((v) =>
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+      v.message.replace(/[\u0000-\u001f\u007f]/g, (c) => JSON.stringify(c).slice(1, -1)),
+    ),
     ...exploration.issues.flatMap((issue) => issueLines(issue as ExploreIssue<AnyMachine>)),
   ];
   if (bounds.defaultLimit !== undefined) {
