@@ -53,7 +53,7 @@ const readRegions = (source: string) => {
 /** Each `<!-- example: <name> -->` block of the docs: the fenced ts code that follows it. */
 const readDocBlocks = (docs: string) => {
   const blocks = new Map<string, string[]>();
-  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```/g;
+  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```(?=\n|$)/g;
   for (const m of docs.matchAll(re)) {
     const name = m[1] as string;
     blocks.set(name, [...(blocks.get(name) ?? []), m[2] as string]);
@@ -443,6 +443,14 @@ describe("FSM-39 R2: each docs block of the set-based move equals its example so
   it("FSM-39 AC4: a region missing from the docs fails, naming it", () => {
     const doc = adapters.replace("<!-- example: order machine -->", "");
     expect(compareAllExamples(expireSource, doc)).toContain('"order machine" is missing');
+  });
+
+  it("FSM-39 AC4: a closing fence with text after the backticks fails, naming the block", () => {
+    const at = adapters.indexOf("<!-- example: order machine -->");
+    const close = adapters.indexOf("\n```\n", adapters.indexOf("```ts", at) + 5);
+    const fence = "```";
+    const doc = `${adapters.slice(0, close)}\n${fence}oops\n${adapters.slice(close + 5)}`;
+    expect(compareAllExamples(expireSource, doc)).not.toEqual([]);
   });
 
   it("FSM-39 AC4: a second marker of an example with no block of its own fails, naming it", () => {

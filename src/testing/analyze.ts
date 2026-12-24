@@ -80,7 +80,8 @@ export function analyzeMachine<M extends AnyMachine>(
     if (!Array.isArray(rawAllowUnreachable)) {
       throw new InvalidMachineDefinitionError(nameVal, "allowUnreachable must be an array");
     }
-    for (const allowed of rawAllowUnreachable) {
+    for (let i = 0; i < rawAllowUnreachable.length; i++) {
+      const allowed = rawAllowUnreachable[i] as string;
       if (!declaredStates.has(allowed)) {
         throw new InvalidMachineDefinitionError(
           nameVal,
@@ -96,7 +97,8 @@ export function analyzeMachine<M extends AnyMachine>(
     if (!Array.isArray(rawSettled)) {
       throw new InvalidMachineDefinitionError(nameVal, "settled must be an array");
     }
-    for (const settled of rawSettled) {
+    for (let i = 0; i < rawSettled.length; i++) {
+      const settled = rawSettled[i] as string;
       if (!declaredStates.has(settled)) {
         throw new InvalidMachineDefinitionError(
           nameVal,
@@ -424,7 +426,7 @@ export function verifyMachine<M extends AnyMachine>(
   // of the explorer first. Both checks get that one checked copy, and no other list.
   let topSettled: readonly unknown[] | undefined;
   let graphOptions = options;
-  if (typeof options === "object" && options !== null) {
+  if (typeof options === "object" && options !== null && !Array.isArray(options)) {
     const d = Object.getOwnPropertyDescriptor(options, "settled");
     if (d && !Object.hasOwn(d, "value")) {
       throw new TypeError("verifyMachine: settled must be a data property, not a getter");

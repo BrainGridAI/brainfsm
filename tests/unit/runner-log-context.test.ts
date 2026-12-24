@@ -320,6 +320,10 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
           read += 1;
           return Reflect.getOwnPropertyDescriptor(target, k);
         },
+        get(target, k, receiver) {
+          read += 1;
+          return Reflect.get(target, k, receiver);
+        },
       },
     );
     const store = orderStore({ [KEY]: pending("kernos", "order-1") });
@@ -330,6 +334,29 @@ describe("FSM-39 R1: logContext keeps the limits of correlate", () => {
     await expect(
       orderRunner(orderStore({})).dispatch(KEY, "EXPIRE", { logContext: null as never }),
     ).rejects.toBeInstanceOf(InvalidRunnerConfigError);
+  });
+
+  it("FSM-39 AC2.8: the runner reads the logContext option one time", async () => {
+    const store = orderStore({ [KEY]: pending("kernos", "order-1") });
+    const { lines, logger } = recordingLogger();
+    let calls = 0;
+    const opts = {
+      get logContext() {
+        calls += 1;
+        if (calls > 1) throw new Error("read twice");
+        return { requestId: "r-1" };
+      },
+    };
+    const res = await orderRunner(store, { logger }).dispatch(KEY, "EXPIRE", opts);
+    expect(res.ok).toBe(true);
+    expect(calls).toBe(1);
+    expect(committed(lines).requestId).toBe("r-1");
+  });
+
+  it("FSM-39 AC2.14: a null-prototype record is read", async () => {
+    const { meta, ok } = await expireWith(Object.assign(Object.create(null), { requestId: "r-1" }));
+    expect(ok).toBe(true);
+    expect(meta.requestId).toBe("r-1");
   });
 
   it("FSM-39 R1: protected keys are kept from logContext", async () => {

@@ -32,6 +32,7 @@ const sweep = (
 ) => {
   const store = createStore([...rows, tomorrow, rival]);
   const notified: string[] = [];
+  const commitsAtNotify: number[] = [];
   const logs: Array<MovedRecord & { commitsAtLog: number }> = [];
   const run = () =>
     expireDue(
@@ -41,11 +42,12 @@ const sweep = (
       (intent, id) => {
         expect(intent.type).toBe("NOTIFY_EXPIRED");
         notified.push(id);
+        commitsAtNotify.push(store.commits());
       },
       (record) => logs.push({ ...record, commitsAtLog: store.commits() }),
       hooks(store),
     );
-  return { store, notified, logs, run };
+  return { store, notified, commitsAtNotify, logs, run };
 };
 
 const expectUntouched = (store: ReturnType<typeof createStore>) => {
@@ -155,6 +157,27 @@ describe("FSM-39 R2: the set-based move moves, skips and reports the right rows"
     expect(logs).toEqual([]);
     expect(store.updates()).toBe(0);
     expectUntouched(store);
+  });
+
+  it("FSM-39 AC4.1: each effect runs after the commit", () => {
+    const { notified, commitsAtNotify, run } = sweep([due("o1", "PENDING"), due("o2", "PENDING")]);
+    run();
+    expect(notified).toEqual(["o1", "o2"]);
+    expect(commitsAtNotify).toEqual([1, 1]);
+  });
+
+  it("FSM-39 AC4.5: rows of one group at different versions each move with their own version", () => {
+    const { store, notified, logs, run } = sweep([
+      due("o1", "PENDING", 1),
+      due("o2", "PENDING", 7),
+    ]);
+    const res = run();
+    expect(res.moved).toEqual(["o1", "o2"]);
+    expect(store.updates()).toBe(1);
+    expect(store.read("kernos", "o1")).toMatchObject({ status: "EXPIRED", version: 2 });
+    expect(store.read("kernos", "o2")).toMatchObject({ status: "EXPIRED", version: 8 });
+    expect(notified).toEqual(["o1", "o2"]);
+    expectLogsAfterCommit(logs, ["o1", "o2"]);
   });
 
   it("FSM-39 AC4.7: another writer changes the context of o2 and adds 1 to its version: only o1 moves", () => {
