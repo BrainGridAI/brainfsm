@@ -57,6 +57,7 @@ const GUARDED_FILES = [
   "tests/unit/flow-expire-many.test.ts",
   "tests/unit/testing-settled.test.ts",
   "tests/unit/write-once-machine.test.ts",
+  "tests/unit/testing-settled-types.test.ts",
   "tests/unit/testing-explore.test.ts",
   "tests/unit/testing-explore-types.test.ts",
   "tests/unit/testing-explore-rr1.test.ts",
