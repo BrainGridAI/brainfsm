@@ -32,22 +32,39 @@ const changeTests = (): string[] =>
       .map((f) => `${dir}/${f}`),
   );
 
+/**
+ * The entries of one array constant of a file: only the lines between `const NAME = [` and its
+ * closing `]`, with each commented line left out, as full paths.
+ */
+const arrayEntries = (file: string, name: string): string[] => {
+  const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
+  const start = lines.findIndex((l) => l.startsWith(`const ${name} = [`));
+  expect(start, `${name} in ${file}`).toBeGreaterThanOrEqual(0);
+  const out: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = (lines[i] as string).trim();
+    if (line.startsWith("]")) return out;
+    if (line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")) continue;
+    const m = /^"([^"]+)",?$/.exec(line);
+    if (m) out.push(m[1] as string);
+  }
+  throw new Error(`${name} in ${file} has no end`);
+};
+
 describe("FSM-35 R15: each new test file is in the claim scope and the word guard", () => {
   it("FSM-35 AC19: PROOF_SCOPE of docs-examples names each test file of the change", () => {
-    const text = readFileSync(join(ROOT, "tests/unit/docs-examples.test.ts"), "utf8");
-    const start = text.indexOf("const PROOF_SCOPE");
-    const scope = text.slice(start, text.indexOf("] as const", start));
+    const scope = arrayEntries("tests/unit/docs-examples.test.ts", "PROOF_SCOPE");
     const files = changeTests();
     expect(files).toContain("tests/unit/docs-examples.test.ts");
     expect(files).toContain("tests/unit/testing-explore-rr2.test.ts");
-    for (const file of files) expect(scope, file).toContain(`"${file}"`);
+    for (const file of files) expect(scope, file).toContain(file);
   });
 
   it("FSM-35 AC19: GUARDED_FILES of the word guard names each test file of the change", () => {
-    const text = readFileSync(join(ROOT, "tests/unit/general-purpose-words.test.ts"), "utf8");
-    const files = changeTests().filter((f) => f !== "tests/unit/docs-examples.test.ts");
+    const guarded = arrayEntries("tests/unit/general-purpose-words.test.ts", "GUARDED_FILES");
+    const files = changeTests();
     expect(files).toContain("tests/unit/testing-explore-rr1.test.ts");
-    for (const file of files) expect(text, file).toContain(`"${file}"`);
+    for (const file of files) expect(guarded, file).toContain(file);
   });
 });
 
@@ -79,13 +96,14 @@ describe("FSM-35 R9: each issue kind that has a trace by contract carries one th
     const machine = defineMachine({
       name: "kinds",
       context: context<{ n: number }>(),
-      events: { GO: null, LOOP: null, BAD: null, END: null },
+      events: { GO: null, LOOP: null, BAD: null, END: null, FIN: null },
       initial: "A",
       terminal: ["E"],
       transitions: {
         A: {
           GO: [{ to: "B" }],
           LOOP: [{ to: "C" }],
+          FIN: [{ to: "E" }],
           BAD: [
             {
               to: "E",
@@ -108,15 +126,36 @@ describe("FSM-35 R9: each issue kind that has a trace by contract carries one th
     for (const kind of ["DEADLOCK", "CANNOT_FINISH", "FAULT", "INVARIANT"]) {
       expect(kinds, kind).toContain(kind);
     }
+    // The shortest number of steps from A to each state an issue can name.
+    const depth: Record<string, number> = { B: 1, C: 1 };
+    let checked = 0;
     for (const issue of result.issues) {
       if (issue.kind === "RULE_NEVER_FIRED" || issue.kind === "STATE_NEVER_REACHED") continue;
       expect(Object.hasOwn(issue, "trace"), issue.kind).toBe(true);
-      const trace = (issue as { trace: { start: unknown; entries: unknown } }).trace;
+      const trace = (issue as { trace: { start: unknown; entries: readonly unknown[] } }).trace;
+      expect(trace.entries.length, issue.kind).toBeGreaterThan(0);
       const r = replay(machine as never, trace.start as never, trace.entries as never) as {
+        ok: boolean;
+        at?: number;
         state: string;
+        failure?: { reason: string; rule?: string };
       };
-      if (Object.hasOwn(issue, "state")) expect(r.state).toBe((issue as { state: string }).state);
+      if (issue.kind === "FAULT") {
+        // A fault trace ends with the step that faults: one step, BAD from A.
+        expect(trace.entries.length).toBe(1);
+        expect(r.ok).toBe(false);
+        expect(r.at).toBe(0);
+        expect(r.failure?.reason).toBe(issue.reason);
+        expect(r.failure?.rule).toBe(issue.rule);
+      } else {
+        const state = (issue as { state: string }).state;
+        expect(trace.entries.length, `${issue.kind} ${state}`).toBe(depth[state]);
+        expect(r.ok, `${issue.kind} ${state}`).toBe(true);
+        expect(r.state).toBe(state);
+      }
+      checked++;
     }
+    expect(checked).toBeGreaterThanOrEqual(4);
   });
 });
 
@@ -167,11 +206,17 @@ describe("FSM-35 R17: each row of the fixed sample is a row the core was compare
     }
     for (const row of [
       "a success on an own cell",
+      "a success on a shared cell",
       "NO_TRANSITION",
       "GUARD_BLOCKED with every guard false",
       "GUARD_FAULT before an unguarded fallback",
       "UPDATE_FAULT",
       "MISSING_PAYLOAD",
+      "a success with two effects in order",
+      "GUARD_BLOCKED on a shared cell",
+      "GUARD_FAULT on a shared cell",
+      "UPDATE_FAULT on a shared cell",
+      "MISSING_PAYLOAD on a shared cell",
     ]) {
       expect([...compared], row).toContain(row);
     }
