@@ -1,0 +1,776 @@
+import { InvalidMachineDefinitionError } from "../core/errors.js";
+import type {
+  AnyMachine,
+  EventPayloadTag,
+  IntersectEventPayloads,
+  MachineCtx,
+  MachineEvent,
+  MachineEventsMap,
+  MachineState,
+  TransitionResult,
+} from "../core/types.js";
+import { unwrapDefinedMachine } from "../core/verify-internal.js";
+import type { ReplayEntry } from "../flow/replay.js";
+
+const freeze = Object.freeze;
+const hasOwn = Object.hasOwn;
+const ownKeys = Reflect.ownKeys;
+const getProto = Object.getPrototypeOf;
+const isArray = Array.isArray;
+const OBJECT_PROTO = Object.prototype;
+const ARRAY_PROTO = Array.prototype;
+const isSafeInteger = Number.isSafeInteger;
+/** An own property descriptor with no prototype: `value` and `get` are read from it alone. */
+const gpd = (o: unknown, k: PropertyKey): PropertyDescriptor | undefined => {
+  const d = Object.getOwnPropertyDescriptor(o as object, k);
+  return d && Object.setPrototypeOf(d, null);
+};
+
+/** The default of `maxConfigurations`. */
+const DEFAULT_MAX_CONFIGURATIONS = 10_000;
+
+/** A configuration: a state and a context. */
+export interface ExplorePoint<M extends AnyMachine> {
+  readonly state: MachineState<M>;
+  readonly ctx: MachineCtx<M>;
+}
+
+/** The events of a machine that are declared with `payload()`. */
+type PayloadEvent<M extends AnyMachine> = {
+  [E in MachineEvent<M>]: [EventPayloadTag<MachineEventsMap<M>, E>] extends ["none"] ? never : E;
+}[MachineEvent<M>];
+
+/** One list of payload samples per event declared with `payload()`. Other events take no key. */
+export type PayloadDomain<M extends AnyMachine> = {
+  readonly [E in PayloadEvent<M>]: readonly IntersectEventPayloads<MachineEventsMap<M>, E>[];
+};
+
+/** The rule ids and states that may stay unused or stuck in this domain. */
+export interface ExploreAllow<M extends AnyMachine> {
+  readonly unfiredRules?: readonly string[] | undefined;
+  readonly deadlocks?: readonly MachineState<M>[] | undefined;
+  readonly unreachedStates?: readonly MachineState<M>[] | undefined;
+}
+
+/** The domain of one exploration: where it starts, which inputs it tries, and its limits. */
+export type ExploreOptions<M extends AnyMachine> = {
+  /** One or more start points. `state` defaults to `machine.initial`. Add stored rows here. */
+  readonly start: readonly { readonly state?: MachineState<M>; readonly ctx: MachineCtx<M> }[];
+  /** Named rules that each visited configuration must keep. */
+  readonly invariants?: Readonly<Record<string, (point: ExplorePoint<M>) => boolean>> | undefined;
+  /** Stop adding configurations at this number. Default 10,000. */
+  readonly maxConfigurations?: number | undefined;
+  /** Stop adding configurations past this trace length. No default. */
+  readonly maxDepth?: number | undefined;
+  /** Replaces the context in the visit key. The result then has `exact: false`. */
+  readonly abstract?: ((point: ExplorePoint<M>) => unknown) | undefined;
+  readonly allow?: ExploreAllow<M> | undefined;
+} & ([PayloadEvent<M>] extends [never]
+  ? { readonly payloads?: Readonly<Record<string, never>> | undefined }
+  : { readonly payloads: PayloadDomain<M> });
+
+/** A start point and the entries from it: `replay(machine, start, entries)` reproduces an issue. */
+export interface ExploreTrace<M extends AnyMachine> {
+  readonly start: ExplorePoint<M>;
+  readonly entries: readonly ReplayEntry<M>[];
+}
+
+/** One defect or one gap of an exploration. */
+export type ExploreIssue<M extends AnyMachine> =
+  | {
+      readonly kind: "DEADLOCK";
+      readonly state: MachineState<M>;
+      readonly ctx: MachineCtx<M>;
+      /** The rules whose guards refused this configuration. */
+      readonly refused: readonly string[];
+      readonly trace: ExploreTrace<M>;
+    }
+  | {
+      readonly kind: "CANNOT_FINISH";
+      readonly state: MachineState<M>;
+      readonly ctx: MachineCtx<M>;
+      readonly trace: ExploreTrace<M>;
+    }
+  | {
+      readonly kind: "INVARIANT";
+      readonly name: string;
+      readonly state: MachineState<M>;
+      readonly ctx: MachineCtx<M>;
+      /** What the invariant threw, or a `TypeError` when it returned a value that is not a boolean. */
+      readonly cause?: unknown;
+      readonly trace: ExploreTrace<M>;
+    }
+  | {
+      readonly kind: "FAULT";
+      readonly reason: "GUARD_FAULT" | "UPDATE_FAULT";
+      readonly rule: string;
+      readonly cause: unknown;
+      readonly trace: ExploreTrace<M>;
+    }
+  | { readonly kind: "UNSTABLE"; readonly rule: string; readonly trace: ExploreTrace<M> }
+  | { readonly kind: "CONTEXT_NOT_PLAIN"; readonly path: string; readonly trace: ExploreTrace<M> }
+  | { readonly kind: "RULE_NEVER_FIRED"; readonly rule: string }
+  | { readonly kind: "STATE_NEVER_REACHED"; readonly state: MachineState<M> };
+
+/** The result of one exploration. */
+export interface Exploration<M extends AnyMachine> {
+  /** "complete": every reachable configuration of this domain was visited. "bounded": a limit stopped the search. */
+  readonly coverage: "complete" | "bounded";
+  /** False when `abstract` was supplied. */
+  readonly exact: boolean;
+  readonly configurations: number;
+  readonly probes: number;
+  /** The greatest trace length of a visited configuration. */
+  readonly depth: number;
+  /** Real in both coverage modes. An empty list shows absence only when coverage is complete. */
+  readonly issues: readonly ExploreIssue<M>[];
+}
+
+type Input = { readonly event: string; readonly payload?: unknown };
+type Probe = (
+  state: string,
+  event: string,
+  ctx: unknown,
+  payload: unknown,
+) => TransitionResult<string, string, string, unknown>;
+
+const isPlainObject = (v: unknown): v is object => {
+  if (v === null || typeof v !== "object") return false;
+  const proto: unknown = getProto(v);
+  return proto === OBJECT_PROTO || proto === null;
+};
+
+const fail = (detail: string): never => {
+  throw new TypeError(`exploreMachine: ${detail}`);
+};
+
+/** An own data property, or undefined. A getter is refused. */
+const field = (obj: object, key: string, where: string): unknown => {
+  const d = gpd(obj, key);
+  if (!d) return undefined;
+  if (!("value" in d)) fail(`${where}${key} must be a data property, not a getter`);
+  return d.value;
+};
+
+/** Refuses an object that is not plain, or that has a key outside `allowed`. */
+const objectOf = (v: unknown, allowed: readonly string[] | null, where: string): object => {
+  const label = where.endsWith(".") ? where.slice(0, -1) : where || "options";
+  if (!isPlainObject(v)) return fail(`${label} must be a plain object`);
+  for (const key of ownKeys(v)) {
+    if (typeof key !== "string") return fail(`${label} has a symbol key`);
+    if (allowed !== null && !allowed.includes(key)) {
+      return fail(`unknown option "${where}${key}"`);
+    }
+  }
+  return v;
+};
+
+/** The items of an array, each read as an own data property. */
+const listOf = (v: unknown, where: string): unknown[] => {
+  if (!isArray(v)) return fail(`${where} must be an array`);
+  const n: unknown = gpd(v, "length")?.value;
+  if (!isSafeInteger(n) || (n as number) < 0) return fail(`${where} must be an array`);
+  const out: unknown[] = [];
+  for (let i = 0; i < (n as number); i++) {
+    const d = gpd(v, i);
+    if (!d || !("value" in d)) return fail(`${where}[${i}] must be a data item`);
+    out.push(d.value);
+  }
+  return out;
+};
+
+const IDENT = /^[A-Za-z_$][\w$]*$/;
+const childPath = (path: string, key: string): string =>
+  IDENT.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+
+/**
+ * Writes the canonical form of plain data to `out`, or returns the path of the first value that is
+ * not plain data. Object keys are sorted, `-0` stays apart from `0`, and a repeated value that is
+ * not a cycle is plain.
+ */
+const encodeInto = (v: unknown, path: string, out: string[], open: Set<object>): string | null => {
+  switch (typeof v) {
+    case "string":
+      out.push(JSON.stringify(v));
+      return null;
+    case "number":
+      if (!Number.isFinite(v)) return path;
+      out.push(Object.is(v, -0) ? "-0" : String(v));
+      return null;
+    case "boolean":
+      out.push(v ? "t" : "f");
+      return null;
+    case "object": {
+      if (v === null) {
+        out.push("n");
+        return null;
+      }
+      if (open.has(v)) return path;
+      open.add(v);
+      const keys = ownKeys(v);
+      if (isArray(v)) {
+        if (getProto(v) !== ARRAY_PROTO) return path;
+        const n: unknown = gpd(v, "length")?.value;
+        if (!isSafeInteger(n) || keys.length !== (n as number) + 1) {
+          for (let i = 0; i < (n as number); i++) if (!gpd(v, i)) return `${path}[${i}]`;
+          return path;
+        }
+        out.push("[");
+        for (let i = 0; i < (n as number); i++) {
+          const d = gpd(v, i);
+          const at = `${path}[${i}]`;
+          if (!d || !("value" in d) || !d.enumerable) return at;
+          if (i > 0) out.push(",");
+          const bad = encodeInto(d.value, at, out, open);
+          if (bad !== null) return bad;
+        }
+        out.push("]");
+      } else {
+        const proto: unknown = getProto(v);
+        if (proto !== OBJECT_PROTO && proto !== null) return path;
+        const names: string[] = [];
+        for (const key of keys) {
+          if (typeof key !== "string") return path;
+          names.push(key);
+        }
+        names.sort();
+        out.push("{");
+        for (let i = 0; i < names.length; i++) {
+          const key = names[i] as string;
+          const d = gpd(v, key);
+          const at = childPath(path, key);
+          if (!d || !("value" in d) || !d.enumerable) return at;
+          if (i > 0) out.push(",");
+          out.push(JSON.stringify(key), ":");
+          const bad = encodeInto(d.value, at, out, open);
+          if (bad !== null) return bad;
+        }
+        out.push("}");
+      }
+      open.delete(v);
+      return null;
+    }
+    default:
+      return path;
+  }
+};
+
+/** The canonical form of plain data, or `{ path }` of the first value that is not plain data. */
+const encode = (v: unknown, path: string): string | { readonly path: string } => {
+  const out: string[] = [];
+  const bad = encodeInto(v, path, out, new Set());
+  return bad === null ? out.join("") : { path: bad };
+};
+
+const ignore = () => {};
+
+/** A frozen replay entry with no prototype, so no inherited `payload` can reach `replay`. */
+const entryOf = (event: string, withPayload: boolean, payload: unknown): Input => {
+  const entry: { event: string; payload?: unknown } = Object.create(null);
+  entry.event = event;
+  if (withPayload) entry.payload = payload;
+  return freeze(entry);
+};
+
+/** The canonical form of a value, or null when it is not plain data. */
+const formOf = (v: unknown): string | null => {
+  const k = encode(v, "");
+  return typeof k === "string" ? k : null;
+};
+
+/** A value in its canonical form, or `[not plain data]`. Runs no code of the value's. */
+export const formatPayload = (v: unknown): string => {
+  const k = encode(v, "");
+  return typeof k === "string" ? k : "[not plain data]";
+};
+
+/**
+ * Explores every configuration that the domain reaches: from each start point, it tries each event
+ * with no payload and each payload sample, through the machine's own `transition`, breadth first.
+ * It names each deadlock, each configuration that cannot reach a terminal state, each guard or
+ * update fault, each broken invariant, each unstable guard or update, each context that is not
+ * plain data, and, when the search is complete, each rule that never fired and each state never
+ * reached. Each issue with a trace carries the shortest one. The result holds for the supplied
+ * start points and payloads, and for no others.
+ *
+ * Runs only guards, updates, invariants and `abstract`: no effect handler, no `correlate`, no
+ * logger and no clock.
+ *
+ * @throws TypeError when the machine was not made by `defineMachine`, or an option is malformed.
+ * @throws RangeError when `maxConfigurations` or `maxDepth` is out of range.
+ */
+export function exploreMachine<M extends AnyMachine>(
+  machine: M,
+  options: ExploreOptions<NoInfer<M>>,
+): Exploration<M> {
+  return explore(machine, options).exploration;
+}
+
+/** What left a configuration out of a search, for the message of `verifyMachine`. */
+export interface ExploreBounds {
+  /** The configuration limit left one out, and the developer did not set it. */
+  readonly defaultLimit: number | undefined;
+}
+
+/** The exploration, and what bounded it. */
+export function explore<M extends AnyMachine>(
+  machine: M,
+  options: ExploreOptions<NoInfer<M>>,
+): { readonly exploration: Exploration<M>; readonly bounds: ExploreBounds } {
+  type State = MachineState<M>;
+  type Ctx = MachineCtx<M>;
+  type Issue = ExploreIssue<M>;
+  type Trace = ExploreTrace<M>;
+
+  const bundle = unwrapDefinedMachine(
+    machine,
+    (name) =>
+      new InvalidMachineDefinitionError(
+        name,
+        "exploreMachine requires a machine created by defineMachine",
+      ),
+  );
+  const { states, events, declaredStates, internal } = bundle;
+  const terminalSet = new Set<string>(bundle.terminal);
+  const ruleFrom = new Map<string, string>();
+  for (const edge of internal.edges)
+    if (!ruleFrom.has(edge.rule)) ruleFrom.set(edge.rule, edge.from);
+
+  // 1. Read every option before any guard runs.
+  const opts = objectOf(options, OPTION_KEYS, "");
+  const rawStart = field(opts, "start", "");
+  if (rawStart === undefined) fail("start needs at least one start point");
+  const startItems = listOf(rawStart, "start");
+  if (startItems.length === 0) fail("start needs at least one start point");
+  const starts: ExplorePoint<M>[] = startItems.map((item, i) => {
+    const o = objectOf(item, ["state", "ctx"], `start[${i}].`);
+    if (!hasOwn(o, "ctx")) fail(`start[${i}] needs a ctx`);
+    const state = hasOwn(o, "state") ? field(o, "state", `start[${i}].`) : bundle.initial;
+    if (typeof state !== "string" || !declaredStates.has(state)) {
+      fail(`start[${i}].state "${String(state)}" is not a state of the machine`);
+    }
+    return freeze({ state: state as State, ctx: field(o, "ctx", `start[${i}].`) as Ctx });
+  });
+
+  const eventNames: readonly string[] = events;
+  const payloadEvents: readonly string[] = events.filter((e) => internal.hasPayload(e));
+  const rawPayloads = field(opts, "payloads", "");
+  const samples = new Map<string, unknown[]>();
+  if (rawPayloads !== undefined) {
+    const p = objectOf(rawPayloads, null, "payloads.");
+    for (const key of ownKeys(p) as string[]) {
+      if (!payloadEvents.includes(key)) {
+        fail(
+          eventNames.includes(key)
+            ? `payloads names "${key}", which takes no payload`
+            : `payloads names "${key}", which the machine does not declare`,
+        );
+      }
+      const list = listOf(field(p, key, "payloads."), `payloads.${key}`);
+      if (list.some((v) => v === undefined)) fail(`payloads.${key} holds undefined`);
+      samples.set(key, list);
+    }
+  }
+  for (const event of payloadEvents) {
+    if (!samples.get(event)?.length) fail(`payloads needs at least one sample for "${event}"`);
+  }
+
+  const invariantList: Array<[string, (point: ExplorePoint<M>) => unknown]> = [];
+  const rawInvariants = field(opts, "invariants", "");
+  if (rawInvariants !== undefined) {
+    const inv = objectOf(rawInvariants, null, "invariants.");
+    for (const name of ownKeys(inv) as string[]) {
+      const fn = field(inv, name, "invariants.");
+      if (typeof fn !== "function") fail(`invariants.${name} must be a function`);
+      invariantList.push([name, fn as (point: ExplorePoint<M>) => unknown]);
+    }
+  }
+
+  const rawMax = field(opts, "maxConfigurations", "");
+  const maxConfigurations = rawMax === undefined ? DEFAULT_MAX_CONFIGURATIONS : rawMax;
+  if (!isSafeInteger(maxConfigurations) || (maxConfigurations as number) < 1) {
+    throw new RangeError("exploreMachine: maxConfigurations must be a safe integer of 1 or more");
+  }
+  const maxDepth = field(opts, "maxDepth", "");
+  if (maxDepth !== undefined && (!isSafeInteger(maxDepth) || (maxDepth as number) < 0)) {
+    throw new RangeError("exploreMachine: maxDepth must be a safe integer of 0 or more");
+  }
+  const abstract = field(opts, "abstract", "");
+  if (abstract !== undefined && typeof abstract !== "function") fail("abstract must be a function");
+
+  const allowRules = new Set<string>();
+  const allowDeadlocks = new Set<string>();
+  const allowUnreached = new Set<string>();
+  const rawAllow = field(opts, "allow", "");
+  if (rawAllow !== undefined) {
+    const a = objectOf(rawAllow, ["unfiredRules", "deadlocks", "unreachedStates"], "allow.");
+    const read = (key: string, into: Set<string>, known: (v: string) => boolean, what: string) => {
+      const raw = field(a, key, "allow.");
+      if (raw === undefined) return;
+      for (const v of listOf(raw, `allow.${key}`)) {
+        if (typeof v !== "string" || !known(v)) {
+          fail(`allow.${key} names "${String(v)}", which is not ${what} of the machine`);
+        }
+        into.add(v as string);
+      }
+    };
+    read("unfiredRules", allowRules, (v) => ruleFrom.has(v), "a rule");
+    read("deadlocks", allowDeadlocks, (v) => declaredStates.has(v), "a state");
+    read("unreachedStates", allowUnreached, (v) => declaredStates.has(v), "a state");
+  }
+
+  const inputs: Input[] = [];
+  /** The canonical form of each payload when the search starts, to see a probe change one. */
+  const payloadForm: Array<string | null> = [];
+  for (const event of events) {
+    const list = samples.get(event);
+    if (list === undefined) {
+      inputs.push(entryOf(event, false, undefined));
+      payloadForm.push("");
+    } else {
+      for (const payload of list) {
+        inputs.push(entryOf(event, true, payload));
+        payloadForm.push(formOf(payload));
+      }
+    }
+  }
+
+  // 2. Breadth-first search. Each configuration is one slot of the parallel arrays below.
+  const probe = machine.transition as Probe;
+  const abstractFn = abstract as ((point: ExplorePoint<M>) => unknown) | undefined;
+  const slotState: string[] = [];
+  const slotCtx: unknown[] = [];
+  const parent: number[] = [];
+  const via: number[] = [];
+  const depthOf: number[] = [];
+  const startOf: number[] = [];
+  const preds: number[][] = [];
+  const index = new Map<string, number>();
+  const issues: Issue[] = [];
+  const fired = new Set<string>();
+  const checked = new Set<string>();
+  const reached = new Set<string>();
+  const stuck = new Set<number>();
+  const ends: number[] = [];
+  const reportedFaults = new Set<string>();
+  const reportedPaths = new Set<string>();
+  const reportedInvariants = new Set<string>();
+  let probes = 0;
+  let depth = 0;
+  let bounded = false;
+  let defaultLimitHit = false;
+  const limitHit = () => {
+    bounded = true;
+    if (rawMax === undefined) defaultLimitHit = true;
+  };
+
+  /** The shortest trace to a slot, and the input tried there when `extra` is given. */
+  const traceOf = (slot: number, extra?: number): Trace => {
+    const entries: Input[] = extra === undefined ? [] : [inputs[extra] as Input];
+    let s = slot;
+    for (; (parent[s] as number) !== -1; s = parent[s] as number)
+      entries.push(inputs[via[s] as number] as Input);
+    entries.reverse();
+    return freeze({
+      start: starts[startOf[slot] as number] as ExplorePoint<M>,
+      entries: freeze(entries) as unknown as readonly ReplayEntry<M>[],
+    });
+  };
+
+  const keyOf = (state: string, ctx: unknown): string | { readonly path: string } => {
+    const head = JSON.stringify(state);
+    const k = encode(ctx, "ctx");
+    if (typeof k !== "string" || abstractFn === undefined) {
+      return typeof k === "string" ? head + k : k;
+    }
+    let value: unknown;
+    try {
+      value = abstractFn(freeze({ state: state as State, ctx: ctx as Ctx }));
+      // A promise is not plain data: mark it handled, so its rejection cannot end the process.
+      if (value instanceof Promise) Promise.prototype.then.call(value, undefined, ignore);
+    } catch (cause) {
+      throw new TypeError("exploreMachine: abstract threw", { cause });
+    }
+    const a = encode(value, "abstract");
+    return typeof a === "string" ? head + a : a;
+  };
+
+  const notPlain = (path: string, trace: () => Trace) => {
+    // The configuration is left out, so the search cannot show an absence.
+    bounded = true;
+    if (reportedPaths.has(path)) return;
+    reportedPaths.add(path);
+    issues.push(freeze({ kind: "CONTEXT_NOT_PLAIN" as const, path, trace: trace() }));
+  };
+
+  const addSlot = (
+    state: string,
+    ctx: unknown,
+    key: string,
+    from: number,
+    input: number,
+    start: number,
+  ) => {
+    const slot = slotState.length;
+    slotState.push(state);
+    slotCtx.push(ctx);
+    parent.push(from);
+    via.push(input);
+    const d = from === -1 ? 0 : (depthOf[from] as number) + 1;
+    depthOf.push(d);
+    if (d > depth) depth = d;
+    startOf.push(start);
+    preds.push([]);
+    index.set(key, slot);
+    reached.add(state);
+    if (terminalSet.has(state)) ends.push(slot);
+    if (invariantList.length > 0) {
+      const point = freeze({ state: state as State, ctx: ctx as Ctx });
+      for (const [name, fn] of invariantList) {
+        const once = `${JSON.stringify(name)}${JSON.stringify(state)}`;
+        if (reportedInvariants.has(once)) continue;
+        let cause: unknown;
+        let held = false;
+        try {
+          const r = fn(point);
+          // A promise is not a boolean: mark it handled, so its rejection cannot end the process.
+          if (r instanceof Promise) Promise.prototype.then.call(r, undefined, ignore);
+          if (typeof r === "boolean") held = r;
+          else cause = new TypeError(`invariant "${name}" returned ${typeof r}, not a boolean`);
+        } catch (err) {
+          cause = err === undefined ? new TypeError(`invariant "${name}" threw undefined`) : err;
+        }
+        if (held) continue;
+        reportedInvariants.add(once);
+        const base = { kind: "INVARIANT" as const, name, state: state as State, ctx: ctx as Ctx };
+        issues.push(
+          freeze(
+            cause === undefined
+              ? { ...base, trace: traceOf(slot) }
+              : { ...base, cause, trace: traceOf(slot) },
+          ),
+        );
+      }
+    }
+    return slot;
+  };
+
+  for (let i = 0; i < starts.length; i++) {
+    const sp = starts[i] as ExplorePoint<M>;
+    const key = keyOf(sp.state, sp.ctx);
+    if (typeof key !== "string") {
+      // Each start is its own row: each one that is not plain data gets its own issue.
+      bounded = true;
+      issues.push(
+        freeze({
+          kind: "CONTEXT_NOT_PLAIN" as const,
+          path: key.path,
+          trace: freeze({ start: sp, entries: freeze([]) }),
+        }),
+      );
+      continue;
+    }
+    if (index.has(key)) continue;
+    if (slotState.length >= (maxConfigurations as number)) {
+      limitHit();
+      continue;
+    }
+    addSlot(sp.state, sp.ctx, key, -1, -1, i);
+  }
+
+  /** The outcome of a probe as one string, for the stability check. */
+  const outcomeOf = (res: TransitionResult<string, string, string, unknown>): string => {
+    if (!res.ok) {
+      const r = res as { reason: string; rule?: string; refused?: readonly string[] };
+      return `${r.reason} ${r.rule ?? ""} ${(r.refused ?? []).join(",")}`;
+    }
+    if (!hasOwn(res, "nextCtx")) return `ok ${res.to} ${res.rule}`;
+    const k = encode(res.nextCtx, "nextCtx");
+    return `ok ${res.to} ${res.rule} ${typeof k === "string" ? k : `!${k.path}`}`;
+  };
+
+  for (let head = 0; head < slotState.length; head++) {
+    const state = slotState[head] as string;
+    if (terminalSet.has(state)) continue;
+    const ctx = slotCtx[head];
+    const ctxForm = formOf(ctx);
+    let enabled = false;
+    let faulted = false;
+    const refused: string[] = [];
+    const refusedSet = new Set<string>();
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i] as Input;
+      probes++;
+      let res = probe(state, input.event, ctx, input.payload);
+      const touched: readonly string[] = res.ok
+        ? [res.rule]
+        : res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT"
+          ? [res.rule]
+          : res.reason === "GUARD_BLOCKED"
+            ? res.refused
+            : [];
+      // A rule has four marks: its first success, refusal, guard fault and update fault.
+      const mark = res.ok
+        ? "+"
+        : res.reason === "GUARD_BLOCKED"
+          ? "-"
+          : res.reason === "GUARD_FAULT"
+            ? "g"
+            : "u";
+      if (touched.some((r) => !checked.has(mark + r))) {
+        for (const r of touched) checked.add(mark + r);
+        const ctxAfter = formOf(ctx);
+        const payloadAfter = input.payload === undefined ? "" : formOf(input.payload);
+        const again = probe(state, input.event, ctx, input.payload);
+        // A context or a payload that a probe changed is a guard or an update that is not pure.
+        const moved =
+          ctxAfter !== ctxForm ||
+          formOf(ctx) !== ctxAfter ||
+          payloadAfter !== payloadForm[i] ||
+          (input.payload !== undefined && formOf(input.payload) !== payloadAfter);
+        if (moved || outcomeOf(res) !== outcomeOf(again)) {
+          issues.push(
+            freeze({
+              kind: "UNSTABLE" as const,
+              rule: touched[0] as string,
+              trace: traceOf(head, i),
+            }),
+          );
+          // Go on with the first outcome: later probes of this rule run one time. A guard that
+          // changes its answer can hide a configuration, so the search cannot show an absence.
+          bounded = true;
+        }
+        if (moved) res = probe(state, input.event, ctx, input.payload);
+      }
+      if (res.ok) {
+        enabled = true;
+        fired.add(res.rule);
+        const next = hasOwn(res, "nextCtx") ? res.nextCtx : ctx;
+        const key = keyOf(res.to, next);
+        if (typeof key !== "string") {
+          notPlain(key.path, () => traceOf(head, i));
+          continue;
+        }
+        let child = index.get(key);
+        if (child === undefined) {
+          if (maxDepth !== undefined && (depthOf[head] as number) + 1 > (maxDepth as number)) {
+            bounded = true;
+            continue;
+          }
+          if (slotState.length >= (maxConfigurations as number)) {
+            limitHit();
+            continue;
+          }
+          child = addSlot(res.to, next, key, head, i, startOf[head] as number);
+        }
+        (preds[child] as number[]).push(head);
+      } else if (res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT") {
+        faulted = true;
+        if (!reportedFaults.has(res.rule)) {
+          reportedFaults.add(res.rule);
+          issues.push(
+            freeze({
+              kind: "FAULT" as const,
+              reason: res.reason,
+              rule: res.rule,
+              cause: res.cause,
+              trace: traceOf(head, i),
+            }),
+          );
+        }
+      } else if (res.reason === "GUARD_BLOCKED") {
+        for (const r of res.refused) {
+          if (refusedSet.has(r)) continue;
+          refusedSet.add(r);
+          refused.push(r);
+        }
+      }
+    }
+    if (enabled) continue;
+    stuck.add(head);
+    if (faulted) continue;
+    if (allowDeadlocks.has(state)) {
+      ends.push(head);
+      continue;
+    }
+    issues.push(
+      freeze({
+        kind: "DEADLOCK" as const,
+        state: state as State,
+        ctx: ctx as Ctx,
+        refused: freeze(refused),
+        trace: traceOf(head),
+      }),
+    );
+  }
+
+  // 3. Checks of absence: only a complete and exact search can show them.
+  if (!bounded && abstractFn === undefined) {
+    if (terminalSet.size > 0) {
+      const canFinish = new Uint8Array(slotState.length);
+      const queue = [...ends];
+      for (const s of queue) canFinish[s] = 1;
+      for (let q = 0; q < queue.length; q++) {
+        for (const p of preds[queue[q] as number] as number[]) {
+          if (canFinish[p] === 0) {
+            canFinish[p] = 1;
+            queue.push(p);
+          }
+        }
+      }
+      const shown = new Set<string>();
+      for (let s = 0; s < slotState.length; s++) {
+        const state = slotState[s] as string;
+        if (canFinish[s] === 1 || stuck.has(s) || shown.has(state)) continue;
+        shown.add(state);
+        issues.push(
+          freeze({
+            kind: "CANNOT_FINISH" as const,
+            state: state as State,
+            ctx: slotCtx[s] as Ctx,
+            trace: traceOf(s),
+          }),
+        );
+      }
+    }
+    for (const [rule, from] of ruleFrom) {
+      // A rule that faulted has its FAULT: one defect gives one issue.
+      if (
+        reached.has(from) &&
+        !fired.has(rule) &&
+        !reportedFaults.has(rule) &&
+        !allowRules.has(rule)
+      ) {
+        issues.push(freeze({ kind: "RULE_NEVER_FIRED" as const, rule }));
+      }
+    }
+    for (const state of states) {
+      if (!reached.has(state) && !allowUnreached.has(state)) {
+        issues.push(freeze({ kind: "STATE_NEVER_REACHED" as const, state: state as State }));
+      }
+    }
+  }
+
+  const exploration: Exploration<M> = freeze({
+    coverage: bounded ? ("bounded" as const) : ("complete" as const),
+    exact: abstractFn === undefined,
+    configurations: slotState.length,
+    probes,
+    depth,
+    issues: freeze(issues),
+  });
+  return freeze({
+    exploration,
+    bounds: freeze({ defaultLimit: defaultLimitHit ? DEFAULT_MAX_CONFIGURATIONS : undefined }),
+  });
+}
+
+const OPTION_KEYS: readonly string[] = [
+  "start",
+  "payloads",
+  "invariants",
+  "maxConfigurations",
+  "maxDepth",
+  "abstract",
+  "allow",
+];

@@ -155,6 +155,18 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(K3_RE.test("lint-staged")).toBe(false);
   });
 
+  it("FSM-35 AC23: fast-check is a devDependency only, and there is no runtime dependency", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
+      string,
+      Record<string, string> | undefined
+    >;
+    expect(pkg.dependencies).toBeUndefined();
+    expect(pkg.devDependencies?.["fast-check"]).toMatch(/^\d+\.\d+\.\d+$/);
+    for (const field of ["peerDependencies", "optionalDependencies"]) {
+      expect(Object.keys(pkg[field] ?? {}), field).not.toContain("fast-check");
+    }
+  });
+
   it("FSM-27 AC20: dependencies is empty, and no dependency list names a host package", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
       string,
@@ -349,6 +361,17 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       },
       "testing/index": {
         CorrelatedMachinesOptions: ["exclude", "include", "rootDir"],
+        // FSM-35: the explore options and the one new field of verifyMachine.
+        ExploreOptions: [
+          "abstract",
+          "allow",
+          "invariants",
+          "maxConfigurations",
+          "maxDepth",
+          "payloads",
+          "start",
+        ],
+        VerifyAndExploreOptions: ["allowUnreachable", "explore"],
         VerifyMachineOptions: ["allowUnreachable"],
       },
       "mermaid/index": { MermaidOptions: ["direction"] },
@@ -451,6 +474,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         "MachineVerificationError",
         "analyzeMachine",
         "assertCorrelatedMachines",
+        "exploreMachine",
         "lexTypeScriptNonCode",
         "scanCorrelatedMachines",
         "scanCorrelatedMachinesInSource",

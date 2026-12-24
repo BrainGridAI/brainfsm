@@ -126,6 +126,7 @@ export const SAFE_DIRECT_BRAINFSM_NAMESPACE_MEMBERS: ReadonlySet<string> = new S
   "MAX_RUNNER_ATTEMPTS",
   "verifyMachine",
   "analyzeMachine",
+  "exploreMachine",
   "lexTypeScriptNonCode",
   "scanCorrelatedMachines",
   "scanCorrelatedMachinesInSource",

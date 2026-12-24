@@ -10,6 +10,14 @@ import type {
   MachineState,
 } from "../core/types.js";
 import { unwrapDefinedMachine } from "../core/verify-internal.js";
+import {
+  type Exploration,
+  type ExploreIssue,
+  type ExploreOptions,
+  type ExploreTrace,
+  explore,
+  formatPayload,
+} from "./explore.js";
 
 const freeze = Object.freeze;
 
@@ -223,13 +231,121 @@ export function analyzeMachine<M extends AnyMachine>(
   });
 }
 
+/** The options of `verifyMachine` with an exploration of sample inputs. */
+export interface VerifyAndExploreOptions<M extends AnyMachine>
+  extends VerifyMachineOptions<MachineState<M>> {
+  readonly explore: ExploreOptions<M>;
+}
+
+/** A name in double quotes, with any control character escaped. */
+const q = (name: unknown): string => JSON.stringify(String(name));
+
+/** A name as it is, or as a JSON string when it holds a control character, so it stays on one line. */
+const nameOf = (name: unknown): string => {
+  const text = String(name);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+  return /[\u0000-\u001f\u007f]/.test(text) ? JSON.stringify(text) : text;
+};
+
+/** One line per entry of a trace, numbered from 1, under the start point. */
+const traceLines = (trace: ExploreTrace<AnyMachine>): string[] => {
+  const lines = [`   start: ${nameOf(trace.start.state)} ${formatPayload(trace.start.ctx)}`];
+  trace.entries.forEach((entry, i) => {
+    const e = entry as { readonly event: string; readonly payload?: unknown };
+    lines.push(
+      `   ${i + 1}. ${nameOf(e.event)}${Object.hasOwn(e, "payload") ? ` ${formatPayload(e.payload)}` : ""}`,
+    );
+  });
+  return lines;
+};
+
+/** The message line of one issue, then its trace lines. */
+const issueLines = (issue: ExploreIssue<AnyMachine>): string[] => {
+  switch (issue.kind) {
+    case "DEADLOCK":
+      return [
+        `DEADLOCK in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no input of the domain is accepted (refused: ${issue.refused.map(nameOf).join(", ") || "none"})`,
+        ...traceLines(issue.trace),
+      ];
+    case "CANNOT_FINISH":
+      return [
+        `CANNOT_FINISH in ${q(issue.state)} with ${formatPayload(issue.ctx)}: no sequence of the domain reaches a terminal state`,
+        ...traceLines(issue.trace),
+      ];
+    case "INVARIANT":
+      return [
+        `INVARIANT ${q(issue.name)} does not hold in ${q(issue.state)} with ${formatPayload(issue.ctx)}`,
+        ...traceLines(issue.trace),
+      ];
+    case "FAULT":
+      return [`FAULT ${issue.reason} on rule ${q(issue.rule)}`, ...traceLines(issue.trace)];
+    case "UNSTABLE":
+      return [
+        `UNSTABLE rule ${q(issue.rule)}: the same input gave two different results`,
+        ...traceLines(issue.trace),
+      ];
+    case "CONTEXT_NOT_PLAIN":
+      return [`CONTEXT_NOT_PLAIN at ${issue.path}`, ...traceLines(issue.trace)];
+    case "RULE_NEVER_FIRED":
+      return [`RULE_NEVER_FIRED ${q(issue.rule)}: no sample input takes this rule`];
+    case "STATE_NEVER_REACHED":
+      return [`STATE_NEVER_REACHED ${q(issue.state)}: no sample input reaches this state`];
+  }
+};
+
+/**
+ * Runs `analyzeMachine` and throws `MachineVerificationError` on a graph violation. With
+ * `explore`, it then runs `exploreMachine` over that domain and also throws on each issue, and on
+ * a search that the default `maxConfigurations` stopped.
+ */
+export function verifyMachine<M extends AnyMachine>(
+  machine: M,
+  options: VerifyAndExploreOptions<NoInfer<M>>,
+): MachineAnalysis<MachineState<M>, MachineEvent<M>> & { readonly exploration: Exploration<M> };
 export function verifyMachine<M extends AnyMachine>(
   machine: M,
   options?: VerifyMachineOptions<MachineState<M>>,
+): MachineAnalysis<MachineState<M>, MachineEvent<M>>;
+export function verifyMachine<M extends AnyMachine>(
+  machine: M,
+  options?: VerifyMachineOptions<MachineState<M>> & {
+    readonly explore?: ExploreOptions<NoInfer<M>> | undefined;
+  },
 ): MachineAnalysis<MachineState<M>, MachineEvent<M>> {
   const analysis = analyzeMachine(machine, options);
-  if (analysis.violations.length > 0) {
-    throw new MachineVerificationError(analysis.machineName, analysis.violations);
+  let domain: ExploreOptions<NoInfer<M>> | undefined;
+  if (options !== undefined) {
+    const d = Object.getOwnPropertyDescriptor(options, "explore");
+    if (d && !("value" in d)) {
+      throw new TypeError("verifyMachine: explore must be a data property, not a getter");
+    }
+    domain = d?.value as ExploreOptions<NoInfer<M>> | undefined;
   }
-  return analysis;
+  if (domain === undefined) {
+    if (analysis.violations.length > 0) {
+      throw new MachineVerificationError(analysis.machineName, analysis.violations);
+    }
+    return analysis;
+  }
+  const { exploration, bounds } = explore(machine, domain);
+  const lines = [
+    ...analysis.violations.map((v) => v.message),
+    ...exploration.issues.flatMap((issue) => issueLines(issue as ExploreIssue<AnyMachine>)),
+  ];
+  if (bounds.defaultLimit !== undefined) {
+    lines.push(
+      `the search stopped at the default maxConfigurations ${bounds.defaultLimit}: set maxConfigurations or narrow the domain`,
+    );
+  }
+  if (lines.length > 0) {
+    const err = new MachineVerificationError(analysis.machineName, analysis.violations);
+    Object.defineProperty(err, "message", {
+      value: `[${analysis.machineName}] ${lines.join("\n")}`,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(err, "exploration", { value: exploration, enumerable: true });
+    throw err;
+  }
+  return freeze({ ...analysis, exploration });
 }
