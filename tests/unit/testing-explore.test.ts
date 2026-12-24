@@ -1546,30 +1546,6 @@ describe("FSM-35 R11: verifyMachine with explore", () => {
 });
 
 describe("FSM-35 R12: no byte is added to the core", () => {
-  it("FSM-35 AC16: the built core and flow closures reach no file of dist/testing", () => {
-    const closure = (entry: string): string[] => {
-      const seen = new Set<string>();
-      const walk = (file: string) => {
-        if (seen.has(file)) return;
-        seen.add(file);
-        const text = readFileSync(join(ROOT, file), "utf8");
-        for (const m of text.matchAll(/(?:from|import)\s*\(?\s*"(\.[^"]+)"/g)) {
-          walk(join(file, "..", m[1] as string));
-        }
-      };
-      walk(entry);
-      return [...seen];
-    };
-    for (const entry of ["dist/index.mjs", "dist/flow/index.mjs"]) {
-      const files = closure(entry);
-      expect(files.length, entry).toBeGreaterThan(1);
-      expect(
-        files.filter((f) => f.startsWith("dist/testing")),
-        entry,
-      ).toEqual([]);
-    }
-  });
-
   it("FSM-35 AC16: the explorer imports no node: module and no Node builtin", () => {
     const file = join(ROOT, "src", "testing", "explore.ts");
     const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ES2022, true);

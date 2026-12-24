@@ -1,6 +1,8 @@
 /**
  * FSM-35 AC15: the built package explores the guarded copy, from ESM and from CommonJS.
+ * FSM-35 AC16: the built core and flow closures reach no file of dist/testing.
  */
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -128,5 +130,31 @@ describe("FSM-35 R12: the built package explores the guarded copy", () => {
       testing: load("testing/index.cjs"),
       flow: load("flow/index.cjs"),
     });
+  });
+});
+
+describe("FSM-35 R12: the explorer stays out of the core and flow builds", () => {
+  it("FSM-35 AC16: the built core and flow closures reach no file of dist/testing", () => {
+    const closure = (entry: string): string[] => {
+      const seen = new Set<string>();
+      const walk = (file: string) => {
+        if (seen.has(file)) return;
+        seen.add(file);
+        const text = readFileSync(join(ROOT, file), "utf8");
+        for (const m of text.matchAll(/(?:from|import)\s*\(?\s*"(\.[^"]+)"/g)) {
+          walk(join(file, "..", m[1] as string));
+        }
+      };
+      walk(entry);
+      return [...seen];
+    };
+    for (const entry of ["dist/index.mjs", "dist/flow/index.mjs"]) {
+      const files = closure(entry);
+      expect(files.length, entry).toBeGreaterThan(1);
+      expect(
+        files.filter((f) => f.startsWith("dist/testing")),
+        entry,
+      ).toEqual([]);
+    }
   });
 });
