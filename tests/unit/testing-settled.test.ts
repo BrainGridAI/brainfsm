@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { deadlines } from "../../src/flow/index.js";
 import { defineMachine, InvalidMachineDefinitionError } from "../../src/index.js";
 import { analyzeMachine, verifyMachine } from "../../src/testing/index.js";
 
@@ -101,6 +102,57 @@ describe("FSM-39 R3: a settled state is a valid end", () => {
   it("FSM-39 AC5: a settled state keeps its edges: what it reaches stays reachable", () => {
     // TRIAL reaches PAUSED only through ACTIVE, so the edge out of ACTIVE is still followed.
     expect(analyzeMachine(plan, { settled: ["ACTIVE"] }).reachableStates).toContain("PAUSED");
+  });
+});
+
+describe("FSM-39 R3: the settled cases the owner confirmed", () => {
+  it("FSM-39 AC5: with terminal states, the end set is terminal plus settled", () => {
+    // ACTIVE and PAUSED reach only each other; ENDED is terminal. Settling PAUSED makes ACTIVE an
+    // end too (it reaches PAUSED); TRIAL already reaches ENDED.
+    const a = analyzeMachine(plan, { settled: ["PAUSED"] });
+    expect(trapsOf(a)).toEqual([]);
+    expect(trapsOf(analyzeMachine(plan, {}))).toEqual(["ACTIVE", "PAUSED"]);
+  });
+
+  it("FSM-39 AC5: with no terminal state, a state with no exit that is not settled is still a trap", () => {
+    const threeStates = defineMachine({
+      name: "threeStates",
+      events: { GO: null, STOP: null },
+      initial: "A",
+      transitions: { A: { GO: [{ to: "B" }], STOP: [{ to: "C" }] }, B: {}, C: {} },
+    });
+    expect(trapsOf(analyzeMachine(threeStates, { settled: ["B"] }))).toEqual(["C"]);
+  });
+
+  it("FSM-39 AC5: a cycle of two settled states with no path to a terminal state passes", () => {
+    expect(() => verifyMachine(plan, { settled: ["ACTIVE", "PAUSED"] })).not.toThrow();
+    expect(trapsOf(analyzeMachine(plan, { settled: ["ACTIVE", "PAUSED"] }))).toEqual([]);
+  });
+
+  it("FSM-39 AC5: the owner's example passes: A and B settled, A GO to B, END to Z, B BACK to A", () => {
+    const example = defineMachine({
+      name: "example",
+      events: { GO: null, END: null, BACK: null },
+      initial: "A",
+      terminal: ["Z"],
+      transitions: {
+        A: { GO: [{ to: "B" }], END: [{ to: "Z" }] },
+        B: { BACK: [{ to: "A" }] },
+        Z: {},
+      },
+    });
+    const a = verifyMachine(example, { settled: ["A", "B"] });
+    expect(a.violations).toEqual([]);
+    expect(a.reachableStates).toEqual(["A", "B", "Z"]);
+  });
+
+  it("FSM-39 AC5: a settled state stays non-terminal: deadlines() accepts it and refuses a terminal state", () => {
+    expect(verifyMachine(plan, { settled: ["ACTIVE"] }).violations).toEqual([]);
+    expect(plan.isTerminal("ACTIVE")).toBe(false);
+    expect(() => deadlines(plan, { ACTIVE: { after: 60_000, send: "PAUSE" } })).not.toThrow();
+    expect(() => deadlines(plan, { ENDED: { after: 60_000, send: "PAUSE" } } as never)).toThrow(
+      InvalidMachineDefinitionError,
+    );
   });
 });
 
