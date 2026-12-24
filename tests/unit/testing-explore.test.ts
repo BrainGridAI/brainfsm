@@ -385,6 +385,11 @@ describe("FSM-35 R2: each defect comes back with its kind and its shortest trace
       trace: { entries: [{ event: "OPEN" }] },
     });
     expect((fault as { cause: unknown }).cause).toBeInstanceOf(cause);
+    // The update's own error is the cause, not a replacement.
+    if (reason === "UPDATE_FAULT" && cause === Error) {
+      expect((fault as { cause: Error }).cause.message).toBe("motor");
+      expect((fault as { cause: Error }).cause.constructor).toBe(Error);
+    }
   });
 
   it('FSM-35 AC2.11: an invariant that returns "yes" is an INVARIANT with a TypeError cause', () => {
@@ -405,6 +410,35 @@ describe("FSM-35 R2: each defect comes back with its kind and its shortest trace
 
   it("FSM-35 AC2.7: a configuration that only faults has no DEADLOCK and no CANNOT_FINISH", () => {
     expect(kinds(ac2Cases.lock().issues)).toEqual(["FAULT", "STATE_NEVER_REACHED"]);
+    // With WAIT declared and no WAIT transition, the NO_TRANSITION of WAIT after the fault does
+    // not clear the fault: still no DEADLOCK and no CANNOT_FINISH.
+    const waiting = defineMachine({
+      name: "lock",
+      initial: "LOCKED",
+      events: { OPEN: null, WAIT: null },
+      terminal: ["OPEN"],
+      transitions: {
+        LOCKED: {
+          OPEN: [
+            {
+              to: "OPEN",
+              guard: () => {
+                throw new Error("sensor");
+              },
+            },
+          ],
+        },
+        OPEN: {},
+      },
+    });
+    const result = exploreMachine(waiting, { start: [{ ctx: {} }] });
+    expect(kinds(result.issues)).toEqual(["FAULT", "STATE_NEVER_REACHED"]);
+    expect(result.issues[0]).toMatchObject({
+      kind: "FAULT",
+      reason: "GUARD_FAULT",
+      rule: "LOCKED:OPEN:0",
+      trace: { start: { state: "LOCKED", ctx: {} }, entries: [{ event: "OPEN" }] },
+    });
   });
 });
 
@@ -876,8 +910,15 @@ describe("FSM-35 R7: a next context or a payload that changes between two runs",
     const result = exploreMachine(counting, { start: [{ ctx: { cycles: 0 } }] });
     const unstable = result.issues.find((i) => i.kind === "UNSTABLE");
     expect(unstable).toMatchObject({ kind: "UNSTABLE", rule: "RED:NEXT:0" });
-    const entries = unstable && "trace" in unstable ? unstable.trace.entries : [];
-    expect(entries.at(-1)?.event).toBe("NEXT");
+    if (!unstable || !("trace" in unstable)) throw new Error("no UNSTABLE trace");
+    // The first probe of RED is unstable: the trace is that one NEXT from the start.
+    expect(unstable.trace).toEqual({
+      start: { state: "RED", ctx: { cycles: 0 } },
+      entries: [{ event: "NEXT" }],
+    });
+    expect(
+      replay(counting, unstable.trace.start, unstable.trace.entries.slice(0, -1)),
+    ).toMatchObject({ ok: true, state: "RED" });
   });
 
   it("FSM-35 AC10.7: a guard that adds 1 to payload.step is UNSTABLE", () => {
@@ -902,14 +943,23 @@ describe("FSM-35 R7: a next context or a payload that changes between two runs",
         YELLOW: { NEXT: [{ to: "RED" }] },
       },
     });
+    const sample = { step: 1 };
     const result = exploreMachine(stepping, {
       start: [{ ctx: { cycles: 0 } }],
-      payloads: { NEXT: [{ step: 1 }] },
+      payloads: { NEXT: [sample] },
     });
     const unstable = result.issues.find((i) => i.kind === "UNSTABLE");
     expect(unstable).toMatchObject({ kind: "UNSTABLE", rule: "RED:NEXT:0" });
-    const entries = unstable && "trace" in unstable ? unstable.trace.entries : [];
-    expect(entries.at(-1)?.event).toBe("NEXT");
+    if (!unstable || !("trace" in unstable)) throw new Error("no UNSTABLE trace");
+    // Each entry of NEXT carries its payload, and the prefix before the last entry replays.
+    expect(unstable.trace.start).toEqual({ state: "RED", ctx: { cycles: 0 } });
+    expect(unstable.trace.entries).toHaveLength(1);
+    // The entry holds the caller's own sample, which the guard changed on each run.
+    expect(unstable.trace.entries[0]).toEqual({ event: "NEXT", payload: sample });
+    expect((unstable.trace.entries[0] as { payload: unknown }).payload).toBe(sample);
+    expect(
+      replay(stepping, unstable.trace.start, unstable.trace.entries.slice(0, -1)),
+    ).toMatchObject({ ok: true, state: "RED" });
   });
 });
 
@@ -944,7 +994,12 @@ describe("FSM-35 R2: an allowed deadlock is an end for its predecessors", () => 
       "RULE_NEVER_FIRED",
       "STATE_NEVER_REACHED",
     ]);
-    expect(plain.issues[1]).toMatchObject({ kind: "CANNOT_FINISH", state: "IDLE" });
+    expect(plain.issues).toMatchObject([
+      { kind: "DEADLOCK", state: "WAITING", refused: ["WAITING:PASS:0"] },
+      { kind: "CANNOT_FINISH", state: "IDLE" },
+      { kind: "RULE_NEVER_FIRED", rule: "WAITING:PASS:0" },
+      { kind: "STATE_NEVER_REACHED", state: "DONE" },
+    ]);
   });
 });
 
@@ -1727,5 +1782,44 @@ describe("FSM-35 R13: exploration is silent, clock-free and frozen", () => {
     }
     expect(Object.isFrozen(callerCtx)).toBe(false);
     expect(Object.isFrozen(sample)).toBe(false);
+  });
+
+  it("FSM-35 AC17: guarded with the default domain is silent and clock-free, with frozen traces", () => {
+    const methods = Object.keys(console).filter(
+      (m) => typeof (console as unknown as Record<string, unknown>)[m] === "function",
+    ) as (keyof Console)[];
+    const consoles = methods.map((m) => vi.spyOn(console, m as "log"));
+    vi.spyOn(Date, "now").mockImplementation(() => {
+      throw new Error("clock");
+    });
+    vi.spyOn(performance, "now").mockImplementation(() => {
+      throw new Error("clock");
+    });
+    const start = { attempts: 0, amount: 0 };
+    const samples = [{ amount: 1 }, { amount: 4200 }];
+    const result = exploreMachine(guarded, {
+      start: [{ ctx: start }],
+      payloads: { AUTHORIZE: samples },
+    });
+    for (const c of consoles) expect(c).not.toHaveBeenCalled();
+    expect(kinds(result.issues)).toEqual(["DEADLOCK", "DEADLOCK"]);
+    for (const issue of result.issues) {
+      expect(Object.isFrozen(issue)).toBe(true);
+      if (!("trace" in issue)) continue;
+      expect(issue.trace.start.ctx).toBe(start);
+      // Three entries: DECLINE, DECLINE, AUTHORIZE with the caller's own sample.
+      expect(issue.trace.entries.map((e) => e.event)).toEqual(["DECLINE", "DECLINE", "AUTHORIZE"]);
+      for (const entry of issue.trace.entries) {
+        expect(Object.isFrozen(entry)).toBe(true);
+        if ("payload" in entry) expect(samples).toContain(entry.payload);
+      }
+    }
+    expect(
+      result.issues
+        .map((i) => ("trace" in i ? i.trace.entries[2] : null))
+        .map((e) => e && "payload" in e && e.payload),
+    ).toEqual([samples[0], samples[1]]);
+    expect(Object.isFrozen(start)).toBe(false);
+    expect(samples.some((x) => Object.isFrozen(x))).toBe(false);
   });
 });

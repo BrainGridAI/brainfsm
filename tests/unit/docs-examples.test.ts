@@ -469,6 +469,7 @@ const PROOF_SCOPE = [
   "tests/unit/explore-generated.test.ts",
   "tests/integration/testing-explore-dist.test.ts",
   "tests/unit/testing-explore-rr1.test.ts",
+  "tests/unit/testing-explore-rr2.test.ts",
   "tests/unit/docs-examples.test.ts",
 ] as const;
 
