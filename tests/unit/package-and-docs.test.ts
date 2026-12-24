@@ -729,8 +729,13 @@ export const r = createRunner(m, {
       ].join("\n"),
     );
 
-    // Every TypeScript fenced block in docs/adapters.md must also compile cleanly under tsc --strict
-    const adaptersMd = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8");
+    // Every TypeScript fenced block in docs/adapters.md must also compile cleanly under tsc --strict.
+    // A block under `<!-- example: <name> -->` is a copy of a region of a docs/examples file, which
+    // `pnpm type-check` compiles and tests/unit/docs-examples.test.ts compares word for word.
+    const adaptersMd = readFileSync(join(ROOT, "docs", "adapters.md"), "utf8").replace(
+      /<!-- example: .+? -->\n+```ts\n[\s\S]*?```/g,
+      "",
+    );
     const adapterDocBlocks = [...adaptersMd.matchAll(/```ts\n([\s\S]*?)```/g)].map(
       (m) => m[1] ?? "",
     );

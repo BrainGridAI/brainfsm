@@ -391,3 +391,68 @@ describe("FSM-27 R13: every new API has a worked example", () => {
     });
   }
 });
+
+const EXPIRE_FILE = "docs/examples/order-expire-many.ts";
+const ADAPTERS_FILE = "docs/adapters.md";
+
+/**
+ * Problems where a docs file and its example source disagree, over every name either side holds:
+ * a region missing from the docs, a docs marker that names no region, and a docs marker that no
+ * fenced `ts` block follows.
+ */
+const compareAllExamples = (source: string, doc: string): string[] => {
+  const { regions, problems } = readRegions(source);
+  const blocks = readDocBlocks(doc);
+  const markers = [...doc.matchAll(/<!-- example: (.+?) -->/g)].map((m) => m[1] as string);
+  for (const name of new Set(markers)) {
+    if (!blocks.has(name)) problems.push(`"${name}" has no ts block`);
+    if (!regions.has(name)) problems.push(`"${name}" names no region`);
+  }
+  for (const [name, r] of regions) {
+    const b = blocks.get(name) ?? [];
+    if (b.length === 0) problems.push(`"${name}" is missing`);
+    else if (r.length > 1 || b.length > 1) problems.push(`"${name}" is duplicated`);
+    else if (r[0] !== b[0]) problems.push(`"${name}" is different`);
+  }
+  return problems;
+};
+
+describe("FSM-39 R2: each docs block of the set-based move equals its example source", () => {
+  const expireSource = readFileSync(join(ROOT, EXPIRE_FILE), "utf8");
+  const adapters = readFileSync(join(ROOT, ADAPTERS_FILE), "utf8");
+
+  it("FSM-39 AC4: every region of the example is in the adapters guide, and every marker names one", () => {
+    expect(compareAllExamples(expireSource, adapters)).toEqual([]);
+    expect(adapters).toContain("(./examples/order-expire-many.ts)");
+    const { regions } = readRegions(expireSource);
+    const text = [...regions.values()].flat().join("\n");
+    expect(text).toMatch(/\btransitionAll\(/);
+    expect(text).toMatch(/\bsubject\(/);
+  });
+
+  it("FSM-39 AC4: a region missing from the docs fails, naming it", () => {
+    const doc = adapters.replace("<!-- example: order machine -->", "");
+    expect(compareAllExamples(expireSource, doc)).toContain('"order machine" is missing');
+  });
+
+  it("FSM-39 AC4: a docs marker that names no region fails, naming it", () => {
+    const doc = `${adapters}\n<!-- example: unknown sweep -->\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n`;
+    expect(compareAllExamples(expireSource, doc)).toContain('"unknown sweep" names no region');
+  });
+
+  it("FSM-39 AC4: a docs marker followed by a typescript fence fails, naming it", () => {
+    const doc = adapters.replace(
+      "<!-- example: expire due orders -->\n\n```ts",
+      "<!-- example: expire due orders -->\n\n```typescript",
+    );
+    expect(doc).not.toBe(adapters);
+    const problems = compareAllExamples(expireSource, doc);
+    expect(problems).toContain('"expire due orders" has no ts block');
+  });
+
+  it("FSM-39 AC4: one changed line of a block fails, naming it as different", () => {
+    const doc = adapters.replace('message: "Order expired"', 'message: "Order gone"');
+    expect(doc).not.toBe(adapters);
+    expect(compareAllExamples(expireSource, doc)).toEqual(['"expire due orders" is different']);
+  });
+});
