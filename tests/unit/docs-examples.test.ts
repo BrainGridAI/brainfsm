@@ -680,7 +680,22 @@ describe("FSM-48 R5: the docs show what the example does", async () => {
       readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((d) =>
         d.isDirectory() ? files(join(dir, d.name)) : [join(dir, d.name)],
       );
-    const hits = [...files("docs"), ...files("changelog/entries")].flatMap((file) => {
+    // A released entry keeps the text it shipped with, and docs/changelog.md renders the released
+    // entries only, so both are history and out of scope.
+    const releases = JSON.parse(readFileSync(join(ROOT, "changelog", "releases.json"), "utf8")) as {
+      entries: string[];
+    }[];
+    const released = new Set(
+      releases.flatMap((r) => r.entries.map((e) => join("changelog", "entries", `${e}.ts`))),
+    );
+    const generated = new Set([join("docs", "changelog.md")]);
+    const scope = [...files("docs"), ...files("changelog/entries")].filter(
+      (file) => !released.has(file) && !generated.has(file),
+    );
+    expect(scope).toContain(
+      join("changelog", "entries", "2026-12-24-03-battle-test-with-fast-check.ts"),
+    );
+    const hits = scope.flatMap((file) => {
       const text = readFileSync(join(ROOT, file), "utf8");
       return STALE_PHRASES.filter((p) => text.includes(p)).map((p) => `${file}: ${p}`);
     });
