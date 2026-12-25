@@ -207,51 +207,57 @@ describe("FSM-48 R1: generate and replay event histories", () => {
     expect(r.shortest).toBe(true);
   });
 
-  it("FSM-48 AC1.9 to AC1.15: each malformed option rejects before a case runs, naming the option", async () => {
-    const rows: Array<[string, Record<string, unknown>, ErrorConstructor, RegExp]> = [
-      ["start state", { start: { state: "LOST", ctx: empty.ctx } }, TypeError, /start\.state/],
-      ["events twice", { events: ["RESERVE", "RESERVE"] }, TypeError, /events/],
-      [
-        "missing payloads",
-        { payloads: { RESERVE: payloads.RESERVE } },
-        TypeError,
-        /payloads\.RESTOCK/,
-      ],
-      ["maxEvents -1", { maxEvents: -1 }, RangeError, /maxEvents/],
-      ["maxEvents 101", { maxEvents: 101 }, RangeError, /maxEvents/],
-      ["numRuns 0", { numRuns: 0 }, RangeError, /numRuns/],
-      [
-        "a plain array",
-        { payloads: { ...payloads, RESTOCK: [{ qty: 1 }] } },
-        TypeError,
-        /payloads\.RESTOCK/,
-      ],
-      ["unknown key", { maxEvent: 3 }, TypeError, /maxEvent/],
-      ["seed 1.5", { seed: 1.5 }, RangeError, /seed/],
-      ["undeclared event", { events: ["SHIP"] }, TypeError, /events/],
-      [
-        "extra payloads key",
-        { payloads: { ...payloads, CANCEL: payloads.RESERVE } },
-        TypeError,
-        /payloads\.CANCEL/,
-      ],
-      [
-        "entry and events",
-        { entry: fc.constant({ event: "CANCEL" }), events: ["CANCEL"] },
-        TypeError,
-        /entry/,
-      ],
-    ];
-    for (const [label, change, kind, name] of rows) {
+  /** A malformed option: the call rejects before a case runs, with an error that names it. */
+  const malformed =
+    (change: Record<string, unknown>, kind: ErrorConstructor, name: RegExp) => async () => {
       const { fc: counted, seen } = countingFc();
       const call = replayGenerated(stock, { ...base, fc: counted, ...change } as never);
-      await expect(call, label).rejects.toThrow(kind);
-      await expect(call, label).rejects.toThrow(name);
-      expect(seen.cases, label).toBe(0);
-    }
+      await expect(call).rejects.toThrow(kind);
+      await expect(call).rejects.toThrow(name);
+      expect(seen.cases).toBe(0);
+    };
+
+  it(
+    "FSM-48 AC1.9: a start state that is not declared rejects naming start.state",
+    malformed({ start: { state: "LOST", ctx: empty.ctx } }, TypeError, /start\.state/),
+  );
+  it(
+    'FSM-48 AC1.10: events ["RESERVE", "RESERVE"] rejects naming events',
+    malformed({ events: ["RESERVE", "RESERVE"] }, TypeError, /events/),
+  );
+  it(
+    "FSM-48 AC1.11: payloads missing RESTOCK rejects naming payloads.RESTOCK",
+    malformed({ payloads: { RESERVE: payloads.RESERVE } }, TypeError, /payloads\.RESTOCK/),
+  );
+  it("FSM-48 AC1.12: maxEvents -1 or 101 rejects naming maxEvents", async () => {
+    await malformed({ maxEvents: -1 }, RangeError, /maxEvents/)();
+    await malformed({ maxEvents: 101 }, RangeError, /maxEvents/)();
+  });
+  it(
+    "FSM-48 AC1.13: numRuns 0 rejects naming numRuns",
+    malformed({ numRuns: 0 }, RangeError, /numRuns/),
+  );
+  it(
+    "FSM-48 AC1.14: payloads.RESTOCK as a plain array of payloads rejects naming payloads.RESTOCK",
+    malformed({ payloads: { ...payloads, RESTOCK: [{ qty: 1 }] } }, TypeError, /payloads\.RESTOCK/),
+  );
+  it("FSM-48 R1: each other malformed option rejects before a case runs, naming the option", async () => {
+    await malformed({ maxEvent: 3 }, TypeError, /maxEvent/)();
+    await malformed({ seed: 1.5 }, RangeError, /seed/)();
+    await malformed({ events: ["SHIP"] }, TypeError, /events/)();
+    await malformed(
+      { payloads: { ...payloads, CANCEL: payloads.RESERVE } },
+      TypeError,
+      /payloads\.CANCEL/,
+    )();
+    await malformed(
+      { entry: fc.constant({ event: "CANCEL" }), events: ["CANCEL"] },
+      TypeError,
+      /entry/,
+    )();
   });
 
-  it("FSM-48 AC1.16: a generated start with an undeclared state rejects naming start.state", async () => {
+  it("FSM-48 AC1.15: a generated start with an undeclared state rejects naming start.state", async () => {
     const start = fc.constant({ state: "LOST" as never, ctx: empty.ctx });
     await expect(replayGenerated(stock, { ...base, start })).rejects.toThrow(
       expect.objectContaining({
@@ -261,7 +267,7 @@ describe("FSM-48 R1: generate and replay event histories", () => {
     );
   });
 
-  it("FSM-48 AC1.17: a start of { ctx } only starts at OPEN", async () => {
+  it("FSM-48 AC1.16: a start of { ctx } only starts at OPEN", async () => {
     const states: string[] = [];
     const r = await replayGenerated(stock, {
       ...base,
@@ -273,7 +279,7 @@ describe("FSM-48 R1: generate and replay event histories", () => {
     expect(new Set(states)).toEqual(new Set(["OPEN"]));
   });
 
-  it("FSM-48 AC1.18: a global examples setting adds no history and no start", async () => {
+  it("FSM-48 AC1.17: a global examples setting adds no history and no start", async () => {
     fc.configureGlobal({
       examples: [[[{ state: "CLOSED", ctx: { onHand: 9, reserved: 9 } }, [{ event: "CANCEL" }]]]],
     } as never);
@@ -290,7 +296,7 @@ describe("FSM-48 R1: generate and replay event histories", () => {
     expect(points).toEqual(Array(20).fill(JSON.stringify(fixed)));
   });
 
-  it("FSM-48 AC1.19: a history refused part way ends at the refused entry and passes", async () => {
+  it("FSM-48 R1: a history refused part way ends at the refused entry and passes", async () => {
     // RESERVE before any RESTOCK is refused, so the RESERVE after it never runs.
     const entry = fc.constant({ event: "RESERVE" as const, payload: { qty: 1 } });
     const r = await replayGenerated(leakyStock, {
@@ -436,11 +442,6 @@ const failsShorter = (
 const SAMPLES = [0, 1, 2, 3].map((k) => ({ k }));
 
 describe("FSM-48 R2: each failure gives the shortest trace that replays to it", () => {
-  let machines: MachineData[] = [];
-  beforeAll(async () => {
-    machines = await fc.sample(machineDataArb, { numRuns: 100, seed: 7 });
-  });
-
   const setup = (data: MachineData) => {
     const m = build(data);
     const bad = `S${data.states - 1}`;
@@ -452,13 +453,23 @@ describe("FSM-48 R2: each failure gives the shortest trace that replays to it", 
     return { m, bad, payloadArbs, inv };
   };
 
-  it("FSM-48 AC3.1 to AC3.4: 100 generated machines: each trace replays, is shortest, keeps the first identity and passes no other failure", async () => {
-    let failures = 0;
-    let shortestCount = 0;
-    let oks = 0;
+  interface Run {
+    readonly m: Loose;
+    readonly bad: string;
+    readonly report: GeneratedReport<never>;
+    /** The first case that failed, before any shrink. */
+    readonly first: unknown;
+    /** The explorer over the same samples found an INVARIANT or a FAULT. */
+    readonly explorerDefect: boolean;
+  }
+  let runs: Run[] = [];
+
+  beforeAll(async () => {
+    const machines = await fc.sample(machineDataArb, { numRuns: 100, seed: 7 });
+    runs = [];
     for (const data of machines) {
       const { m, bad, payloadArbs, inv } = setup(data);
-      const start = { state: "S0", ctx: { n: 0 } } as never as Point;
+      const start = { state: "S0", ctx: { n: 0 } };
       let first: unknown;
       const spy: FastCheckLike = {
         ...fc,
@@ -469,7 +480,7 @@ describe("FSM-48 R2: each failure gives the shortest trace that replays to it", 
             return out;
           })) as never,
       };
-      const r = await replayGenerated(m as never, {
+      const report = await replayGenerated(m as never, {
         fc: spy,
         start: start as never,
         payloads: payloadArbs as never,
@@ -482,57 +493,60 @@ describe("FSM-48 R2: each failure gives the shortest trace that replays to it", 
         payloads: Object.fromEntries(Object.keys(payloadArbs).map((e) => [e, SAMPLES])) as never,
         invariants: inv,
       });
-      const defects = explored.issues.filter((i) => i.kind === "INVARIANT" || i.kind === "FAULT");
-      if (r.ok) {
-        oks++;
-        continue;
-      }
-      failures++;
-      // AC3.2: a failure means the explorer over the same samples has a defect of the same kind.
-      expect(defects.length, "explorer sees the defect").toBeGreaterThan(0);
-      const id = identity(r.issue as never);
-      // AC3.3: the first failing case fixes the identity.
-      const [firstStart, firstHistory] = first as [Point, Entry[]];
-      expect(firstFailure(m, bad, firstStart, firstHistory)?.id).toBe(id);
-      // AC3.1 and AC3.4: the trace fails with that identity at its last entry, and not before.
-      const entries = r.issue.trace.entries as unknown as Entry[];
-      const f = firstFailure(m, bad, r.issue.trace.start as Point, entries);
-      expect(f).toEqual({ id, at: entries.length });
-      const replayed = replay(m as never, r.issue.trace.start as never, entries as never);
-      if (r.issue.kind === "INVARIANT") expect(replayed.ok).toBe(true);
-      else expect(replayed).toMatchObject({ ok: false, at: entries.length - 1 });
-      if (r.shortest) {
-        shortestCount++;
-        const inputs = r.inputs as unknown as Entry[];
-        expect(failsShorter(m, bad, r.issue.trace.start as Point, inputs, entries.length, id)).toBe(
-          false,
-        );
-      }
+      const explorerDefect = explored.issues.some(
+        (i) => i.kind === "INVARIANT" || i.kind === "FAULT",
+      );
+      runs.push({ m, bad, report: report as GeneratedReport<never>, first, explorerDefect });
     }
-    // AC3.2, the other side: every machine with no defect in the explorer passes.
-    for (const data of machines) {
-      const { m, payloadArbs, inv } = setup(data);
-      const start = { state: "S0", ctx: { n: 0 } } as never as Point;
-      const explored = exploreMachine(m as never, {
-        start: [start] as never,
-        payloads: Object.fromEntries(Object.keys(payloadArbs).map((e) => [e, SAMPLES])) as never,
-        invariants: inv,
-      });
-      if (explored.issues.some((i) => i.kind === "INVARIANT" || i.kind === "FAULT")) continue;
-      const r = await replayGenerated(m as never, {
-        fc,
-        start: start as never,
-        payloads: payloadArbs as never,
-        invariants: inv,
-        seed: 42,
-        numRuns: 40,
-      });
-      expect(r.ok).toBe(true);
-    }
-    expect(failures).toBeGreaterThan(10);
-    expect(oks).toBeGreaterThan(10);
-    expect(shortestCount).toBe(failures);
   }, 60_000);
+
+  const failures = () => runs.flatMap((r) => (r.report.ok ? [] : [{ ...r, report: r.report }]));
+
+  it("FSM-48 AC3.1: each failure replays to an issue of its identity, and a shortest one has no shorter trace", () => {
+    const list = failures();
+    expect(list.length).toBeGreaterThan(10);
+    for (const { m, bad, report } of list) {
+      const id = identity(report.issue as never);
+      const entries = report.issue.trace.entries as unknown as Entry[];
+      const replayed = replay(m as never, report.issue.trace.start as never, entries as never);
+      if (report.issue.kind === "INVARIANT") {
+        expect(replayed.ok).toBe(true);
+        expect(replayed.state).toBe(bad);
+      } else {
+        expect(replayed).toMatchObject({ ok: false, at: entries.length - 1 });
+      }
+      expect(report.shortest).toBe(true);
+      const inputs = report.inputs as unknown as Entry[];
+      expect(
+        failsShorter(m, bad, report.issue.trace.start as Point, inputs, entries.length, id),
+      ).toBe(false);
+    }
+  });
+
+  it("FSM-48 AC3.2: each machine where the explorer over the same samples finds no INVARIANT and no FAULT passes", () => {
+    const clean = runs.filter((r) => !r.explorerDefect);
+    expect(clean.length).toBeGreaterThan(10);
+    for (const r of clean) expect(r.report.ok).toBe(true);
+    // The other side: each failure is a defect that the explorer sees too.
+    for (const r of failures()) expect(r.explorerDefect).toBe(true);
+  });
+
+  it("FSM-48 AC3.3: each failure keeps the identity of the first failing case", () => {
+    for (const { m, bad, report, first } of failures()) {
+      const [firstStart, firstHistory] = first as [Point, Entry[]];
+      expect(firstFailure(m, bad, firstStart, firstHistory)?.id).toBe(
+        identity(report.issue as never),
+      );
+    }
+  });
+
+  it("FSM-48 AC3.4: each trace reaches no other failure before its last entry", () => {
+    for (const { m, bad, report } of failures()) {
+      const entries = report.issue.trace.entries as unknown as Entry[];
+      const f = firstFailure(m, bad, report.issue.trace.start as Point, entries);
+      expect(f).toEqual({ id: identity(report.issue as never), at: entries.length });
+    }
+  });
 
   it("FSM-48 AC3.5: a CANCEL-only history whose CANCEL update throws gives a 1-entry FAULT trace", async () => {
     const m = stockWith({
@@ -696,27 +710,22 @@ describe("FSM-48 R4: generate and explore domains", () => {
     expect(["DEADLOCK", "CANNOT_FINISH"]).toContain(r.issue.kind);
   });
 
-  it("FSM-48 AC5.4 to AC5.6: a malformed option rejects before a case runs", async () => {
-    const rows: Array<[string, Record<string, unknown>, ErrorConstructor, RegExp]> = [
-      ["maxDepht", { maxDepht: 3 }, TypeError, /maxDepht/],
-      ["samples 0", { samples: 0 }, RangeError, /samples/],
-      ["samples 1.5", { samples: 1.5 }, RangeError, /samples/],
-      ["numRuns 0", { numRuns: 0 }, RangeError, /numRuns/],
-      ["seed text", { seed: "42" }, RangeError, /seed/],
-      [
-        "start array",
-        { start: { ctx: empty.ctx } },
-        TypeError,
-        /exploreMachine: start must be an array/,
-      ],
-    ];
-    for (const [label, change, kind, name] of rows) {
+  /** A malformed option: the call rejects before a case runs, with an error that names it. */
+  const malformed =
+    (change: Record<string, unknown>, kind: ErrorConstructor, name: RegExp) => async () => {
       const { fc: counted, seen } = countingFc();
       const call = exploreGenerated(stock, { ...base, fc: counted, ...change } as never);
-      await expect(call, label).rejects.toThrow(kind);
-      await expect(call, label).rejects.toThrow(name);
-      if (label !== "start array") expect(seen.cases, label).toBe(0);
-    }
+      await expect(call).rejects.toThrow(kind);
+      await expect(call).rejects.toThrow(name);
+      expect(seen.cases).toBe(0);
+    };
+
+  it(
+    "FSM-48 AC5.4: an option maxDepht rejects naming maxDepht, before any case runs",
+    malformed({ maxDepht: 3 }, TypeError, /maxDepht/),
+  );
+
+  it("FSM-48 AC5.5: maxConfigurations 0 rejects with the RangeError of exploreMachine, before any case runs", async () => {
     let explorerError: unknown;
     try {
       exploreMachine(stock, {
@@ -727,11 +736,25 @@ describe("FSM-48 R4: generate and explore domains", () => {
     } catch (err) {
       explorerError = err;
     }
-    const { fc: counted, seen } = countingFc();
-    const call = exploreGenerated(stock, { ...base, fc: counted, maxConfigurations: 0 });
-    await expect(call).rejects.toThrow(explorerError as Error);
-    await expect(call).rejects.toBeInstanceOf(RangeError);
-    expect(seen.cases).toBe(0);
+    expect(explorerError).toBeInstanceOf(RangeError);
+    await malformed(
+      { maxConfigurations: 0 },
+      RangeError,
+      new RegExp((explorerError as Error).message),
+    )();
+  });
+
+  it("FSM-48 AC5.6: samples 0, samples 1.5 or numRuns 0 rejects naming samples or numRuns, before any case runs", async () => {
+    await malformed({ samples: 0 }, RangeError, /samples/)();
+    await malformed({ samples: 1.5 }, RangeError, /samples/)();
+    await malformed({ numRuns: 0 }, RangeError, /numRuns/)();
+  });
+
+  it("FSM-48 R4: a seed that is not a safe integer, or a start that is not a list, rejects", async () => {
+    await malformed({ seed: "42" }, RangeError, /seed/)();
+    await expect(
+      exploreGenerated(stock, { ...base, start: { ctx: empty.ctx } } as never),
+    ).rejects.toThrow(/exploreMachine: start must be an array/);
   });
 
   it("FSM-48 AC5.7: a start arbitrary of [] rejects with the explorer's own TypeError object", async () => {

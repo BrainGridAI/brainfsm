@@ -47,7 +47,7 @@ const run = (args: readonly string[]) =>
   spawnSync(process.execPath, args, { cwd: project, encoding: "utf8", timeout: 60_000 });
 
 describe("FSM-48 R3: brainfsm loads and type-checks with and without fast-check", () => {
-  it("FSM-48 AC4: fast-check does not resolve from the copy", () => {
+  it("FSM-48 AC4.1: fast-check does not resolve from the copy", () => {
     const req = createRequire(join(project, "index.js"));
     expect(() => req.resolve("fast-check")).toThrow();
     expect(() => req.resolve(NAME)).not.toThrow();
