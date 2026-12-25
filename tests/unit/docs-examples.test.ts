@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -53,7 +53,7 @@ const readRegions = (source: string) => {
 /** Each `<!-- example: <name> -->` block of the docs: the fenced ts code that follows it. */
 const readDocBlocks = (docs: string) => {
   const blocks = new Map<string, string[]>();
-  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```/g;
+  const re = /<!-- example: (.+?) -->\n+```ts\n([\s\S]*?)\n```(?=\n|$)/g;
   for (const m of docs.matchAll(re)) {
     const name = m[1] as string;
     blocks.set(name, [...(blocks.get(name) ?? []), m[2] as string]);
@@ -318,11 +318,10 @@ describe("FSM-27 R13: each docs block of deadlines equals its example source", a
     expect(ex.expire).toBe("EXPIRE");
     expect(ex.fired).toMatchObject({ ok: true, to: "EXPIRED" });
     expect(ex.staleAgain).toMatchObject({ ok: false, reason: "OWNERSHIP_LOST" });
-    expect(ex.rows.get('["kernos","doc-1"]')).toEqual({
-      status: "EXPIRED",
-      version: 4,
-      enteredAt: 0,
-    });
+    const row = ex.rows.get('["kernos","doc-1"]');
+    expect(row).toMatchObject({ status: "EXPIRED", version: 4 });
+    // The write starts the EXPIRED state, so the row keeps the time of that write (FND3).
+    expect(row?.enteredAt).toBeGreaterThan(0);
   });
 
   it("FSM-27 AC19.3: fireDeadline checks the token it was called with, not a later change", async () => {
@@ -391,4 +390,245 @@ describe("FSM-27 R13: every new API has a worked example", () => {
       if (file !== EXAMPLES_FILE) expect(docs).toContain(`(${name})`);
     });
   }
+});
+
+const EXPIRE_FILE = "docs/examples/order-expire-many.ts";
+const ADAPTERS_FILE = "docs/adapters.md";
+
+/**
+ * Problems where a docs file and its example source disagree, over every name either side holds:
+ * a region missing from the docs, a docs marker that names no region, and a docs marker that no
+ * fenced `ts` block follows.
+ */
+const compareAllExamples = (source: string, doc: string): string[] => {
+  const { regions, problems } = readRegions(source);
+  const blocks = readDocBlocks(doc);
+  const markers = [...doc.matchAll(/<!-- example: (.+?) -->/g)].map((m) => m[1] as string);
+  const markerCount = new Map<string, number>();
+  for (const name of markers) markerCount.set(name, (markerCount.get(name) ?? 0) + 1);
+  for (const [name, count] of markerCount) {
+    // Each marker needs its own block: a second marker of a name is a problem too.
+    if (!blocks.has(name)) problems.push(`"${name}" has no ts block`);
+    else if (count > 1) problems.push(`"${name}" has ${count} markers`);
+    if (!regions.has(name)) problems.push(`"${name}" names no region`);
+  }
+  for (const [name, r] of regions) {
+    const b = blocks.get(name) ?? [];
+    if (b.length === 0) problems.push(`"${name}" is missing`);
+    else if (r.length > 1 || b.length > 1) problems.push(`"${name}" is duplicated`);
+    else if (r[0] !== b[0]) problems.push(`"${name}" is different`);
+  }
+  return problems;
+};
+
+describe("FSM-39 R2: each docs block of the set-based move equals its example source", () => {
+  const expireSource = readFileSync(join(ROOT, EXPIRE_FILE), "utf8");
+  const adapters = readFileSync(join(ROOT, ADAPTERS_FILE), "utf8");
+
+  it("FSM-39 AC8: the adapter contract names the one load after the last lost write, as Pattern 1 does", () => {
+    const contract = adapters.split("\n").find((l) => l.includes("If `0` rows updated")) ?? "";
+    expect(contract).toContain("also after the last attempt, at `maxAttempts: 1` too");
+    expect(contract).not.toContain("whenever `options.isOwned` is set");
+  });
+
+  it("FSM-39 AC4: every region of the example is in the adapters guide, and every marker names one", () => {
+    expect(compareAllExamples(expireSource, adapters)).toEqual([]);
+    expect(adapters).toContain("(./examples/order-expire-many.ts)");
+    const { regions } = readRegions(expireSource);
+    const text = [...regions.values()].flat().join("\n");
+    expect(text).toMatch(/\btransitionAll\(/);
+    expect(text).toMatch(/\bsubject\(/);
+  });
+
+  it("FSM-39 AC4: a region missing from the docs fails, naming it", () => {
+    const doc = adapters.replace("<!-- example: order machine -->", "");
+    expect(compareAllExamples(expireSource, doc)).toContain('"order machine" is missing');
+  });
+
+  it("FSM-39 AC4: a closing fence with text after the backticks fails, naming the block", () => {
+    const at = adapters.indexOf("<!-- example: order machine -->");
+    const close = adapters.indexOf("\n```\n", adapters.indexOf("```ts", at) + 5);
+    const fence = "```";
+    const doc = `${adapters.slice(0, close)}\n${fence}oops\n${adapters.slice(close + 5)}`;
+    expect(compareAllExamples(expireSource, doc)).not.toEqual([]);
+  });
+
+  it("FSM-39 AC4: a second marker of an example with no block of its own fails, naming it", () => {
+    const doc = `${adapters}\n<!-- example: order machine -->\n`;
+    expect(compareAllExamples(expireSource, doc)).toContain('"order machine" has 2 markers');
+  });
+
+  it("FSM-39 AC4: a docs marker that names no region fails, naming it", () => {
+    const doc = `${adapters}\n<!-- example: unknown sweep -->\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n`;
+    expect(compareAllExamples(expireSource, doc)).toContain('"unknown sweep" names no region');
+  });
+
+  it("FSM-39 AC4: a docs marker followed by a typescript fence fails, naming it", () => {
+    const doc = adapters.replace(
+      "<!-- example: expire due orders -->\n\n```ts",
+      "<!-- example: expire due orders -->\n\n```typescript",
+    );
+    expect(doc).not.toBe(adapters);
+    const problems = compareAllExamples(expireSource, doc);
+    expect(problems).toContain('"expire due orders" has no ts block');
+  });
+
+  it("FSM-39 AC4: one changed line of a block fails, naming it as different", () => {
+    const doc = adapters.replace('message: "Order expired"', 'message: "Order gone"');
+    expect(doc).not.toBe(adapters);
+    expect(compareAllExamples(expireSource, doc)).toEqual(['"expire due orders" is different']);
+  });
+});
+
+/** The explore examples of docs/testing.md (FSM-35 R14). */
+const EXPLORE_FILE = "docs/examples/payment-explore.ts";
+const EXPLORE_EXAMPLES = ["explore payment", "explore guarded", "verify with explore"] as const;
+
+describe("FSM-35 R14: the explore example in the docs equals its source and gives the stated result", async () => {
+  const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+  const ex = await import("../../docs/examples/payment-explore.js");
+
+  it("FSM-35 AC18: each explore block of docs/testing.md equals its one region, and the docs link the file", () => {
+    const source = readFileSync(join(ROOT, EXPLORE_FILE), "utf8");
+    expect(compareExamples(source, testingDocs, EXPLORE_EXAMPLES)).toEqual([]);
+    expect(testingDocs).toContain("(./examples/payment-explore.ts)");
+  });
+
+  it("FSM-35 AC18: the payment machine explores clean, over 18 configurations", () => {
+    expect(ex.clean).toEqual({
+      coverage: "complete",
+      exact: true,
+      configurations: 18,
+      probes: 45,
+      depth: 4,
+      issues: [],
+    });
+  });
+
+  it("FSM-35 AC18: the guarded copy deadlocks in AUTHORIZED, and its trace replays to GUARD_BLOCKED", () => {
+    expect(
+      ex.stuck.issues.filter((i) => i.kind === "DEADLOCK").map((i) => ("ctx" in i ? i.ctx : null)),
+    ).toEqual([
+      { attempts: 2, amount: 1 },
+      { attempts: 2, amount: 4200 },
+    ]);
+    expect(ex.stuck.issues[0]).toMatchObject({
+      kind: "DEADLOCK",
+      state: "AUTHORIZED",
+      ctx: { attempts: 2, amount: 1 },
+      refused: ["AUTHORIZED:CAPTURE:capture"],
+    });
+    expect(ex.replayed).toMatchObject({
+      ok: false,
+      at: 3,
+      failure: { reason: "GUARD_BLOCKED", refused: ["AUTHORIZED:CAPTURE:capture"] },
+    });
+  });
+
+  it("FSM-35 AC18: verifyMachine with explore throws the message the docs show", () => {
+    expect(ex.verifyMessage).toContain(
+      '[payment] DEADLOCK in "AUTHORIZED" with {"amount":1,"attempts":2}: no input of the domain is accepted (refused: AUTHORIZED:CAPTURE:capture)\n' +
+        '   start: PENDING {"amount":0,"attempts":0}\n' +
+        "   1. DECLINE\n" +
+        "   2. DECLINE\n" +
+        '   3. AUTHORIZE {"amount":1}',
+    );
+  });
+});
+
+/** The generated-input recipe of docs/testing.md: fast-check in the app's own tests (FSM-39 R8). */
+const GENERATED_FILE = "docs/examples/payment-generated.ts";
+const GENERATED_EXAMPLES = [
+  "generate events",
+  "shrink a stuck payment",
+  "generate the explorer's inputs",
+] as const;
+
+describe("FSM-39 R8: the fast-check recipe in the docs equals its source and gives the stated result", async () => {
+  const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+  // The import runs the two passing properties: a counterexample would reject it.
+  const ex = await import("../../docs/examples/payment-generated.js");
+
+  it("FSM-39 AC11.1: each block of the recipe equals its one region, and the docs link the file", () => {
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(compareExamples(source, testingDocs, GENERATED_EXAMPLES)).toEqual([]);
+    expect(testingDocs).toContain("(./examples/payment-generated.ts)");
+    expect(testingDocs).toContain("`pnpm add -D fast-check`");
+  });
+
+  it("FSM-39 AC11.2: fast-check shrinks the stuck payment to the three events the docs show", () => {
+    expect(ex.shrunk).toContain("Property failed after 720 tests");
+    expect(ex.shrunk).toContain(
+      'Counterexample: [[{"event":"DECLINE"},{"event":"DECLINE"},{"event":"AUTHORIZE","payload":{"amount":1}}]]',
+    );
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(source).toContain("// shrunk: Property failed after 720 tests (seed 42)");
+  });
+
+  it("FSM-39 AC11.3: the generated histories and explorer domains pass, each search complete and exact", () => {
+    // The import above ran both properties and would have rejected on a counterexample.
+    expect(ex.shrunk).not.toBe("");
+    const source = readFileSync(join(ROOT, GENERATED_FILE), "utf8");
+    expect(source).toContain("{ numRuns: 500, seed: 42 }");
+    expect(source).toContain(
+      'return result.coverage === "complete" && result.exact && result.issues.length === 0;',
+    );
+    expect(source).toContain("{ numRuns: 50, seed: 42 }");
+  });
+
+  it("FSM-39 AC11.4: the recipe adds no API and no runtime dependency: only the example imports fast-check", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
+    expect(Object.keys(pkg.peerDependencies ?? {})).not.toContain("fast-check");
+    expect(pkg.devDependencies?.["fast-check"]).toBeDefined();
+    const inSrc = (dir: string): string[] =>
+      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((d) =>
+        d.isDirectory()
+          ? inSrc(join(dir, d.name))
+          : readFileSync(join(ROOT, dir, d.name), "utf8").includes("fast-check")
+            ? [join(dir, d.name)]
+            : [],
+      );
+    expect(inSrc("src")).toEqual([]);
+  });
+});
+
+/** The files of FSM-35 whose copy must say "explore" and "check", and claim no more (R15). */
+const PROOF_SCOPE = [
+  "README.md",
+  "docs/testing.md",
+  "docs/api.md",
+  "docs/architecture.md",
+  "src/testing/analyze.ts",
+  "src/testing/index.ts",
+  "src/testing/scanner-rules.ts",
+  "src/testing/explore.ts",
+  "src/core/errors.ts",
+  "docs/examples/payment-explore.ts",
+  "changelog/entries/2026-12-24-01-explore-a-machine.ts",
+  "tests/unit/package-surface.test.ts",
+  "tests/unit/testing-explore.test.ts",
+  "tests/unit/testing-explore-types.test.ts",
+  "tests/unit/generated-machines.ts",
+  "tests/unit/core-differential.test.ts",
+  "tests/unit/explore-generated.test.ts",
+  "tests/integration/testing-explore-dist.test.ts",
+  "tests/unit/testing-explore-rr1.test.ts",
+  "tests/unit/testing-explore-rr2.test.ts",
+  "tests/unit/testing-explore-gaps.test.ts",
+  "tests/unit/docs-examples.test.ts",
+] as const;
+
+describe("FSM-35 R15: the new copy says explore and check, and claims no more", () => {
+  it("FSM-35 AC19: no file of the scope claims more than explore and check", () => {
+    // Built from parts, so this file does not hold the words it looks for.
+    const words = ["pro" + "ve", "pro" + "ves", "pro" + "ven", "pro" + "of"];
+    const claim = new RegExp(`\\b(?:${words.join("|")})\\b|\\bformally\\s+verified\\b`, "i");
+    const hits = PROOF_SCOPE.filter((file) => claim.test(readFileSync(join(ROOT, file), "utf8")));
+    expect(hits).toEqual([]);
+  });
 });

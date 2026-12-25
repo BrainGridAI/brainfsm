@@ -8,7 +8,7 @@ The [README](../README.md#api-summary) lists the functions most apps call. This 
 | --- | --- |
 | `@braingrid/brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `EffectEntry`, `EffectIntent`, `PlainData`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
 | `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
-| `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
+| `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `exploreMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `VerifyAndExploreOptions`, `ExploreOptions`, `ExplorePoint`, `PayloadDomain`, `ExploreAllow`, `ExploreTrace`, `ExploreIssue`, `Exploration`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
 | `@braingrid/brainfsm/flow` | `replay`, `subject`, `transitionAll`, `deadlines`; types `ReplayEntry`, `ReplayFailure`, `ReplayResult`, `ReplayStep`, `Subject`, `TransitionAllResult`, `Deadline`, `DeadlineRecord`, `DeadlineTable` |
 
@@ -17,8 +17,10 @@ The [README](../README.md#api-summary) lists the functions most apps call. This 
 - **Error codes.** Every `BrainFsmError` subclass has a stable `err.code` string (`BrainFsmErrorCode`) next to `instanceof`. When a mixed ESM and CJS build loads two copies of the package, `instanceof` can fail, so check the code: `typeof err === "object" && err !== null && "code" in err`, then compare `err.code === "TRANSITION_CONFLICT"` or `err.code === "EFFECTS_FAILED"`.
 - **Events that need a payload.** `machine.validEvents(state, ctx)` runs context-only guards and keeps events declared with `payload<T>()` in the list, because their payload is not known yet. Once you have the payload, call `machine.can(state, event, ctx, eventPayload)`. To throw the error class of the reason (see [Results, Reasons, and Rules](#results-reasons-and-rules)) instead of getting a result object, call `machine.assert(state, event, ctx, eventPayload)`.
 - **Typing adapters and effects.** Type adapters with `AdapterFor<typeof machine, Key, Token, Row>` and effect handler maps with `EffectsFor<typeof machine, Key, Row, Token>`. An `EffectHandler` gets `payload: undefined` for events declared as `null`, and its own `intent` and the replaced `token`. Use `CorrelationObject` to annotate a `correlate` return type.
+- **Host fields for one dispatch (`logContext`).** `runner.dispatch(key, event, { logContext })` adds the fields of `logContext` to each log line of that call: the warnings, the errors and `Transition committed`, inline or through `deferEffects`. Use it for what the caller knows and the context does not, such as `{ organizationId, requestId }`: protected keys are allowed here, because the host supplies them. The runner reads `logContext` one time, when the call starts, with the limits of `correlate`: at most 32 own data fields whose value is a string, a finite number, a boolean or `null`. A field named like a runner field (`from`, `event`, `to`, `machineName`, `attempts`, `effects`, `error`, `effect`, `rule`, `branch`) is dropped, so the runner's value always wins, and a `logContext` field wins over a `correlate` field of the same name. A `logContext` that is `null`, an array, not an object, an instance of a class, or an object of another realm throws `InvalidRunnerConfigError` before the row is read: pass an object literal or an `Object.create(null)` record. One runner serves every request: there is no need for a runner per request.
 - **Declaration files.** Every entrypoint ships `.d.mts` (ESM) and `.d.cts` (CJS) declarations for `moduleResolution` `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Old database states.** `verifyMachine(machine, { allowUnreachable })` accepts historical states that no transition reaches from `initial`. It still flags any reachable state that cannot finish.
+- **States that are valid ends (`settled`).** `verifyMachine(machine, { settled: ["CONFIRMED"] })` and `analyzeMachine` count each listed state as a valid end for the trap check, while the state keeps its outgoing edges: a confirmed order that can still be cancelled passes with no fake terminal step. With terminal states, a state that reaches a settled state is not a trap; with none, a settled state needs no edge to another state. The reachable states and the other checks stay the same. `settled` is checked as `allowUnreachable` is: a value that is not an array, or a state the machine does not declare, throws `InvalidMachineDefinitionError`. `exploreMachine` takes the same `settled` list for its `CANNOT_FINISH` check; with `verifyMachine` and `explore`, pass it at the top level only.
 
 ## Results, Reasons, and Rules
 
@@ -36,8 +38,8 @@ data.
 | `UPDATE_FAULT` | The branch `update` threw, returned `undefined` or returned a promise. No later branch runs. The result holds `cause`, `rule` and `branch`. | `UpdateFaultError` |
 | `GUARD_BLOCKED` | Each branch has a guard and each guard returned `false`. The result lists the `refused` rules. | `GuardBlockedError` |
 
-The core checks in this order: state, event, edge, payload, guards, then the `update` of the branch that passed. A success returns one frozen
-object per branch, and a `NO_TRANSITION`, `MISSING_PAYLOAD` or `GUARD_BLOCKED` result returns one
+The core checks in this order: state, event, edge, payload, guards, then the `update` of the branch that passed. A success of a branch with no `update` returns one frozen
+object per branch (a success with `nextCtx` is built per call), and a `NO_TRANSITION`, `MISSING_PAYLOAD` or `GUARD_BLOCKED` result returns one
 frozen object per cell, the same object on every call. An
 `UNKNOWN_STATE`, `UNKNOWN_EVENT`, `GUARD_FAULT` or `UPDATE_FAULT` result is built per call and frozen at its top
 level; its `cause` is the thrown value itself.
@@ -173,7 +175,10 @@ export const intents = paid.ok ? paid.intents : [];
 // intents: [{ type: "SEND_RECEIPT", id: "PLACED:PAY:card#0", data: { template: "receipt" } }]
 ```
 
-### The error classes of `assert` and `dispatchOrThrow`
+### The error classes of `assert`
+
+`assert` throws one error class for each reason. `dispatchOrThrow` of the runner throws the same
+class for the same reason.
 
 <!-- example: error classes -->
 
@@ -211,11 +216,12 @@ export const paidByCard = inspectGraph(orderMachine).edges.find(
 ### An outbox in the same write (`intents` in `compareAndSet`)
 
 Key each outbox row on the machine name, the entity key, the replaced token and the intent id.
-Encode the tuple injectively: for a key of several parts, put each part in the array, as
+Encode the tuple injectively: for an entity key of several parts, put each part in the array, as
 `JSON.stringify([machine.name, tenantId, orderId, token, intent.id])` does below. The machine name
 keeps two machines apart that reach the same rule id at the same token. Each handler gets the same
-`key`, `token` and `intent`, so it builds the same key. The key is the same for each delivery of one commit and differs between commits, as long
-as the adapter never reuses a token for an entity.
+`key`, `token` and `intent`, so it builds the same outbox key. The outbox key is the same for each
+delivery of one commit and differs between commits, as long as the adapter never reuses a token
+for an entity.
 
 <!-- example: intents in compareAndSet -->
 
@@ -444,7 +450,8 @@ no effect handler, no `correlate`, no logger and no clock.
 
 `replay` reads the list's `length` one time, then each entry when it gets to it, so it never reads
 an entry after a refusal. An entry that is not a plain object with an own string `event`, or that
-has a getter, gives the failure `INVALID_ENTRY` at its position, and no getter runs. A start state
+is a getter on the list, or has a getter for `event` or `payload`, gives the failure
+`INVALID_ENTRY` at its position, and no getter runs. `replay` reads no other field of an entry. A start state
 the machine does not declare gives `UNKNOWN_STATE` at `0`. A machine not made by `defineMachine`,
 a start that is not a plain object with own `state` and `ctx`, or a list that is not an array,
 throws `TypeError`.
@@ -561,6 +568,43 @@ export function cancelOrder(
 }
 ```
 
+## A write-once machine (`events: {}`)
+
+Some records never change state: an uploaded file is stored as processed in one insert, with no
+step after it. Define such a machine with `events: {}` and one state that is both `initial` and
+`terminal`. `defineMachine` accepts no events only in that shape: a machine with no events and a
+second state, or whose initial state is not terminal, still throws
+`InvalidMachineDefinitionError` "empty events".
+
+`verifyMachine` and `analyzeMachine` pass it with no `UNUSED_EVENT` and no `TRAP_STATE`.
+`validEvents` returns `[]`, `can` returns `false`, and `transition` refuses any event with
+`UNKNOWN_EVENT`. A runner refuses every `dispatch` with `UnknownEventError` before it reads the
+row, as it does for an event the machine does not declare. In TypeScript the event type is
+`never`, so a `dispatch` call does not compile.
+
+The example below comes from [`examples/upload-write-once.ts`](./examples/upload-write-once.ts),
+which the test suite runs.
+
+<!-- example: write-once upload -->
+
+```ts
+export const upload = defineMachine({
+  name: "upload",
+  context: context<{ readonly fileId: string; readonly bytes: number }>(),
+  events: {},
+  initial: "PROCESSED",
+  terminal: ["PROCESSED"],
+  transitions: { PROCESSED: {} },
+});
+
+// The verifier passes it: no unused event, and no trap state.
+export const report = verifyMachine(upload);
+
+// Nothing can move a processed upload.
+export const nextEvents = upload.validEvents("PROCESSED"); // []
+export const finished = upload.isTerminal("PROCESSED"); // true
+```
+
 ## State deadlines (`deadlines`, `of`, `due`)
 
 `deadlines(machine, { STATE: { after, send } })` from `@braingrid/brainfsm/flow` declares, per
@@ -627,7 +671,9 @@ const runner = createRunner(documentMachine, {
       if (!row || row.status !== input.from || row.version !== input.token) {
         return { applied: false as const };
       }
-      const next = { status: input.to, version: row.version + 1, enteredAt: row.enteredAt };
+      // A new state starts its own deadline: keep enteredAt only when the state stays the same.
+      const enteredAt = input.to === row.status ? row.enteredAt : Date.now();
+      const next = { status: input.to, version: row.version + 1, enteredAt };
       rows.set(rowId(input.key), next);
       return { applied: true as const, row: next };
     },

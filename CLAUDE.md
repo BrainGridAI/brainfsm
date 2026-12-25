@@ -11,7 +11,7 @@ this file with it.
 |---|---|
 | Repo | `BrainGridAI/brainfsm` |
 | Tracker | radial.build, workspace `braingrid`, team **`FSM`** |
-| Package | npm `@braingrid/brainfsm` (public; subpaths `/runner`, `/testing`, `/mermaid`). The scanner reads the name from `BRAINFSM_PACKAGE_NAME` in `src/testing/scanner-rules.ts` |
+| Package | npm `@braingrid/brainfsm` (public; subpaths `/runner`, `/testing`, `/mermaid`, `/flow`). The scanner reads the name from `BRAINFSM_PACKAGE_NAME` in `src/testing/scanner-rules.ts` |
 
 Root `orca.yaml` calls the shared kit for setup and archive and waits for setup before agent startup.
 Provisioning runs through `.kit/kit.sh` and `.kit/kit.env`; read failures in `.kit/state/kit-errors.log` (`.context/kit-errors.log` in an old checkout that has `.context` and no `.kit/state`).
@@ -38,7 +38,9 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 |---|---|
 | Pure machine compiler, dispatch table, errors, `safeCorrelate` | `src/core/` and `src/index.ts` |
 | Adapter-based CAS retry runner, `isOwned` fence check, `deferEffects` | `src/runner/index.ts` |
-| Graph verifier (`verifyMachine`), TS lexer (`lex.ts`), and correlation scanner (`correlate-scanner.ts`, `scanner-*.ts`) | `src/testing/` |
+| Graph verifier (`verifyMachine`), explorer over sample inputs (`explore.ts`), TS lexer (`lex.ts`), and correlation scanner (`correlate-scanner.ts`, `scanner-*.ts`) | `src/testing/` |
+| Generated tests of the core and the explorer (fast-check, development only) | `tests/unit/generated-machines.ts` |
+| Flow entrypoint (`replay`, `subject`, `transitionAll`, `deadlines`): pure functions over a defined machine, no storage, clock or logger | `src/flow/index.ts` |
 | Mermaid `stateDiagram-v2` exporter and `inspectGraph` | `src/mermaid/index.ts` |
 | Unit, SQLite CAS concurrency integration, and V8 microbenchmarks | `tests/unit/`, `tests/integration/`, `tests/bench/` |
 | Customer changelog: one typed file per entry; `CHANGELOG.md` and `docs/changelog.md` are generated, list released versions only, and change only in a version pull request (`pnpm changelog release <version>`) | `changelog/entries/`, how to add one: [changelog/README.md](changelog/README.md) |
@@ -47,7 +49,7 @@ dual ESM (`.mjs` + `.d.mts`) / CommonJS (`.cjs` + `.d.cts`) build output under `
 
 ### Isomorphic purity and bundle ceiling
 - Zero runtime `dependencies` in `package.json`, and zero `node:*`, `fs`, `path`, or `process`
-  imports in `src/core/`, `src/runner/`, or `src/mermaid/`.
+  imports in `src/core/`, `src/runner/`, `src/flow/`, or `src/mermaid/`.
 - Pre-computed `TransitionSuccess` and `validEvents` arrays returned by `src/core/` are deeply
   `Object.freeze`d so callers cannot corrupt shared table entries.
 - Map state, event, and effect handler strings through `Map<string, number>` or frozen

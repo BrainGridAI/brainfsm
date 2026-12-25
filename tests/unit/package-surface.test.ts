@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { specifiersOf } from "../support/require-scan.js";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 /** K1: the core ceiling in bytes gzipped (FSM-27 D3). */
@@ -48,224 +49,12 @@ const K3_RE = new RegExp(
   "iu",
 );
 
-/** Unwraps parentheses, casts, `!`, `??`, `||`, `&&` and `?:` to the expressions a value comes from. */
-const leavesOf = (e: ts.Expression): ts.Expression[] => {
-  if (
-    ts.isParenthesizedExpression(e) ||
-    ts.isAsExpression(e) ||
-    ts.isNonNullExpression(e) ||
-    ts.isSatisfiesExpression(e)
-  ) {
-    return leavesOf(e.expression);
-  }
-  if (ts.isConditionalExpression(e)) return [...leavesOf(e.whenTrue), ...leavesOf(e.whenFalse)];
-  if (
-    ts.isBinaryExpression(e) &&
-    [
-      ts.SyntaxKind.QuestionQuestionToken,
-      ts.SyntaxKind.BarBarToken,
-      ts.SyntaxKind.AmpersandAmpersandToken,
-      ts.SyntaxKind.CommaToken,
-    ].includes(e.operatorToken.kind)
-  ) {
-    return [...leavesOf(e.left), ...leavesOf(e.right)];
-  }
-  return [e];
-};
-
-/** The name an identifier, a property read or an element read with a string key gives. */
-const nameOf = (e: ts.Expression): string => {
-  const [leaf] = leavesOf(e);
-  if (!leaf) return "";
-  if (ts.isIdentifier(leaf) || ts.isStringLiteral(leaf)) return leaf.text;
-  if (ts.isPropertyAccessExpression(leaf)) return leaf.name.text;
-  if (ts.isElementAccessExpression(leaf) && ts.isStringLiteralLike(leaf.argumentExpression)) {
-    return leaf.argumentExpression.text;
-  }
-  return "";
-};
-
-/**
- * Every module specifier and require-like call of one source file. A name assigned from
- * `createRequire`, from `require`, from a call of a `createRequire` alias or from another alias is
- * an alias too, and each call through one is listed with its argument (`<computed>` when the
- * argument is not a string literal).
- */
-const specifiersOf = (file: string, text = readFileSync(file, "utf8")) => {
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
-  const creators = new Set(["createRequire"]);
-  const requirers = new Set(["require"]);
-  // Each binding: the bound name, where its value comes from, and whether the whitelist allows it:
-  // an import specifier, a `const` declaration, or an assignment that is a whole statement.
-  const bindings: Array<[string, ts.Expression, boolean]> = [];
-  const collect = (node: ts.Node) => {
-    // `import { createRequire as make }` and `import { require as r }` bind an alias too.
-    if (ts.isImportSpecifier(node)) {
-      bindings.push([node.name.text, node.propertyName ?? node.name, true]);
-    }
-    if (ts.isVariableDeclaration(node) && node.initializer) {
-      const isConst = (node.parent.flags & ts.NodeFlags.Const) !== 0;
-      if (ts.isIdentifier(node.name)) bindings.push([node.name.text, node.initializer, isConst]);
-      else if (ts.isObjectBindingPattern(node.name)) {
-        for (const el of node.name.elements) {
-          const key = el.propertyName ?? el.name;
-          if (ts.isIdentifier(el.name) && (ts.isIdentifier(key) || ts.isStringLiteral(key))) {
-            bindings.push([el.name.text, key, isConst]);
-          }
-        }
-      }
-    }
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isIdentifier(node.left)
-    ) {
-      bindings.push([node.left.text, node.right, ts.isExpressionStatement(node.parent)]);
-    }
-    ts.forEachChild(node, collect);
-  };
-  collect(sf);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const [name, init] of bindings) {
-      for (const leaf of leavesOf(init)) {
-        const from = ts.isCallExpression(leaf) ? "" : nameOf(leaf);
-        const madeBy = ts.isCallExpression(leaf) ? nameOf(leaf.expression) : "";
-        const target = creators.has(from)
-          ? creators
-          : requirers.has(from) || creators.has(madeBy)
-            ? requirers
-            : undefined;
-        if (target && !target.has(name)) {
-          target.add(name);
-          grew = true;
-        }
-      }
-    }
-  }
-  const specs: string[] = [];
-  const requireCalls: string[] = [];
-  const visit = (node: ts.Node) => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      specs.push(node.moduleSpecifier.text);
-    }
-    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-      const lit = node.argument.literal;
-      if (ts.isStringLiteral(lit)) specs.push(lit.text);
-    }
-    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      const e = node.moduleReference.expression;
-      if (ts.isStringLiteral(e)) specs.push(e.text);
-    }
-    if (ts.isCallExpression(node)) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        const arg = node.arguments[0];
-        specs.push(arg && ts.isStringLiteral(arg) ? arg.text : "<computed>");
-      }
-      const name = nameOf(node.expression);
-      const arg = node.arguments[0];
-      if (creators.has(name)) requireCalls.push(`${name}()`);
-      else if (requirers.has(name)) {
-        requireCalls.push(
-          `${name}(${arg && ts.isStringLiteralLike(arg) ? JSON.stringify(arg.text) : "<computed>"})`,
-        );
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-
-  // A whitelist (FND56 to FND59): a require-like name may only be called, bound by an allowed
-  // binding, or checked. Every other use of its value (an object property, an argument, a return
-  // value, an array item, a default, an assignment inside an expression, a `let` binding) is
-  // listed as `<name><escaped>`.
-  const aliasLeaves = new Set<ts.Node>();
-  for (const [name, init, allowed] of bindings) {
-    if (allowed && (creators.has(name) || requirers.has(name))) {
-      for (const leaf of leavesOf(init)) aliasLeaves.add(leaf);
-    }
-  }
-  const isNamePosition = (n: ts.Identifier): boolean => {
-    const p = n.parent;
-    if (!p) return true;
-    if (ts.isPropertyAccessExpression(p) && p.name === n) return true;
-    if (ts.isCallExpression(p) && p.expression === n) return true;
-    // The target of an assignment is a name only when the assignment is a whole statement.
-    if (
-      ts.isBinaryExpression(p) &&
-      p.left === n &&
-      p.operatorToken.kind === ts.SyntaxKind.EqualsToken
-    ) {
-      return ts.isExpressionStatement(p.parent);
-    }
-    if (
-      (ts.isVariableDeclaration(p) ||
-        ts.isParameter(p) ||
-        ts.isPropertySignature(p) ||
-        ts.isPropertyDeclaration(p) ||
-        ts.isPropertyAssignment(p) ||
-        ts.isMethodSignature(p) ||
-        ts.isFunctionDeclaration(p)) &&
-      p.name === n
-    ) {
-      return true;
-    }
-    if (ts.isImportSpecifier(p)) return true;
-    // In a binding element only the bound name and the property name are names; a default value
-    // (`{ load = req }`) is a use of the value (FND57).
-    if (ts.isBindingElement(p)) return p.name === n || p.propertyName === n;
-    // A check of the value is no escape: `x !== undefined`, `!x`, `typeof x`.
-    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) return true;
-    if (ts.isTypeOfExpression(p)) return true;
-    if (
-      ts.isBinaryExpression(p) &&
-      [
-        ts.SyntaxKind.EqualsEqualsEqualsToken,
-        ts.SyntaxKind.ExclamationEqualsEqualsToken,
-        ts.SyntaxKind.EqualsEqualsToken,
-        ts.SyntaxKind.ExclamationEqualsToken,
-      ].includes(p.operatorToken.kind)
-    ) {
-      return true;
-    }
-    // A type position is a name. The expression of a class `extends` clause is an
-    // ExpressionWithTypeArguments, which TypeScript counts as a type node, but it runs code, so it
-    // is not a type position (FND61). `implements` and interface `extends` run no code.
-    for (let a: ts.Node | undefined = p; a; a = a.parent) {
-      if (
-        ts.isExpressionWithTypeArguments(a) &&
-        ts.isHeritageClause(a.parent) &&
-        a.parent.token === ts.SyntaxKind.ExtendsKeyword &&
-        ts.isClassLike(a.parent.parent)
-      ) {
-        return false;
-      }
-      if (ts.isTypeNode(a)) return true;
-    }
-    return false;
-  };
-  const escapes = (node: ts.Node) => {
-    if (
-      ts.isIdentifier(node) &&
-      (creators.has(node.text) || requirers.has(node.text)) &&
-      !aliasLeaves.has(node) &&
-      !isNamePosition(node)
-    ) {
-      requireCalls.push(`${node.text}<escaped>`);
-    }
-    ts.forEachChild(node, escapes);
-  };
-  escapes(sf);
-  return { specs, requireCalls };
-};
-
 /** The names whose every mention in src/ is pinned (FND58). */
 const LOADER_NAMES = new Set([
   "createRequire",
+  // The one function that receives a loader (FND15): each mention of its name is pinned, so no
+  // alias, renamed export or second declaration can make the name stand for another function.
+  "registerTypeScriptSearchDir",
   "require",
   "module",
   "node:module",
@@ -304,6 +93,7 @@ const PINNED_LOADER_MENTIONS: Record<string, Record<string, number>> = {
     createRequire: 3,
     module: 19,
     "node:module": 1,
+    registerTypeScriptSearchDir: 2,
     require: 7,
   },
   "src/testing/lex.ts": { module: 1, require: 1 },
@@ -322,6 +112,7 @@ const PINNED_LOADER_MENTIONS: Record<string, Record<string, number>> = {
     getBuiltinModule: 2,
     module: 1,
     "node:module": 1,
+    registerTypeScriptSearchDir: 1,
   },
   "src/testing/scanner-tsconfig.ts": { module: 7, require: 1 },
 };
@@ -362,6 +153,18 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(K3.length).toBeGreaterThanOrEqual(15);
     expect(K3.every((w) => K3_RE.test(w))).toBe(true);
     expect(K3_RE.test("lint-staged")).toBe(false);
+  });
+
+  it("FSM-35 AC23: fast-check is a devDependency only, and there is no runtime dependency", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
+      string,
+      Record<string, string> | undefined
+    >;
+    expect(pkg.dependencies).toBeUndefined();
+    expect(pkg.devDependencies?.["fast-check"]).toMatch(/^\d+\.\d+\.\d+$/);
+    for (const field of ["peerDependencies", "optionalDependencies"]) {
+      expect(Object.keys(pkg[field] ?? {}), field).not.toContain("fast-check");
+    }
   });
 
   it("FSM-27 AC20: dependencies is empty, and no dependency list names a host package", () => {
@@ -409,7 +212,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     // The one require alias: the scanner loads the optional typescript peer through createRequire.
     // The one escape: the directory scan hands Node's createRequire to the typescript loader.
     expect(requireFiles).toEqual([
-      "src/testing/correlate-scanner.ts: createRequire<escaped>",
+      "src/testing/correlate-scanner.ts: createRequire<escaped to registerTypeScriptSearchDir from ./scanner-ts-erase.js>",
       'src/testing/scanner-ts-erase.ts: createRequire(),req("typescript")',
     ]);
   });
@@ -445,7 +248,47 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "req<escaped>",
     ]);
     expect(calls(`${req} const loaders = { req }; loaders.req("x");`)).toContain("req<escaped>");
-    expect(calls(`${req} use(req);`)).toContain("req<escaped>");
+    expect(calls(`${req} use(req);`)).toContain("req<escaped to use>");
+    // FND12: the entry names the callee, so the escape cannot move to an object property and
+    // still match the pinned list.
+    expect(calls(`${req} const m = { make: req }; reg(m.make);`)).toEqual([
+      "createRequire()",
+      'req("typescript")',
+      "req<escaped>",
+    ]);
+    expect(calls(`${req} reg(req);`)).toEqual([
+      "createRequire()",
+      'req("typescript")',
+      "req<escaped to reg>",
+    ]);
+    expect(calls(`${req} api.reg(1, req);`)).toContain("req<escaped to api.reg>");
+    // FND13: a method with the pinned name, or a local function that shadows the import, is a
+    // different callee from the imported function.
+    const imp = 'import { reg } from "./reg.js";';
+    expect(calls(`${imp} ${req} reg(req);`)).toContain("req<escaped to reg from ./reg.js>");
+    // FND15: the exporting module can make the pinned name stand for another function.
+    expect(calls("function other() {} export { other as reg };")).toEqual([
+      "other<exported as reg>",
+    ]);
+    expect(calls('export { other as reg } from "./x.js";')).toEqual([
+      "other<exported as reg from ./x.js>",
+    ]);
+    expect(calls("function other() {} export const reg = other;")).toEqual([
+      "reg<exported alias of other>",
+    ]);
+    expect(calls("function reg() {} export { reg, reg as reg };")).toEqual([]);
+    // FND14: a renamed import reads another export of the same module.
+    expect(calls(`import { other as reg } from "./reg.js"; ${req} reg(req);`)).toContain(
+      "req<escaped to other as reg from ./reg.js>",
+    );
+    expect(calls(`${imp} ${req} const hooks = { reg }; hooks.reg(req);`)).toContain(
+      "req<escaped to hooks.reg>",
+    );
+    expect(calls(`${imp} ${req} function f(reg) { reg(req); }`)).toContain(
+      "req<escaped to reg (local)>",
+    );
+    expect(calls(`${req} function reg() {} reg(req);`)).toContain("req<escaped to reg (local)>");
+    expect(calls(`${req} reg((req as never)!);`)).toContain("req<escaped to reg>");
     expect(calls(`${req} function get() { return req; }`)).toContain("req<escaped>");
     expect(calls(`${req} const list = [req];`)).toContain("req<escaped>");
     // FND57: a destructuring default is a use of the value too.
@@ -460,6 +303,11 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       "req<escaped>",
     );
     expect(calls(`${req} class A extends req("left-pad").Base {}`)).toContain('req("left-pad")');
+    // FND62: an instantiation expression is a use of the value. The emitted JavaScript drops its
+    // type arguments, so the scan sees the alias it binds and the value it passes.
+    expect(calls(`${req} const r2 = req<string>; r2("left-pad");`)).toContain('r2("left-pad")');
+    expect(calls(`${req} use(req<string>);`)).toContain("req<escaped to use>");
+    expect(calls(`${req} const m = { load: req<never> }; m.load("x");`)).toContain("req<escaped>");
     // A type argument and an `implements` clause stay type positions.
     expect(calls(`${req} class B extends Object implements Array<typeof req> {}`)).not.toContain(
       "req<escaped>",
@@ -468,6 +316,28 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(
       calls("type T = { createRequire?: (from: string) => unknown }; const x = m.createRequire;"),
     ).toEqual([]);
+  });
+
+  it("FSM-27 AC20: a require alias that the module exports is listed as exported (FND9)", () => {
+    const calls = (text: string) => specifiersOf("bad.ts", text).requireCalls;
+    const req = 'const req = createRequire(here); req("typescript");';
+    // An alias that the module exports leaves the file, in every export form.
+    expect(calls(`${req} export let load: (n: string) => unknown; load = req;`)).toContain(
+      "load<exported>",
+    );
+    expect(calls(`${req} export const load2 = req;`)).toContain("load2<exported>");
+    expect(calls(`${req} export { req as load3 };`)).toContain("req<exported>");
+    expect(calls(`${req} export default req;`)).toContain("req<exported>");
+    expect(calls(`${req} export const other = 1;`)).not.toContain("req<exported>");
+    // FND11: a name bound at any depth of a destructuring pattern is exported too.
+    const nested = (pattern: string, value: string, name: string) =>
+      calls(`${req} export let ${pattern} = ${value}; ${name} = req;`);
+    expect(nested("{ nested: { load4 } }", "{ nested: { load4: 0 } }", "load4")).toContain(
+      "load4<exported>",
+    );
+    expect(nested("[[load5]]", "[[0]]", "load5")).toContain("load5<exported>");
+    expect(nested("{ a: [{ load6 = 0 }] }", "{ a: [{}] }", "load6")).toContain("load6<exported>");
+    expect(nested("[, ...load7]", "[0]", "load7")).toContain("load7<exported>");
   });
 
   it("FSM-27 AC20: each entrypoint's option and config fields are the 0.2.0 ones plus update", () => {
@@ -486,12 +356,24 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         TransitionBranch: ["effects", "guard", "id", "to", "update"],
       },
       "runner/index": {
-        DispatchOptions: ["deferEffects", "isOwned", "payload"],
+        DispatchOptions: ["deferEffects", "isOwned", "logContext", "payload"],
         RunnerConfig: ["adapter", "effects", "logger", "maxAttempts"],
       },
       "testing/index": {
         CorrelatedMachinesOptions: ["exclude", "include", "rootDir"],
-        VerifyMachineOptions: ["allowUnreachable"],
+        // FSM-35: the explore options and the one new field of verifyMachine.
+        ExploreOptions: [
+          "abstract",
+          "allow",
+          "invariants",
+          "maxConfigurations",
+          "maxDepth",
+          "payloads",
+          "settled",
+          "start",
+        ],
+        VerifyAndExploreOptions: ["allowUnreachable", "explore", "settled"],
+        VerifyMachineOptions: ["allowUnreachable", "settled"],
       },
       "mermaid/index": { MermaidOptions: ["direction"] },
       "flow/index": {},
@@ -505,6 +387,28 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       if (Object.keys(counts).length > 0) pins[relative(ROOT, file)] = counts;
     }
     expect(pins).toEqual(PINNED_LOADER_MENTIONS);
+  });
+
+  it("FSM-27 AC20: the one function that receives a loader is pinned by its whole text (FND15)", () => {
+    // Its one mention in scanner-ts-erase.ts is this declaration, and the text fixes what it does
+    // with the loader it receives: it only stores it.
+    const file = join(ROOT, "src", "testing", "scanner-ts-erase.ts");
+    const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ES2022, true);
+    const decls = sf.statements.filter(
+      (st): st is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(st) && st.name?.text === "registerTypeScriptSearchDir",
+    );
+    expect(decls.map((d) => d.getText(sf))).toEqual([
+      [
+        "export function registerTypeScriptSearchDir(",
+        "  dir: string,",
+        "  createRequire?: (from: string) => RequireLike,",
+        "): void {",
+        "  if (createRequire !== undefined) registeredCreateRequire = createRequire;",
+        "  if (!typeScriptSearchDirs.includes(dir)) typeScriptSearchDirs.push(dir);",
+        "}",
+      ].join("\n"),
+    ]);
   });
 
   it("FSM-27 AC20: the pin sees a namespace read of createRequire that the alias scan misses (FND58)", () => {
@@ -571,6 +475,7 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         "MachineVerificationError",
         "analyzeMachine",
         "assertCorrelatedMachines",
+        "exploreMachine",
         "lexTypeScriptNonCode",
         "scanCorrelatedMachines",
         "scanCorrelatedMachinesInSource",

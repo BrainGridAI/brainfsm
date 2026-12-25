@@ -27,7 +27,7 @@ Your adapter implements `load(key)` and `compareAndSet(input)` (typed with `Adap
 1. **`load(key)`**: SELECT the entity row scoped by tenant and primary key (`WHERE tenant_id = $1 AND id = $2`). Return `null` (or `undefined`) when missing or belonging to another tenant. Return `{ state, ctx, token, row }` when found.
 2. **`compareAndSet(input)`**: Execute one atomic conditional write (`WHERE tenant_id = $1 AND id = $2 AND status = $3 AND version = $4`). Write `input.nextCtx` as the new context in the same statement. It is the value the branch `update` returned, or the loaded `input.ctx` itself when the branch has no `update`, so an adapter that always writes `input.nextCtx` never loses a field. A `null` next context is written as `null`. On a retry after a lost write, the runner calls `update` again on the context it loaded again, so `input.nextCtx` never comes from a lost read.
    - If `1` row updated, return `{ applied: true, row: updatedRow }` (with an explicit `row` property).
-   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` on retry attempts (`attempt < maxAttempts`) or whenever `options.isOwned` is set to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or retryable `CONFLICT`), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
+   - If `0` rows updated, return `{ applied: false }` (and `runner` will call `load(key)` once more to classify `NOT_FOUND`, `OWNERSHIP_LOST`, or `CONFLICT`: before a retry, and also after the last attempt, at `maxAttempts: 1` too, with no write after that load), or return `{ applied: false, current }` if your query already fetched the conflicting row (`current: null` means deleted; `current: snapshot` skips an extra SELECT round-trip).
 
 Never mutate `key`: `runner` forwards the caller's exact `===` `key` reference to every `load`, `compareAndSet`, and `effects` handler call so tenant and transaction handles stay bound. The caller must not change it either while `dispatch` runs. When a key comes from an object that other code can change, pass a copy (`{ tenantId: key.tenantId, id: key.id }`), as `fireDeadline` in [docs/api.md](./api.md) does.
 
@@ -40,6 +40,8 @@ Status-only CAS (`WHERE id = $1 AND status = $2`) works for acyclic machines wit
 - A status-only `WHERE status = 'STREAMING'` write from Worker A still matches and clobbers Worker B's columns.
 
 Include a monotonic integer `version INTEGER NOT NULL DEFAULT 0` column (`SET status = $3, version = version + 1 WHERE tenant_id = $1 AND id = $2 AND status = $4 AND version = $5`) on every mutable entity table, and map `token: row.version` in `LoadedSnapshot`. On PostgreSQL 11+, `ALTER TABLE runs ADD COLUMN version INTEGER NOT NULL DEFAULT 0` populates existing and concurrent rows atomically in one metadata-only statement; on engines without instant `NOT NULL DEFAULT`, add `version INTEGER DEFAULT 0` first so new inserts default to `0`, backfill `UPDATE ... SET version = 0 WHERE version IS NULL`, and then apply `NOT NULL`. Always return the updated row from a single atomic `UPDATE ... RETURNING *` statement (such as `tx.$queryRaw` in Prisma) rather than a separate `UPDATE` followed by `SELECT`, which under `READ COMMITTED` isolation can observe a later writer's row.
+
+When a write loses, return `{ applied: false, current }` with the row you read back, `current: null` when the row is gone, or no `current` when the adapter cannot read it in the same statement. With no `current` on the last attempt, the runner loads the row one time and returns `NOT_FOUND` (no row), `OWNERSHIP_LOST` (`isOwned` refuses the loaded row) or `CONFLICT`, also at `maxAttempts: 1`, and writes nothing more. Before the last attempt, a lost write with no `current` loads the row and retries.
 
 ## Pattern 2: Lease and Turn-Fence Checks (`isOwned`)
 
@@ -125,12 +127,150 @@ If either `dispatchOrThrow` call or the database `COMMIT` itself fails, `db.tran
 
 When one action must move several rows of one or more machines, such as an order and each of its lines, check them first with `transitionAll` from `@braingrid/brainfsm/flow`, then write every success in one transaction of your own store:
 
-1. Read each row with its state and version, scoped by tenant (`WHERE tenant_id = $1 AND order_id = $2`).
+1. Read the parent row with its state and version first, then list its child rows, each scoped by tenant (`WHERE tenant_id = $1 AND order_id = $2`). A child added after the parent read adds `1` to the parent's version (step 4), so the parent's version check in step 3 fails; a child list read before the parent can miss that child and still pass.
 2. Call `transitionAll([subject(order, row.status, ctx, key), ...lines], "CANCEL")`. A refusal names the row (`at`, `key`) and its `failure`; write nothing. Keep the tenant and the id as separate values in each key and in each query (`JSON.stringify([tenantId, id])`, never `` `${tenantId}:${id}` ``), so two tenants never share a key.
 3. In one transaction, write each success with a version check on its row (`UPDATE ... WHERE tenant_id = $1 AND id = $2 AND status = $from AND version = $version`). When an update matches `0` rows, throw so the transaction rolls back every write before it. When a success has `nextCtx` (its branch has an `update`), write `success.nextCtx` as the new context in the same statement; a `null` next context is written as `null`. A success with no `nextCtx` keeps the context you read: unlike the runner's `input.nextCtx`, it is absent when the branch has no `update`.
 4. When a new child row changes the result (a line added after the check), add `1` to the parent's version when you add the child, so the parent's version check fails.
 
 `brainfsm` runs no effect and logs nothing for these rows. Run your effects after `COMMIT`, as for Pattern 4. [docs/api.md](./api.md#one-event-several-records-subject-transitionall) shows a worked example that the test suite runs.
+
+### Move many rows in one write
+
+A sweep that moves many rows with one event, such as expiring every overdue order of a tenant,
+can write them with one SQL update instead of one `dispatch` per row. The runner has no batch
+method; this recipe uses `transitionAll` from `@braingrid/brainfsm/flow` and your own SQL:
+
+1. **Load** the rows of one tenant that are due (your own cutoff, such as `due_at <= $now`), in
+   any state, each with its state and version.
+2. **Check** them with `transitionAll`. When a row refuses at `at`, keep its refusal, drop the
+   row, and check the rest again until the check passes. `transitionAll` returns no successes
+   with a refusal, so the rows before `at` are checked again; guards are pure, so the result is
+   the same. A sweep that wants one check per row can call `machine.transition` for each row.
+3. **Write** with one update per pair of source and destination state, each row matched to its
+   own version, which the update adds `1` to, and scoped by tenant:
+
+   ```sql
+   UPDATE orders AS o SET status = $to, version = o.version + 1
+   FROM unnest($ids::text[], $versions::int[]) AS t(id, version)
+   WHERE o.tenant_id = $tenant AND o.id = t.id AND o.version = t.version AND o.status = $from
+   RETURNING o.id
+   ```
+
+4. **After the commit**, run the effects and write the log lines only for the returned ids. A row
+   that the update did not return lost a race to another writer and needs nothing.
+
+Keep these limits in mind:
+
+- A branch with an `update` gives each row its own `nextCtx`. Set it per row in the same
+  statement (add it to the `unnest` list), `null` included.
+- A store with no version column must repeat each guard condition in the `WHERE`, such as
+  `due_at <= $now`, so a row another writer postponed is not moved. Do not use the recipe there
+  for a self-transition or a branch with an `update`: two sweeps can then both match one row
+  (Pattern 1).
+- The effects and the log lines after the commit are best effort, as the runner's are: a crash
+  after the commit, or a lost answer of the update, loses them, and a second sweep cannot find the
+  moved rows again. A host that needs them durable writes the intents to an outbox in the same
+  transaction (Pattern 3).
+- `brainfsm` writes nothing and logs nothing for these rows: the log lines are your own.
+
+The example below comes from [`examples/order-expire-many.ts`](./examples/order-expire-many.ts),
+which the test suite runs.
+
+<!-- example: order machine -->
+
+```ts
+export const order = defineMachine({
+  name: "order",
+  events: { CONFIRM: null, EXPIRE: null, CANCEL: null },
+  initial: "PENDING",
+  terminal: ["EXPIRED", "CANCELLED"],
+  transitions: {
+    PENDING: {
+      CONFIRM: [{ to: "CONFIRMED" }],
+      EXPIRE: [{ to: "EXPIRED", effects: ["NOTIFY_EXPIRED"] }],
+      CANCEL: [{ to: "CANCELLED" }],
+    },
+    CONFIRMED: { CANCEL: [{ to: "CANCELLED" }] },
+    EXPIRED: {},
+    CANCELLED: {},
+  },
+});
+```
+
+<!-- example: expire due orders -->
+
+```ts
+export function expireDue(
+  store: Store,
+  tenantId: string,
+  now: number,
+  notify: (intent: EffectIntent<string>, orderId: string) => void,
+  log: (record: MovedRecord) => void,
+  hooks: SweepHooks = {},
+) {
+  // (a) Load the due rows of one tenant, in any state.
+  const rows = store.loadDue(tenantId, now);
+
+  // (b) Check them with transitionAll. A refusal at `at` names its row: keep it, drop the row,
+  //     and check the rest again. transitionAll returns no success with a refusal, so the rows
+  //     before `at` are checked again; guards are pure, so they give the same result.
+  const moves: Array<{ row: OrderRow; success: TransitionSuccess<string, string, string> }> = [];
+  const refused: Array<{ id: string; reason: string }> = [];
+  let rest = rows;
+  while (rest.length > 0) {
+    const checked = transitionAll(
+      rest.map((row) => subject(order, row.status, {}, row.id)),
+      "EXPIRE",
+    );
+    if (checked.ok) {
+      checked.results.forEach((success, i) => {
+        moves.push({ row: rest[i] as OrderRow, success });
+      });
+      break;
+    }
+    refused.push({ id: checked.key as string, reason: checked.failure.reason });
+    rest = rest.filter((_, i) => i !== checked.at);
+  }
+  if (moves.length === 0) return { moved: [] as string[], refused };
+
+  // (c) One update per pair of source and destination state, each row matched to its version.
+  const groups = new Map<string, typeof moves>();
+  for (const move of moves) {
+    const pair = JSON.stringify([move.success.from, move.success.to]);
+    const group = groups.get(pair);
+    if (group) group.push(move);
+    else groups.set(pair, [move]);
+  }
+  hooks.beforeWrite?.();
+  const moved = store.transaction((update) => {
+    const ids: string[] = [];
+    for (const group of groups.values()) {
+      const { from, to } = (group[0] as (typeof moves)[number]).success;
+      const returned = update({
+        tenantId,
+        from: from as OrderState,
+        to: to as OrderState,
+        ids: group.map((m) => m.row.id),
+        versions: group.map((m) => m.row.version),
+      });
+      // One push per id: a spread of a large group can pass the limit of function arguments.
+      for (const id of returned) ids.push(id);
+    }
+    hooks.afterUpdate?.();
+    return ids;
+  });
+
+  // (d) After the commit, run the effects and write the logs only for the returned ids. A row the
+  //     update did not return lost a race to another writer and needs nothing.
+  const byId = new Map(moves.map((m) => [m.row.id, m]));
+  for (const id of moved) {
+    const { success } = byId.get(id) as (typeof moves)[number];
+    log({ message: "Order expired", tenantId, orderId: id, from: success.from, to: success.to });
+    for (const intent of success.intents) notify(intent, id);
+  }
+  return { moved, refused };
+}
+```
 
 ## Pattern 5: Unknown-Commit Network Timeouts
 

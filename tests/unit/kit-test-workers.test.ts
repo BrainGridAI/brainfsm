@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  */
 async function loadConfig(budget: string | undefined) {
   vi.resetModules();
-  if (budget === undefined) vi.stubEnv("KIT_TEST_WORKERS", "");
-  else vi.stubEnv("KIT_TEST_WORKERS", budget);
+  // `undefined` removes the variable, so the no-budget case runs with it unset, not empty.
+  vi.stubEnv("KIT_TEST_WORKERS", budget);
   const loaded = await import("../../vitest.config.js");
   const test = (loaded.default as { test?: Record<string, unknown> }).test;
   if (!test) throw new Error("vitest.config.ts has no test block");
@@ -27,6 +27,7 @@ describe("vitest worker budget of the kit", () => {
 
   it("leaves the choice to vitest when the kit gives no budget", async () => {
     const test = await loadConfig(undefined);
+    expect("KIT_TEST_WORKERS" in process.env).toBe(false);
     expect(test.maxWorkers).toBeUndefined();
   });
 

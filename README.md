@@ -7,7 +7,7 @@
 **State machines for TypeScript that keep your database rows correct when many workers change them at once.**
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![npm: @braingrid/brainfsm v0.3.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.3.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
+[![npm: @braingrid/brainfsm v0.4.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.4.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
 
 <sub>Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)</sub>
 
@@ -17,7 +17,7 @@
 
 - **Safe writes.** `@braingrid/brainfsm/runner` saves each change with a Compare-And-Set (`CAS`) update, so only one of two racing workers wins. Side effects run after the write lands, never before.
 - **Checked in CI.** `@braingrid/brainfsm/testing` finds states that can never finish and branches that can never run. It also checks that every log line carries your entity IDs.
-- **Small and fast.** `0` runtime dependencies. `3,525` B gzipped after tree-shaking, or `4,277` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second, measured on `0.1.1`) on an Apple Silicon Mac and allocates `0` B.
+- **Small and fast.** `0` runtime dependencies. `3,552` B gzipped after tree-shaking, or `4,300` B for the whole entry bundle. One unguarded transition takes `13.84` ns (`72.3M` per second, measured on `0.1.1`) on an Apple Silicon Mac and allocates `0` B.
 - **Diagrams included.** `@braingrid/brainfsm/mermaid` draws any machine as a Mermaid chart.
 
 [Quickstart](#60-second-quickstart) · [Adapters](./docs/adapters.md) · [Comparison](./docs/comparison.md) · [Architecture](./docs/architecture.md) · [API](./docs/api.md) · [Changelog](./CHANGELOG.md)
@@ -59,8 +59,8 @@ Apps that drive rows with `switch` statements, or with state libraries that keep
 - Two webhooks arrive at once and both workers start the same job. `@braingrid/brainfsm/runner` runs effects and writes the log only after your database accepts the write, so only the worker that wins the write runs them.
 - A slow worker finishes after a newer one took over, and overwrites its work. Pass `isOwned` and the runner checks ownership before every write, then stops the old worker with `OWNERSHIP_LOST`.
 - One transaction moves two rows. The second update fails, but the first row already sent its webhook. `deferEffects` holds logs and effects until the whole transaction commits.
-- A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both.
-- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`.
+- A status that can never finish (a trap state), or a retry branch that an earlier branch always beats (a shadowed guard), ships without anyone noticing. `verifyMachine` fails CI on both. A state that is a valid place to stop but still has edges out, such as a confirmed order that can be cancelled, goes in `settled`, with no fake terminal step.
+- During an incident, a log line without the entity ID is useless. Each commit log carries the IDs you pick, such as `runId`, and row data cannot overwrite the `21` protected fields such as `userId` or `organizationId`. To add fields that only the caller knows, such as the tenant or the request ID, pass `logContext` to one `dispatch` call.
 
 The `20` reference machines in [`tests/fixtures/production-machines.ts`](./tests/fixtures/production-machines.ts) pin each case. [Engine Architecture](./docs/architecture.md) and [Persistence Adapters](./docs/adapters.md) explain how each guarantee works.
 
@@ -177,7 +177,7 @@ const result = await runRunner.dispatch(
 );
 
 if (!result.ok) {
-  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, GUARD_BLOCKED, or GUARD_FAULT
+  // NOT_FOUND, CONFLICT, OWNERSHIP_LOST, NO_TRANSITION, GUARD_BLOCKED, GUARD_FAULT, or UPDATE_FAULT
   console.warn("run_42 did not move:", result.reason);
 }
 ```
@@ -195,6 +195,7 @@ const diagram = toMermaid(researchRunMachine);
 ```
 
 - **Mermaid guard labels**: named guard functions (`function canRetrySynthesis(...)`) appear directly on exported Mermaid edges (`SYNTH_FAILED [canRetrySynthesis]`), whereas anonymous inline arrow guards render as `[guard]`.
+- **Explore the guards**: pass `explore: { start, payloads }` to `verifyMachine` to run your real guards and updates over sample start contexts and payloads. It fails CI on an order that gets stuck, with the event sequence that `replay` reproduces. `exploreMachine` returns the same result as data. See [docs/testing.md](./docs/testing.md#explore-a-machine-over-sample-inputs-exploremachine).
 - **Correlation check**: point `assertCorrelatedMachines({ rootDir })` at the folder that holds your machines, such as `src/machines`. It fails CI when a machine has no exported `correlate` projection, or when a projection key collides with a protected log field.
 - **TypeScript sources**: the check compiles `.ts`, `.tsx`, and `.jsx` files, so install the optional `typescript` peer (`>= 5.4`). Scan scope, JSX settings, and projection rules are in [docs/testing.md](./docs/testing.md).
 
@@ -210,7 +211,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.3.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,525`** | **`4,277`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.4.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,552`** | **`4,300`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -251,7 +252,7 @@ A database round trip takes about `0.5` to `5` ms, so the transition is rarely y
 - **Runtimes**: browsers, Edge runtimes, and Node `>= 22`. The core, `@braingrid/brainfsm/runner`, `@braingrid/brainfsm/mermaid`, and `@braingrid/brainfsm/flow` compile with `"types": []`, so they import no Node or DOM globals.
 - **TypeScript**: `>= 5.4`, with `moduleResolution` set to `"bundler"`, `"nodenext"`, or `"node16"`.
 - **Entrypoints**: `@braingrid/brainfsm` (core engine), `@braingrid/brainfsm/runner` (CAS writes, `isOwned` fences, post-commit effects), `@braingrid/brainfsm/testing` (CI graph and log-correlation checks), `@braingrid/brainfsm/mermaid` (`stateDiagram-v2` exporter), and `@braingrid/brainfsm/flow` (`replay`, `transitionAll`, `deadlines`). The flow entrypoint is not in the core closure.
-- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,318` B gzipped. The build fails above `4,352` B.
+- **Bundle budget**: the unbundled `dist/index.mjs` closure is `4,341` B gzipped. The build fails above `4,352` B.
 
 ## Persistence Adapters
 
@@ -395,8 +396,8 @@ The full `14`-row matrix across `8` approaches, side-by-side code, and a CAS rac
 
 | `reason` | When | Extra fields | `assert` throws |
 | --- | --- | --- | --- |
-| `NO_TRANSITION` | The state declares no edge for the event. | none | `NoTransitionError` |
-| `GUARD_BLOCKED` | Every guard of the cell returned `false`. | `refused`: the rule ids, in order | `GuardBlockedError` |
+| `NO_TRANSITION` | The state and the event are declared, and the cell has no edge. | none | `NoTransitionError` |
+| `GUARD_BLOCKED` | Each branch has a guard and each guard returned `false`. | `refused`: the rule ids, in order | `GuardBlockedError` |
 | `GUARD_FAULT` | A guard threw or returned a value that is not a boolean. Later branches do not run. | `rule`, `branch`, `cause` | `GuardFaultError` |
 | `MISSING_PAYLOAD` | The event is declared with `payload()` and the payload is `undefined`. No guard runs. | none | `MissingPayloadError` |
 | `UPDATE_FAULT` | The branch `update` threw, returned `undefined` or returned a promise. Later branches do not run. | `rule`, `branch`, `cause` | `UpdateFaultError` |
@@ -423,7 +424,8 @@ A branch lists each effect as a tag (`"SEND_RECEIPT"`) or as `{ type, data }` wi
 1. `TransitionFailureReason`, `DispatchFailureReason` and `BrainFsmErrorCode` have the new member `UPDATE_FAULT`, and `assert` and `dispatchOrThrow` can throw `UpdateFaultError`: add them to each exhaustive `switch`.
 2. `defineMachine` refuses a getter or a setter on the branch fields `to`, `guard`, `effects` and `update` with `InvalidMachineDefinitionError`. Write each as a plain property. A proxy branch now sees one `getOwnPropertyDescriptor` call per field.
 3. `compareAndSet` gets `nextCtx` beside `ctx`. Store it: an adapter that ignores it still commits the state, and loses the update. A machine with no `update` passes the loaded `ctx` as `nextCtx`.
-4. Key an outbox row or an idempotency key on `[machine.name, key, token, intent.id]`, so two machines never share a key. An effect that a 0.2.x worker already sent has a key with no machine name. For an intent committed before the upgrade, keep the 0.2.x key `[key, token, intent.id]` (store which form each receipt used, as the durable recipe in [docs/adapters.md](./docs/adapters.md) does), so a retry after the upgrade is not delivered twice.
+
+One upgrade step changes no result: key an outbox row or an idempotency key on `[machine.name, key, token, intent.id]`, so two machines never share a key. An effect that a 0.2.x worker already sent has a key with no machine name. For an intent committed before the upgrade, keep the 0.2.x key `[key, token, intent.id]` (store which form each receipt used, as the durable recipe in [docs/adapters.md](./docs/adapters.md) does), so a retry after the upgrade is not delivered twice.
 
 ## Moving from 0.1.x
 
@@ -445,7 +447,8 @@ The functions most apps call:
 | `defineMachine` | `@braingrid/brainfsm` | Defines and compiles a machine. Use `context<T>()` and `payload<T>()` to type it. |
 | `machine.transition`, `can`, `validEvents`, `assert` | `@braingrid/brainfsm` | Pure checks. They never log and never touch the database. |
 | `createRunner` | `@braingrid/brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
-| `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. |
+| `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. With `explore`, also on each defect `exploreMachine` finds. |
+| `exploreMachine` | `@braingrid/brainfsm/testing` | Runs the real guards and updates over sample inputs and names each deadlock, fault, broken invariant, rule never fired and state never reached. Each deadlock, fault and broken invariant comes with a trace that `replay` reproduces. |
 | `assertCorrelatedMachines` | `@braingrid/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
 | `toMermaid` | `@braingrid/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
 | `replay` | `@braingrid/brainfsm/flow` | Folds stored events through a machine with no effect, and names the first refusal. |

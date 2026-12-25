@@ -1,4 +1,9 @@
-import { type CorrelationPrimitive, PROTECTED_KEYS, safeCorrelate } from "../core/correlate.js";
+import {
+  type CorrelationPrimitive,
+  MAX_CORRELATION_KEYS,
+  PROTECTED_KEYS,
+  safeCorrelate,
+} from "../core/correlate.js";
 import {
   type EffectFailure,
   EffectsFailedError,
@@ -234,6 +239,14 @@ export type DispatchOptions<
   DeferRet = void,
 > = {
   readonly isOwned?: ((snapshot: LoadedSnapshot<State, Ctx, Token, Row>) => boolean) | undefined;
+  /**
+   * Host fields for each log line of this dispatch, such as a tenant or a request id. Read one
+   * time when the dispatch starts, with the limits of `correlate` (at most 32 primitive fields).
+   * Protected keys are kept; a field named like a runner field (`from`, `event`, `to`,
+   * `machineName`, `attempts`, `effects`, `error`, `effect`, `rule`, `branch`) is dropped, and a
+   * field wins over a `correlate` field of the same name.
+   */
+  readonly logContext?: Readonly<Record<string, CorrelationPrimitive>> | undefined;
   /**
    * Stages the `"Transition committed"` log and post-commit effect handlers behind `runPostCommit`.
    * Must register synchronously (`void` / non-thenable return); if registration throws or returns a
@@ -487,6 +500,93 @@ function isRealmRootObjectPrototype(proto: object): boolean {
   );
 }
 
+/** The fields a runner log line names itself: a `logContext` field never takes one of them. */
+const RUNNER_FIELD_KEYS: ReadonlySet<string> = new Set<string>([
+  "from",
+  "event",
+  "to",
+  "machineName",
+  "attempts",
+  "effects",
+  "error",
+  "effect",
+  "rule",
+  "branch",
+  "__proto__",
+  ...Object.getOwnPropertyNames(Object.prototype),
+]);
+
+/** The host fields of one dispatch, read one time when it starts. */
+type HostFields = Readonly<Record<string, CorrelationPrimitive>>;
+const NO_HOST_FIELDS: HostFields = freeze(
+  Object.create(null) as Record<string, CorrelationPrimitive>,
+);
+
+/**
+ * Reads `logContext` one time, with the limits of `correlate`: at most 32 own enumerable data
+ * properties whose value is a string, a finite number, a boolean or `null`. A key that is empty,
+ * holds a non-ASCII character, or names a runner field once cleaned and trimmed is dropped. A
+ * proxy whose traps throw gives no fields. With `read` false (no logger), only the type is checked.
+ *
+ * @throws InvalidRunnerConfigError when the value is `null`, an array, not an object, or an object
+ * whose prototype is neither `Object.prototype` nor `null`.
+ */
+function readLogContext(raw: unknown, machineName: string, read: boolean): HostFields {
+  if (raw === undefined) return NO_HOST_FIELDS;
+  const refuse = (): never => {
+    throw new InvalidRunnerConfigError(
+      `[${machineName}] logContext must be a plain object of primitive fields when provided`,
+    );
+  };
+  if (raw === null || typeof raw !== "object") return refuse();
+  let plain: boolean;
+  // A proxy trap that throws, here or on any later read, gives no host field at all, whatever
+  // it throws. The refusal is thrown only after this block.
+  try {
+    plain = !Array.isArray(raw);
+    if (plain) {
+      // Only an object literal of this realm or a null-prototype record: an object of another
+      // realm, or any prototype made to look like one, is refused.
+      const proto = Object.getPrototypeOf(raw) as object | null;
+      plain = proto === null || proto === Object.prototype;
+    }
+  } catch {
+    return NO_HOST_FIELDS;
+  }
+  if (!plain) return refuse();
+  if (!read) return NO_HOST_FIELDS;
+  const out: Record<string, CorrelationPrimitive> = Object.create(null);
+  try {
+    let kept = 0;
+    for (const k of Object.keys(raw)) {
+      if (kept >= MAX_CORRELATION_KEYS) break;
+      const clean = sanitizeControlChars(k).trim();
+      if (clean.length === 0 || RUNNER_FIELD_KEYS.has(clean)) continue;
+      let ascii = true;
+      for (let i = 0; ascii && i < k.length; i++) {
+        if (k.charCodeAt(i) > 0x7f) ascii = false;
+      }
+      if (!ascii) continue;
+      const d = ownDesc(raw, k);
+      if (d?.enumerable && "value" in d) {
+        const v: unknown = d.value;
+        if (
+          v === null ||
+          typeof v === "string" ||
+          typeof v === "boolean" ||
+          (typeof v === "number" && Number.isFinite(v))
+        ) {
+          out[k] = v;
+          kept++;
+        }
+      }
+    }
+  } catch {
+    return NO_HOST_FIELDS;
+  }
+  return freeze(out);
+}
+
 function lookupEffectHandler(
   rawEffects: unknown,
   effectName: string,
@@ -621,6 +721,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     snap: LoadedSnapshot<State, Ctx, Token, Row>,
     event: Ev,
     attempt: number,
+    host: HostFields,
   ): boolean => {
     if (!ownedFn) return true;
     try {
@@ -638,6 +739,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           attempts: attempt,
           error: formatErr(err),
         },
+        host,
       );
       throw err;
     }
@@ -651,10 +753,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     message: string,
     corr: Record<string, CorrelationPrimitive>,
     fields: Record<string, unknown>,
+    host: HostFields,
   ): void => {
     if (!logger) return;
+    // The host fields come first, so `safeLog` gives each its cleaned name; a correlate field
+    // of the same name is dropped, and one that cleans to a taken name gets a `#<n>` suffix.
     const filteredCorr: Record<string, CorrelationPrimitive> = Object.create(null);
+    for (const k of Object.keys(host)) filteredCorr[k] = host[k] as CorrelationPrimitive;
     for (const k of Object.keys(corr)) {
+      if (Object.hasOwn(host, k)) continue;
       const cleanTrimmed = sanitizeControlChars(k).trim();
       let asciiOnly = cleanTrimmed.length > 0 && !RESERVED_LOG_KEYS.has(cleanTrimmed);
       for (let idx = 0; asciiOnly && idx < k.length; idx++) {
@@ -676,9 +783,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     message: string,
     ctx: Ctx,
     fields: Record<string, unknown>,
+    host: HostFields,
   ): void => {
     if (!logger) return;
-    logWithCorrelation(level, message, safeCorrelate(internal.correlate, ctx), fields);
+    logWithCorrelation(level, message, safeCorrelate(internal.correlate, ctx), fields, host);
   };
 
   const failSimple = <Ev extends Event>(
@@ -698,12 +806,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     from: State,
     event: Ev,
     attempts: number,
+    host: HostFields,
   ): DispatchFailure<State, Ev> => {
-    logCorrelated("warn", `[${machineName}] Ownership lost on "${safeStr(event)}"`, ctx, {
-      from,
-      event,
-      attempts,
-    });
+    logCorrelated(
+      "warn",
+      `[${machineName}] Ownership lost on "${safeStr(event)}"`,
+      ctx,
+      { from, event, attempts },
+      host,
+    );
     return failSimple("OWNERSHIP_LOST", event, attempts);
   };
 
@@ -712,12 +823,15 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     from: State,
     event: Ev,
     attempts: number,
+    host: HostFields,
   ): DispatchFailure<State, Ev> => {
-    logCorrelated("warn", `[${machineName}] Transition conflict exhausted`, ctx, {
-      from,
-      event,
-      attempts,
-    });
+    logCorrelated(
+      "warn",
+      `[${machineName}] Transition conflict exhausted`,
+      ctx,
+      { from, event, attempts },
+      host,
+    );
     return failSimple("CONFLICT", event, attempts);
   };
 
@@ -725,6 +839,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     key: Key,
     event: Ev,
     attempt: number,
+    host: HostFields,
     priorSnap?: LoadedSnapshot<State, Ctx, Token, Row>,
   ): Promise<LoadedSnapshot<State, Ctx, Token, Row> | null> => {
     try {
@@ -749,14 +864,16 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       return normalized.snapshot;
     } catch (err) {
       if (priorSnap !== undefined) {
-        logCorrelated("error", `[${machineName}] Adapter failed`, priorSnap.ctx, {
-          from: priorSnap.state,
-          event,
-          attempts: attempt,
-          error: formatErr(err),
-        });
+        logCorrelated(
+          "error",
+          `[${machineName}] Adapter failed`,
+          priorSnap.ctx,
+          { from: priorSnap.state, event, attempts: attempt, error: formatErr(err) },
+          host,
+        );
       } else {
         safeLog("error", `[${machineName}] Adapter failed`, {
+          ...host,
           machineName,
           event,
           attempts: attempt,
@@ -782,6 +899,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     readonly committedToken: Token | undefined;
     readonly committedAttempts: number;
     readonly deferEffects: ((runPostCommit: () => Promise<void>) => void) | undefined;
+    readonly host: HostFields;
   }): Promise<DispatchSuccess<State, Ev, Effect, Row, Ctx>> => {
     const {
       key,
@@ -798,6 +916,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       committedToken,
       committedAttempts,
       deferEffects,
+      host,
     } = params;
 
     // Snapshot correlation fields immediately at commit time so later ctx mutations cannot spoof logs
@@ -816,6 +935,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           rule: committedRule,
           attempts: committedAttempts,
         },
+        host,
       );
     };
 
@@ -860,6 +980,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               attempts: committedAttempts,
               error: formatErr(err),
             },
+            host,
           );
           failures.push(freeze({ effect: effectTag, error: err }));
         }
@@ -939,6 +1060,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             attempts: committedAttempts,
             error: formatErr(deferErr),
           },
+          host,
         );
       };
 
@@ -1040,6 +1162,8 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       );
     }
     const isOwned = opts?.isOwned;
+    // Read one time, before the row: a later change of the caller's object changes no line.
+    const host = readLogContext(opts?.logContext, machineName, logger !== undefined);
     const deferEffects = opts?.deferEffects as
       | ((runPostCommit: () => Promise<void>) => void)
       | undefined;
@@ -1083,7 +1207,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     }
 
     let attempt = 1;
-    const initialSnapshot = await loadSafe(key, event, attempt);
+    const initialSnapshot = await loadSafe(key, event, attempt, host);
     if (initialSnapshot === null) {
       return {
         outcome: failSimple("NOT_FOUND", event, 1),
@@ -1094,9 +1218,13 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
     let alreadyCheckedOwned = false;
 
     while (true) {
-      if (isOwned && !alreadyCheckedOwned && !checkOwnedStrict(isOwned, snapshot, event, attempt)) {
+      if (
+        isOwned &&
+        !alreadyCheckedOwned &&
+        !checkOwnedStrict(isOwned, snapshot, event, attempt, host)
+      ) {
         return {
-          outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt),
+          outcome: failOwnershipLost(snapshot.ctx, snapshot.state, event, attempt, host),
           hasDeferEffects,
         };
       }
@@ -1112,6 +1240,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
             `[${machineName}] NoTransition from "${snapshot.state}" on "${safeStr(event)}"`,
             snapshot.ctx,
             { from: snapshot.state, event, attempts: attempt },
+            host,
           );
           return { outcome: freeze({ ...base, reason: evalRes.reason }), hasDeferEffects };
         }
@@ -1124,14 +1253,20 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         if (evalRes.reason === "GUARD_FAULT" || evalRes.reason === "UPDATE_FAULT") {
           const { rule, branch, cause } = evalRes;
           const what = evalRes.reason === "GUARD_FAULT" ? "guard" : "update";
-          logCorrelated("error", `[${machineName}] Transition ${what} fault`, snapshot.ctx, {
-            from: snapshot.state,
-            event,
-            rule,
-            branch,
-            attempts: attempt,
-            error: formatErr(cause),
-          });
+          logCorrelated(
+            "error",
+            `[${machineName}] Transition ${what} fault`,
+            snapshot.ctx,
+            {
+              from: snapshot.state,
+              event,
+              rule,
+              branch,
+              attempts: attempt,
+              error: formatErr(cause),
+            },
+            host,
+          );
           return {
             outcome: freeze({ ...base, reason: evalRes.reason, rule, branch, cause }),
             hasDeferEffects,
@@ -1142,6 +1277,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           `[${machineName}] Guard blocked from "${snapshot.state}" on "${safeStr(event)}"`,
           snapshot.ctx,
           { from: snapshot.state, event, attempts: attempt },
+          host,
         );
         return {
           outcome: freeze({ ...base, reason: evalRes.reason, refused: evalRes.refused }),
@@ -1216,13 +1352,19 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           );
         }
       } catch (err) {
-        logCorrelated("error", `[${machineName}] Adapter failed`, snapshot.ctx, {
-          from: evalRes.from,
-          to: evalRes.to,
-          event,
-          attempts: attempt,
-          error: formatErr(err),
-        });
+        logCorrelated(
+          "error",
+          `[${machineName}] Adapter failed`,
+          snapshot.ctx,
+          {
+            from: evalRes.from,
+            to: evalRes.to,
+            event,
+            attempts: attempt,
+            error: formatErr(err),
+          },
+          host,
+        );
         throw err;
       }
 
@@ -1242,6 +1384,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           committedToken: snapshot.token,
           committedAttempts: attempt,
           deferEffects,
+          host,
         });
         return { outcome, hasDeferEffects };
       }
@@ -1254,13 +1397,14 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
       }
 
       if (normalizedCasCurrent !== undefined) {
-        if (isOwned && !checkOwnedStrict(isOwned, normalizedCasCurrent, event, attempt)) {
+        if (isOwned && !checkOwnedStrict(isOwned, normalizedCasCurrent, event, attempt, host)) {
           return {
             outcome: failOwnershipLost(
               normalizedCasCurrent.ctx,
               normalizedCasCurrent.state,
               event,
               attempt,
+              host,
             ),
             hasDeferEffects,
           };
@@ -1272,6 +1416,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
               normalizedCasCurrent.state,
               event,
               attempt,
+              host,
             ),
             hasDeferEffects,
           };
@@ -1281,6 +1426,7 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           `[${machineName}] Retryable CAS contention on "${safeStr(event)}"`,
           normalizedCasCurrent.ctx,
           { from: normalizedCasCurrent.state, event, attempts: attempt },
+          host,
         );
         snapshot = normalizedCasCurrent;
         alreadyCheckedOwned = Boolean(isOwned);
@@ -1294,9 +1440,10 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
           `[${machineName}] Retryable CAS contention on "${safeStr(event)}"`,
           snapshot.ctx,
           { from: snapshot.state, event, attempts: attempt },
+          host,
         );
         attempt += 1;
-        const reloaded = await loadSafe(key, event, attempt, snapshot);
+        const reloaded = await loadSafe(key, event, attempt, host, snapshot);
         if (reloaded === null) {
           return {
             outcome: failSimple("NOT_FOUND", event, attempt),
@@ -1307,21 +1454,23 @@ export function createRunner<M extends AnyMachine, Key, Token = undefined, Row =
         continue;
       }
 
-      const terminalSnap = isOwned ? await loadSafe(key, event, attempt, snapshot) : snapshot;
+      // The last write lost and the adapter gave no current row: load it one time to tell a
+      // deleted row, a lost lease and a conflict apart. No write follows this load.
+      const terminalSnap = await loadSafe(key, event, attempt, host, snapshot);
       if (terminalSnap === null) {
         return {
           outcome: failSimple("NOT_FOUND", event, attempt),
           hasDeferEffects,
         };
       }
-      if (isOwned && !checkOwnedStrict(isOwned, terminalSnap, event, attempt)) {
+      if (isOwned && !checkOwnedStrict(isOwned, terminalSnap, event, attempt, host)) {
         return {
-          outcome: failOwnershipLost(terminalSnap.ctx, terminalSnap.state, event, attempt),
+          outcome: failOwnershipLost(terminalSnap.ctx, terminalSnap.state, event, attempt, host),
           hasDeferEffects,
         };
       }
       return {
-        outcome: failConflictExhausted(terminalSnap.ctx, terminalSnap.state, event, attempt),
+        outcome: failConflictExhausted(terminalSnap.ctx, terminalSnap.state, event, attempt, host),
         hasDeferEffects,
       };
     }

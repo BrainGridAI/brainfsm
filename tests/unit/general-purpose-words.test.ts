@@ -39,6 +39,8 @@ const GUARDED_FILES = [
   "tests/unit/context-update.test.ts",
   "tests/integration/runner-context-update.test.ts",
   "tests/support/results-recorder.ts",
+  "tests/support/require-scan.ts",
+  "tests/unit/guard-reproductions.test.ts",
   "tests/unit/flow-replay.test.ts",
   "tests/unit/context-update-types.test.ts",
   "tests/unit/flow-all.test.ts",
@@ -47,6 +49,25 @@ const GUARDED_FILES = [
   "tests/unit/own-descriptor-fields.test.ts",
   "tests/unit/workflow-receipt-keys.test.ts",
   "tests/support/runner-diagnostics-calls.ts",
+  "tests/unit/package-and-docs.test.ts",
+  "tests/support/order-runner.ts",
+  "tests/unit/runner-log-context.test.ts",
+  "tests/integration/runner-log-context.test.ts",
+  "tests/integration/runner-lost-write-reload.test.ts",
+  "tests/unit/flow-expire-many.test.ts",
+  "tests/unit/testing-settled.test.ts",
+  "tests/unit/write-once-machine.test.ts",
+  "tests/unit/testing-settled-types.test.ts",
+  "tests/unit/package-rules-fsm-39.test.ts",
+  "tests/unit/testing-explore.test.ts",
+  "tests/unit/testing-explore-types.test.ts",
+  "tests/unit/testing-explore-rr1.test.ts",
+  "tests/unit/testing-explore-rr2.test.ts",
+  "tests/unit/testing-explore-gaps.test.ts",
+  "tests/unit/generated-machines.ts",
+  "tests/unit/core-differential.test.ts",
+  "tests/unit/explore-generated.test.ts",
+  "tests/integration/testing-explore-dist.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -75,7 +96,14 @@ const PACKAGE_NAME_FILES = [
   "src/testing/scanner-aliases.ts",
   "src/testing/scanner-rules.ts",
   "src/testing/scanner-tsconfig.ts",
+  "tests/unit/package-and-docs.test.ts",
+  "changelog/entries/2026-12-24-01-explore-a-machine.ts",
+  "docs/examples/payment-explore.ts",
+  "docs/examples/payment-generated.ts",
 ];
+
+/** The package tests: they install the package under its scope and probe the host-package check. */
+const PACKAGE_TESTS = "tests/unit/package-and-docs.test.ts";
 
 interface AllowEntry {
   /** The guarded path that holds the occurrence. */
@@ -113,6 +141,54 @@ const ALLOW: readonly AllowEntry[] = [
     word: "review",
     text: '"IN_REVIEW"',
     reason: "a document state of a 0.1.1 test machine, recorded byte for byte",
+  },
+  {
+    file: PACKAGE_TESTS,
+    word: "braingrid",
+    text: '"@braingrid"',
+    reason: "the npm scope folder that a consumer's node_modules holds the package in",
+  },
+  {
+    file: PACKAGE_TESTS,
+    word: "release",
+    text: "are release history",
+    reason: "the published version history of the package, which any npm package keeps",
+  },
+  {
+    file: PACKAGE_TESTS,
+    word: "release",
+    text: "each release shipped",
+    reason: "a published version of the package and the sizes it went out with",
+  },
+  {
+    file: PACKAGE_TESTS,
+    word: "braingrid",
+    text: "Every braingrid.ai link",
+    reason: "the publisher credit link that the README names, checked for its tags",
+  },
+  {
+    file: PACKAGE_TESTS,
+    word: "braingrid",
+    text: "(?:www\\.)?braingrid\\.ai",
+    reason: "the pattern that finds the publisher credit link in the README",
+  },
+  ...(["kit", "braingrid"] as const).map((word) => ({
+    file: PACKAGE_TESTS,
+    word,
+    text: 'new Set(["kit", "skills", "braingrid"])',
+    reason: "the host tool names that the package test refuses as a dependency",
+  })),
+  {
+    file: PACKAGE_TESTS,
+    word: "kit",
+    text: "@acme/kit-runner",
+    reason: "a probe dependency that the package test must refuse",
+  },
+  {
+    file: PACKAGE_TESTS,
+    word: "braingrid",
+    text: '"@braingrid/x"',
+    reason: "a probe dependency that the package test must refuse",
   },
   {
     file: "README.md",
@@ -220,9 +296,11 @@ const extendsName = (content: string, at: number, text: string) =>
 /** Returns one problem line per host word with no allow-list entry, and per entry with no reason. */
 function findHostWords(files: ReadonlyMap<string, string>, allow: readonly AllowEntry[]): string[] {
   const problems: string[] = [];
-  for (const entry of allow) {
+  for (const [index, entry] of allow.entries()) {
     if (!entry.reason.trim() || !entry.text.trim()) {
-      problems.push(`allow-list entry ${entry.file} "${entry.text}" has no reason or text`);
+      problems.push(
+        `allow-list entry #${index} ${entry.file} "${entry.text}" has no reason or text`,
+      );
     }
   }
   const valid = allow.filter((e) => e.reason.trim() && e.text.trim());
@@ -261,6 +339,8 @@ const walk = (dir: string): string[] =>
 const readGuardedTree = (): Map<string, string> => {
   const files = new Map<string, string>();
   for (const rel of [...GUARDED_DIRS.flatMap(walk), ...GUARDED_FILES]) {
+    // A listed file that is missing fails its own test below, so the word scan still runs.
+    if (!existsSync(join(ROOT, rel))) continue;
     const content = textOf(readFileSync(join(ROOT, rel)));
     if (content !== null) files.set(rel, content);
   }
@@ -268,8 +348,11 @@ const readGuardedTree = (): Map<string, string> => {
 };
 
 describe("FSM-10 R10: the library stays general purpose", () => {
-  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
+  it("FSM-10 AC22.1: every listed file exists", () => {
     for (const rel of GUARDED_FILES) expect(existsSync(join(ROOT, rel)), rel).toBe(true);
+  });
+
+  it("FSM-10 AC22.1: the tree of this plan with no change passes", () => {
     expect(findHostWords(readGuardedTree(), ALLOW)).toEqual([]);
   });
 
@@ -308,10 +391,10 @@ describe("FSM-10 R10: the library stays general purpose", () => {
     ]);
   });
 
-  it("FSM-10 AC22.5: an allow-list entry with an empty reason fails, naming the entry", () => {
+  it("FSM-10 AC22.5: an allow-list entry with an empty reason fails, naming the entry and its index", () => {
     const entry: AllowEntry = { file: "README.md", word: "round", text: "round trip", reason: " " };
     expect(findHostWords(new Map(), [...ALLOW, entry])).toEqual([
-      'allow-list entry README.md "round trip" has no reason or text',
+      `allow-list entry #${ALLOW.length} README.md "round trip" has no reason or text`,
     ]);
   });
 
@@ -388,6 +471,7 @@ const FSM27_CREATED = [
   "tests/support/runner-diagnostics-calls.ts",
   "tests/integration/runner-context-update.test.ts",
   "tests/support/results-recorder.ts",
+  "tests/support/require-scan.ts",
 ];
 
 describe("FSM-27 R12: the word guard covers the new files and every extension", () => {

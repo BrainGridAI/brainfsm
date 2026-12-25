@@ -62,7 +62,9 @@ const runner = createRunner(documentMachine, {
       if (!row || row.status !== input.from || row.version !== input.token) {
         return { applied: false as const };
       }
-      const next = { status: input.to, version: row.version + 1, enteredAt: row.enteredAt };
+      // A new state starts its own deadline: keep enteredAt only when the state stays the same.
+      const enteredAt = input.to === row.status ? row.enteredAt : Date.now();
+      const next = { status: input.to, version: row.version + 1, enteredAt };
       rows.set(rowId(input.key), next);
       return { applied: true as const, row: next };
     },

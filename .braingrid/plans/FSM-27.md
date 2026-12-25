@@ -748,7 +748,7 @@ existing require alias; the public API of each entrypoint. Out: none
 
 ## Constraints
 
-- **K1 Core ceiling:** each gzip measurement of the core `<= 4,352` B. Source: Q1 (open; its
+- **K1 Core ceiling:** each gzip measurement of the core `<= 4,352` B. Source: Q1 (answered yes in D3; its
   default replaces RB2's `4,128` B in `CLAUDE.md`, `K1_MAX_GZIP_BYTES` in `scripts/build.mjs` and
   `tests/unit/package-and-docs.test.ts`).
 - **K2 Runtime dependencies:** `0`. Source: CLAUDE.md, Isomorphic purity.
@@ -790,13 +790,13 @@ existing require alias; the public API of each entrypoint. Out: none
 - **D5** (made): Q3 is answered yes: a getter on a branch field is refused (R11). Decided: Nico, same words.
 - **D6** (made): the plan and the tree are approved (kit questions DR7 and DR8). Decided: Nico, same words.
 - **D7** (made): FSM-11 to FSM-14 stay open as the source asks, each marked duplicate-of its child (FSM-28 to FSM-31), because the tracker sets a parent only when it files a child. Decided: planner, recorded as DR9.
-- **Q1** (open): raise K1 from `4,128` B to `4,352` B gzipped so the branch `update` (about
+- **Q1** (answered in D3): raise K1 from `4,128` B to `4,352` B gzipped so the branch `update` (about
   `138` B) and the getter refusal of R11 fit in the core. Saved as kit question DR3. Default: yes. Without it, `update` must
   move out of `defineMachine` into the flow entrypoint as a table keyed by rule id, which loses the
   type link between a branch and its update.
-- **Q2** (open): the name of the new entrypoint, `@braingrid/brainfsm/flow`, which holds
+- **Q2** (answered in D4): the name of the new entrypoint, `@braingrid/brainfsm/flow`, which holds
   `replay`, `subject`, `transitionAll` and `deadlines`. Saved as kit question DR4. Default: `flow`.
-- **Q3** (open): FSM-25 FND95, FND108, FND114, FND129, FND144, FND151 and FND154 (a shared block
+- **Q3** (answered in D5): FSM-25 FND95, FND108, FND114, FND129, FND144, FND151 and FND154 (a shared block
   reads a getter on a branch one time for all its source states, where 0.1.x read it once per
   source state). Saved as kit question DR5. Default: refuse a getter on `to`, `guard`, `effects` and `update` (R11), a loud
   break for a rare pattern. The other choice is to read again per source state, which undoes the

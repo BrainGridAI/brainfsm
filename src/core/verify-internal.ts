@@ -118,7 +118,9 @@ export function unwrapDefinedMachine<M extends AnyMachine>(
   const events = freeze([...machine.events]) as readonly Event[];
   if (
     states.length === 0 ||
-    events.length === 0 ||
+    // No events only for a write-once machine: one state, the initial one, declared terminal.
+    (events.length === 0 &&
+      (states.length !== 1 || terminal.length !== 1 || terminal[0] !== machine.initial)) ||
     !(states as readonly unknown[]).every((st) => typeof st === "string") ||
     !(events as readonly unknown[]).every((ev) => typeof ev === "string")
   ) {
