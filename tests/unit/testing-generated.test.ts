@@ -1400,3 +1400,54 @@ describe("FSM-48 R1 to R4: the scope lines of each rule", () => {
     expect(kinds).toEqual(new Set(["INVARIANT", "DEADLOCK"]));
   });
 });
+
+describe("FSM-48 R1 and R4: the defaults", () => {
+  it("FSM-48 R1: with no maxEvents, histories hold 0 to 10 entries", async () => {
+    const { fc: recorded, cases } = recordingFc();
+    await replayGenerated(stock, { fc: recorded, start: empty, payloads, seed: 42, numRuns: 200 });
+    const lengths = cases.map((c) => (c.value as [unknown, unknown[]])[1].length);
+    expect(Math.min(...lengths)).toBe(0);
+    expect(Math.max(...lengths)).toBe(10);
+  });
+
+  it("FSM-48 R4: with no samples, each domain holds 1 to 3 payloads per event", async () => {
+    const { fc: recorded, cases } = recordingFc();
+    await exploreGenerated(stock, {
+      fc: recorded,
+      start: [empty],
+      payloads,
+      seed: 42,
+      numRuns: 30,
+    });
+    const lengths = cases.flatMap((c) =>
+      Object.values((c.value as { payloads: Record<string, unknown[]> }).payloads).map(
+        (l) => l.length,
+      ),
+    );
+    expect(Math.min(...lengths)).toBe(1);
+    expect(Math.max(...lengths)).toBe(3);
+  });
+
+  it("FSM-48 R4: a malformed settled list rejects with the error exploreMachine throws for it", async () => {
+    let explorerError: unknown;
+    try {
+      exploreMachine(stock, {
+        start: [empty],
+        payloads: { RESTOCK: [{ qty: 1 }], RESERVE: [{ qty: 1 }] },
+        settled: ["LOST" as never],
+      });
+    } catch (err) {
+      explorerError = err;
+    }
+    let thrown: unknown;
+    try {
+      await exploreGenerated(stock, { fc, start: [empty], payloads, settled: ["LOST" as never] });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(explorerError).toBeInstanceOf(Error);
+    expect((thrown as Error).constructor).toBe((explorerError as Error).constructor);
+    expect((thrown as Error).message).toBe((explorerError as Error).message);
+    expect((thrown as Error).cause).toBeUndefined();
+  });
+});
