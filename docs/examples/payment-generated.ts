@@ -3,9 +3,11 @@
  * the payloads and the start rows, and `replay` and `exploreMachine` run each case on the payment
  * that retries of payment-retry.ts.
  *
- * fast-check is a development dependency of the app (`pnpm add -D fast-check`); brainfsm does not
- * depend on it. Each `// #region <name>` block is copied word for word into docs/testing.md under
- * `<!-- example: <name> -->`, and tests/unit/docs-examples.test.ts runs this file and checks each
+ * `replayGenerated` and `exploreGenerated` (stock-generated.ts) do this work for you and give the
+ * shortest failing trace; this file shows the manual form, for a property of your own. fast-check is
+ * a development dependency of the app (`pnpm add -D fast-check`), and brainfsm calls it only through
+ * the `fc` you pass to the helpers. Each `// #region <name>` block is copied word for word into
+ * docs/testing.md under `<!-- example: <name> -->`, and tests/unit/docs-examples.test.ts runs this file and checks each
  * result against the value the docs print. Apps import from "@braingrid/brainfsm/flow" and
  * "@braingrid/brainfsm/testing"; this file imports the sources so the tests run this tree.
  */

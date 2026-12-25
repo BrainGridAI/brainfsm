@@ -26,7 +26,7 @@ export default {
     },
     {
       title: "Generate the inputs of your own tests with fast-check",
-      body: "The testing guide shows how to generate events, payloads and start rows with fast-check in the tests of your app, and run each case through `replay` or `exploreMachine`. When a property fails, fast-check shrinks it to a smaller counterexample, such as the three events that leave a payment unable to capture. brainfsm adds no API for this and does not depend on fast-check. The worked example runs in the test suite.",
+      body: "The testing guide shows how to generate events, payloads and start rows with fast-check in the tests of your app, and run each case through `replay` or `exploreMachine`. When a property fails, fast-check shrinks it to a smaller counterexample, such as the three events that leave a payment unable to capture. `replayGenerated` and `exploreGenerated` now do this work for you, and brainfsm calls fast-check only through the `fc` you pass to them. The worked example runs in the test suite.",
     },
   ],
 } satisfies ChangelogEntry;

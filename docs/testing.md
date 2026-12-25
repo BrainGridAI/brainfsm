@@ -140,9 +140,156 @@ export const verifyPayment = () => verifyMachine(guardedPayment, { explore: doma
 - **Traces.** Each issue that has a trace holds the whole event sequence from its start, so the total size of the returned traces grows with the number of issues and their depth. Set `maxDepth` to keep traces short.
 - `exploreMachine` never logs, never calls `correlate` and reads no clock. Its result, each issue and each trace are frozen. It does not copy or freeze your contexts and payloads. One exception: after a probe that runs two times, the search goes on with a copy of the next context of the first run, because the second run can change the object the first returned. The copy keeps the prototypes, the attributes of each key, the sharing of objects and the frozen, sealed or non-extensible state of the value, so a guard that reads that state sees the same. An issue past that point can hold the copy.
 
+## Battle-test with generated inputs (`replayGenerated`, `exploreGenerated`)
+
+`replayGenerated` and `exploreGenerated` take fast-check arbitraries for the payloads of your machine, generate the cases, and run `replay` or `exploreMachine` on each one. On a failure they give the event sequence that leads to it, as a trace that `replay` reproduces. fast-check is your own package: add it to the development dependencies of your app (`pnpm add -D fast-check`) and pass its namespace as `fc`. brainfsm lists it as an optional peer dependency and never loads it. The blocks below come from the worked example [docs/examples/stock-generated.ts](./examples/stock-generated.ts), which runs in the test suite.
+
+The stock of the example holds up to 10 items. `RESERVE` takes items that are on hand, `CANCEL` frees them, and the invariant says that the stock never reserves more than it holds. Give one arbitrary for each event that takes a payload:
+
+<!-- example: stock machine -->
+
+```ts
+/** The most items the stock holds. */
+const CAPACITY = 10;
+
+export const stock = defineMachine({
+  name: "stock",
+  context: context<Stock>(),
+  events: {
+    RESTOCK: payload<{ qty: number }>(),
+    RESERVE: payload<{ qty: number }>(),
+    CANCEL: null,
+    CLOSE: null,
+  },
+  initial: "OPEN",
+  terminal: ["CLOSED"],
+  transitions: {
+    OPEN: {
+      RESTOCK: [
+        {
+          id: "restock",
+          to: "OPEN",
+          guard: ({ ctx, payload: p }) => ctx.onHand + p.qty <= CAPACITY,
+          update: ({ ctx, payload: p }) => ({ ...ctx, onHand: ctx.onHand + p.qty }),
+        },
+      ],
+      RESERVE: [
+        {
+          id: "reserve",
+          to: "OPEN",
+          guard: ({ ctx, payload: p }) => ctx.reserved + p.qty <= ctx.onHand,
+          update: ({ ctx, payload: p }) => ({ ...ctx, reserved: ctx.reserved + p.qty }),
+        },
+      ],
+      CANCEL: [{ id: "cancel", to: "OPEN", update: ({ ctx }) => ({ ...ctx, reserved: 0 }) }],
+      CLOSE: [{ id: "close", to: "CLOSED", guard: ({ ctx }) => ctx.reserved === 0 }],
+    },
+    CLOSED: {},
+  },
+});
+
+/** The rule the stock keeps at every point. */
+export const invariants = {
+  "reserved never exceeds onHand": ({ ctx }: { ctx: Stock }) => ctx.reserved <= ctx.onHand,
+};
+
+/** Any quantity from 1 to 5, for each event that takes one. */
+export const payloads = {
+  RESTOCK: fc.record({ qty: fc.integer({ min: 1, max: 5 }) }),
+  RESERVE: fc.record({ qty: fc.integer({ min: 1, max: 5 }) }),
+};
+```
+
+### Replay generated histories
+
+`replayGenerated` generates histories of 0 to `maxEvents` entries (default 10, at most 100) over the events of the machine, or over the `events` you list, and replays each one from `start`. It checks each invariant at the start and after each entry that applies. A history that the machine refuses part way (`NO_TRANSITION`, `GUARD_BLOCKED`, `MISSING_PAYLOAD`, `UNKNOWN_EVENT`, `INVALID_ENTRY`) ends at the refused entry and passes. A broken invariant fails the case as `INVARIANT`, and a guard or an update that throws fails it as `FAULT`:
+
+<!-- example: replay generated histories -->
+
+```ts
+// 200 histories of up to 10 events each, from an empty stock. Each one stops at its first
+// refused event, and the invariant holds at every point.
+export const passed = await replayGenerated(stock, {
+  fc,
+  start: empty,
+  payloads,
+  invariants,
+  numRuns: 200,
+  seed: 42,
+});
+// passed: { ok: true, runs: 200, seed: 42 }
+```
+
+### The shortest failing history
+
+On a failure, fast-check shrinks the case. The helper keeps the kind of the first failure, and its invariant name or its reason and rule, through the shrink, so a smaller case that fails another way does not replace it. Then it searches breadth first, from the start of the shrunk case and over its distinct entries, for the shortest sequence that fails the same way and passes no other failure on its way. `shortest: true` says that this search finished, and `inputs` lists the entries it used:
+
+<!-- example: the shortest failing history -->
+
+```ts
+// The leaky stock lets a second RESERVE take an item that is already reserved.
+export const leaked = await replayGenerated(leakyStock, {
+  fc,
+  start: empty,
+  payloads,
+  invariants,
+  numRuns: 200,
+  seed: 42,
+});
+// leaked.ok: false, leaked.shortest: true
+// leaked.issue.kind: "INVARIANT", leaked.issue.name: "reserved never exceeds onHand"
+// leaked.issue.trace.entries: RESTOCK { qty: 1 }, RESERVE { qty: 1 }, RESERVE { qty: 1 }
+// In a test: expect(leaked.ok, leaked.ok ? "" : leaked.message).toBe(true)
+```
+
+- **Shortest in the shrunk case.** The search tries the start and the distinct entries of the shrunk case, not every possible payload. Two entries, or two contexts, with equal plain data are one, as in the visit key of `exploreMachine` ([What a result means](#what-a-result-means)). So `shortest: true` holds under equal plain data: a guard that reads key order or object identity can make the search miss a shorter trace.
+- **`shortest: false`** means the search stopped: at 10,000 configurations, at a context or an entry that is not plain data, at a value too large for the canonical form, or with no failure of the same kind. The trace is then the shrunk history, cut after its failing entry, and it still replays to the issue.
+- **`entry`.** Pass an arbitrary of whole entries in place of `events` and `payloads` to choose the mix of events yourself.
+- **`start`.** Pass one start point, or an arbitrary of start points to generate stored rows. A start with no `state` starts at `machine.initial`.
+- **Invariants and faults only.** A deadlock belongs to a configuration, not to a history: `exploreGenerated` reports it, or you write it as an invariant with `machine.validEvents`.
+
+### Explore generated domains
+
+`exploreGenerated` generates, for each payload event, a list of 1 to `samples` payloads (default 3, at most 100), and runs `exploreMachine` on each domain with your `start` list, or an arbitrary of start lists, and the explorer options `invariants`, `allow`, `settled`, `maxConfigurations` and `maxDepth`. A domain fails on a defect: `DEADLOCK`, `CANNOT_FINISH`, `INVARIANT`, `FAULT`, `UNSTABLE` or `CONTEXT_NOT_PLAIN`. A coverage gap (`RULE_NEVER_FIRED`, `STATE_NEVER_REACHED`) and `coverage: "bounded"` do not fail a domain, because a small random domain leaves rules unused by design. The report holds the shrunk domain and its defect, and the trace is the breadth-first shortest in that domain:
+
+<!-- example: explore generated domains -->
+
+```ts
+// 30 domains: each holds 1 to 3 quantities per event and the empty stock as its start row.
+export const explored = await exploreGenerated(stock, {
+  fc,
+  start: [empty],
+  payloads,
+  invariants,
+  numRuns: 30,
+  seed: 42,
+});
+// explored: { ok: true, runs: 30, seed: 42 }
+
+export const leakyDomain = await exploreGenerated(leakyStock, {
+  fc,
+  start: [empty],
+  payloads,
+  invariants,
+  numRuns: 30,
+  seed: 42,
+});
+// leakyDomain.issue.kind: "INVARIANT", with the shortest trace in its shrunk domain
+// leakyDomain.domain.payloads: one RESTOCK quantity and one RESERVE quantity
+```
+
+### The report
+
+- `{ ok: true, runs, seed }` when every case passed. `runs` equals `numRuns`: default 100 for `replayGenerated` and 20 for `exploreGenerated`.
+- `{ ok: false, runs, seed, issue, message }` on a failure. `runs` counts the cases that ran through the first failure, not the shrink attempts. `issue` is an issue of `exploreMachine`, with its trace. `replayGenerated` adds `shortest` and, when it is true, `inputs`; `exploreGenerated` adds `domain`. `message` names the issue, the seed and each entry of the trace, so a test can print it.
+- **Fix the seed in CI** (`seed`). Without one, the helper picks a seed and returns it in the report, so you can run the same cases again.
+- **Exactly your cases.** The helper passes `seed`, `numRuns` and an empty `examples` list to `fc.assert`, so a global fast-check setting adds no case.
+- **Errors.** A malformed option rejects the call with a `TypeError` or a `RangeError` that names it, before a case runs. An error that `exploreMachine` throws for a generated domain, such as an empty generated start list, rejects the call as the same object.
+- Guards, updates and invariants stay synchronous, as in the core.
+
 ## Generate the inputs with fast-check
 
-`exploreMachine` checks the samples you list, and no others. To try many more, generate the events, the payloads and the start rows in your own tests with [fast-check](https://fast-check.dev), and run each generated case through `replay` or `exploreMachine`. brainfsm adds no API for this and does not depend on fast-check: add it to the development dependencies of your app (`pnpm add -D fast-check`). The blocks below come from the worked example [docs/examples/payment-generated.ts](./examples/payment-generated.ts), which runs in the test suite.
+`exploreMachine` checks the samples you list, and no others. `replayGenerated` and `exploreGenerated` ([above](#battle-test-with-generated-inputs-replaygenerated-exploregenerated)) generate the events, the payloads and the start rows for you and give the shortest failing trace. For a property of your own, generate the cases in your own tests with [fast-check](https://fast-check.dev), and run each case through `replay` or `exploreMachine`, as below. brainfsm calls fast-check only through the `fc` you pass to the helpers: add it to the development dependencies of your app (`pnpm add -D fast-check`). The blocks below come from the worked example [docs/examples/payment-generated.ts](./examples/payment-generated.ts), which runs in the test suite.
 
 Generate histories of stored events, in any order, and replay each one. `replay` stops at the first event the machine refuses, so a history that is not valid still tests the state it reaches:
 

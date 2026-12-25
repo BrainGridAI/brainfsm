@@ -104,6 +104,7 @@ const PACKAGE_NAME_FILES = [
   "docs/examples/payment-explore.ts",
   "docs/examples/payment-generated.ts",
   "docs/examples/stock-generated.ts",
+  "changelog/entries/2026-12-24-03-battle-test-with-fast-check.ts",
 ];
 
 /** The package tests: they install the package under its scope and probe the host-package check. */

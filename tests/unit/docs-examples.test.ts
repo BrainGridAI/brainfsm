@@ -601,6 +601,109 @@ describe("FSM-39 R8: the fast-check recipe in the docs equals its source and giv
   });
 });
 
+/** The helper section of docs/testing.md and its worked example (FSM-48 R5). */
+const STOCK_FILE = "docs/examples/stock-generated.ts";
+const STOCK_EXAMPLES = [
+  "stock machine",
+  "replay generated histories",
+  "the shortest failing history",
+  "explore generated domains",
+] as const;
+/** The sentences that said brainfsm has no fast-check API (FSM-48 D10). */
+const STALE_PHRASES = [
+  "adds no API",
+  "does not depend on fast-check",
+  "the published package does not use",
+] as const;
+
+describe("FSM-48 R5: the docs show what the example does", async () => {
+  const testingDocs = readFileSync(join(ROOT, "docs", "testing.md"), "utf8");
+  // The import runs every helper call of the example.
+  const ex = await import("../../docs/examples/stock-generated.js");
+
+  it("FSM-48 AC7.1: each docs block of the new section equals its region, and the docs link the example", () => {
+    const source = readFileSync(join(ROOT, STOCK_FILE), "utf8");
+    expect(compareExamples(source, testingDocs, STOCK_EXAMPLES)).toEqual([]);
+    expect(testingDocs).toContain("(./examples/stock-generated.ts)");
+    expect(testingDocs).toContain("## Battle-test with generated inputs");
+    expect(testingDocs).toContain("`shortest: true` holds under equal plain data");
+  });
+
+  it("FSM-48 AC7.2: each printed result of the example equals the value the docs print", () => {
+    const source = readFileSync(join(ROOT, STOCK_FILE), "utf8");
+    expect(ex.passed).toEqual({ ok: true, runs: 200, seed: 42 });
+    expect(source).toContain("// passed: { ok: true, runs: 200, seed: 42 }");
+    if (ex.leaked.ok) throw new Error("the leaky stock passed");
+    expect(ex.leaked.shortest).toBe(true);
+    expect(source).toContain("// leaked.ok: false, leaked.shortest: true");
+    expect(ex.leaked.issue).toMatchObject({
+      kind: "INVARIANT",
+      name: "reserved never exceeds onHand",
+    });
+    expect(source).toContain(
+      '// leaked.issue.kind: "INVARIANT", leaked.issue.name: "reserved never exceeds onHand"',
+    );
+    expect(ex.leaked.issue.trace.entries).toEqual([
+      { event: "RESTOCK", payload: { qty: 1 } },
+      { event: "RESERVE", payload: { qty: 1 } },
+      { event: "RESERVE", payload: { qty: 1 } },
+    ]);
+    expect(source).toContain(
+      "// leaked.issue.trace.entries: RESTOCK { qty: 1 }, RESERVE { qty: 1 }, RESERVE { qty: 1 }",
+    );
+    expect(ex.explored).toEqual({ ok: true, runs: 30, seed: 42 });
+    expect(source).toContain("// explored: { ok: true, runs: 30, seed: 42 }");
+    if (ex.leakyDomain.ok) throw new Error("the leaky domain passed");
+    expect(ex.leakyDomain.issue.kind).toBe("INVARIANT");
+    expect(ex.leakyDomain.domain?.payloads).toEqual({
+      RESTOCK: [{ qty: 1 }],
+      RESERVE: [{ qty: 1 }],
+    });
+    expect(source).toContain(
+      "// leakyDomain.domain.payloads: one RESTOCK quantity and one RESERVE quantity",
+    );
+  });
+
+  it("FSM-48 AC7.3: README.md and docs/api.md each name replayGenerated and exploreGenerated", () => {
+    for (const file of ["README.md", "docs/api.md"]) {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      expect(text, file).toContain("`replayGenerated`");
+      expect(text, file).toContain("`exploreGenerated`");
+    }
+    const api = readFileSync(join(ROOT, "docs", "api.md"), "utf8");
+    expect(api).toContain("function replayGenerated<M extends AnyMachine>(");
+    expect(api).toContain("function exploreGenerated<M extends AnyMachine>(");
+  });
+
+  it("FSM-48 AC7.4: no file of docs, docs/examples or changelog/entries holds a stale phrase", () => {
+    const files = (dir: string): string[] =>
+      readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((d) =>
+        d.isDirectory() ? files(join(dir, d.name)) : [join(dir, d.name)],
+      );
+    const hits = [...files("docs"), ...files("changelog/entries")].flatMap((file) => {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      return STALE_PHRASES.filter((p) => text.includes(p)).map((p) => `${file}: ${p}`);
+    });
+    expect(hits).toEqual([]);
+  });
+
+  it("FSM-48 AC7.5: the words guard lists the new test files and reads the new example and entry", () => {
+    const words = readFileSync(
+      join(ROOT, "tests", "unit", "general-purpose-words.test.ts"),
+      "utf8",
+    );
+    for (const file of [
+      "tests/unit/testing-generated.test.ts",
+      "tests/unit/testing-generated-types.test.ts",
+      "tests/unit/testing-generated-no-peer.test.ts",
+    ]) {
+      expect(words, file).toContain(`"${file}"`);
+    }
+    // docs/ and changelog/entries/ are guarded folders: the example and the entry are in them.
+    expect(words).toContain('const GUARDED_DIRS = ["src", "docs", "changelog/entries"];');
+  });
+});
+
 /** The files of FSM-35 whose copy must say "explore" and "check", and claim no more (R15). */
 const PROOF_SCOPE = [
   "README.md",
