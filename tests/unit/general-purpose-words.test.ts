@@ -68,6 +68,9 @@ const GUARDED_FILES = [
   "tests/unit/core-differential.test.ts",
   "tests/unit/explore-generated.test.ts",
   "tests/integration/testing-explore-dist.test.ts",
+  "tests/unit/testing-generated.test.ts",
+  "tests/unit/testing-generated-types.test.ts",
+  "tests/unit/testing-generated-no-peer.test.ts",
 ];
 /** The text of a file, or null when its bytes are not UTF-8 (an image, a font). A NUL is text. */
 const textOf = (bytes: Uint8Array): string | null => {
@@ -100,6 +103,7 @@ const PACKAGE_NAME_FILES = [
   "changelog/entries/2026-12-24-01-explore-a-machine.ts",
   "docs/examples/payment-explore.ts",
   "docs/examples/payment-generated.ts",
+  "docs/examples/stock-generated.ts",
 ];
 
 /** The package tests: they install the package under its scope and probe the host-package check. */

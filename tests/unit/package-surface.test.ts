@@ -155,16 +155,16 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
     expect(K3_RE.test("lint-staged")).toBe(false);
   });
 
-  it("FSM-35 AC23: fast-check is a devDependency only, and there is no runtime dependency", () => {
+  it("FSM-35 AC23, as FSM-48 D1 changed it: fast-check is a devDependency and an optional peer, and there is no runtime dependency", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as Record<
       string,
-      Record<string, string> | undefined
+      Record<string, unknown> | undefined
     >;
     expect(pkg.dependencies).toBeUndefined();
     expect(pkg.devDependencies?.["fast-check"]).toMatch(/^\d+\.\d+\.\d+$/);
-    for (const field of ["peerDependencies", "optionalDependencies"]) {
-      expect(Object.keys(pkg[field] ?? {}), field).not.toContain("fast-check");
-    }
+    expect(pkg.peerDependencies?.["fast-check"]).toBe("^5.0.0");
+    expect(pkg.peerDependenciesMeta?.["fast-check"]).toEqual({ optional: true });
+    expect(Object.keys(pkg.optionalDependencies ?? {})).not.toContain("fast-check");
   });
 
   it("FSM-27 AC20: dependencies is empty, and no dependency list names a host package", () => {
@@ -361,6 +361,20 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
       },
       "testing/index": {
         CorrelatedMachinesOptions: ["exclude", "include", "rootDir"],
+        // FSM-48: the options of the generated-input helpers.
+        ExploreGeneratedOptions: [
+          "allow",
+          "fc",
+          "invariants",
+          "maxConfigurations",
+          "maxDepth",
+          "numRuns",
+          "payloads",
+          "samples",
+          "seed",
+          "settled",
+          "start",
+        ],
         // FSM-35: the explore options and the one new field of verifyMachine.
         ExploreOptions: [
           "abstract",
@@ -370,6 +384,17 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
           "maxDepth",
           "payloads",
           "settled",
+          "start",
+        ],
+        ReplayGeneratedOptions: [
+          "entry",
+          "events",
+          "fc",
+          "invariants",
+          "maxEvents",
+          "numRuns",
+          "payloads",
+          "seed",
           "start",
         ],
         VerifyAndExploreOptions: ["allowUnreachable", "explore", "settled"],
@@ -475,8 +500,11 @@ describe("FSM-27 R14: no dependency or option exists for one host only", () => {
         "MachineVerificationError",
         "analyzeMachine",
         "assertCorrelatedMachines",
+        // FSM-48: the generated-input helpers.
+        "exploreGenerated",
         "exploreMachine",
         "lexTypeScriptNonCode",
+        "replayGenerated",
         "scanCorrelatedMachines",
         "scanCorrelatedMachinesInSource",
         "verifyMachine",

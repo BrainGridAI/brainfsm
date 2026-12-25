@@ -1,0 +1,792 @@
+import * as fc from "fast-check";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  invariants,
+  leakyStock,
+  payloads,
+  type Stock,
+  stock,
+} from "../../docs/examples/stock-generated.js";
+import { type ReplayEntry, replay } from "../../src/flow/index.js";
+import { context, defineMachine, payload } from "../../src/index.js";
+import {
+  exploreGenerated,
+  exploreMachine,
+  type FastCheckLike,
+  type GeneratedReport,
+  replayGenerated,
+} from "../../src/testing/index.js";
+import { build, eventName, type MachineData, machineDataArb } from "./generated-machines.js";
+
+const INVARIANT_NAME = "reserved never exceeds onHand";
+const empty = { state: "OPEN" as const, ctx: { onHand: 0, reserved: 0 } };
+
+interface StockParts {
+  readonly reserveGuard?: (ctx: Stock, qty: number) => boolean;
+  readonly cancelUpdate?: (ctx: Stock) => Stock;
+  readonly noCancel?: boolean;
+}
+
+/** The stock of the worked example, with the parts a row of a scenario replaces. */
+const stockWith = (parts: StockParts) =>
+  defineMachine({
+    name: "stock",
+    context: context<Stock>(),
+    events: {
+      RESTOCK: payload<{ qty: number }>(),
+      RESERVE: payload<{ qty: number }>(),
+      CANCEL: null,
+      CLOSE: null,
+    },
+    initial: "OPEN",
+    terminal: ["CLOSED"],
+    transitions: {
+      OPEN: {
+        RESTOCK: [
+          {
+            id: "restock",
+            to: "OPEN",
+            guard: ({ ctx, payload: p }) => ctx.onHand + p.qty <= 10,
+            update: ({ ctx, payload: p }) => ({ ...ctx, onHand: ctx.onHand + p.qty }),
+          },
+        ],
+        RESERVE: [
+          {
+            id: "reserve",
+            to: "OPEN",
+            guard: ({ ctx, payload: p }) =>
+              parts.reserveGuard
+                ? parts.reserveGuard(ctx, p.qty)
+                : ctx.reserved + p.qty <= ctx.onHand,
+            update: ({ ctx, payload: p }) => ({ ...ctx, reserved: ctx.reserved + p.qty }),
+          },
+        ],
+        ...(parts.noCancel
+          ? {}
+          : {
+              CANCEL: [
+                {
+                  id: "cancel",
+                  to: "OPEN" as const,
+                  update: ({ ctx }: { ctx: Stock }) =>
+                    parts.cancelUpdate ? parts.cancelUpdate(ctx) : { ...ctx, reserved: 0 },
+                },
+              ],
+            }),
+        CLOSE: [{ id: "close", to: "CLOSED", guard: ({ ctx }) => ctx.reserved === 0 }],
+      },
+      CLOSED: {},
+    },
+  });
+
+/** fast-check with a count of the cases the helper ran, to prove a rejection came first. */
+const countingFc = () => {
+  const seen = { cases: 0 };
+  const wrapped: FastCheckLike = {
+    ...fc,
+    property: ((arb: fc.Arbitrary<unknown>, predicate: (v: unknown) => boolean) =>
+      fc.property(arb, (v) => {
+        seen.cases++;
+        return predicate(v);
+      })) as never,
+  };
+  return { fc: wrapped, seen };
+};
+
+const failed = <M extends Parameters<typeof replayGenerated>[0]>(r: GeneratedReport<M>) => {
+  if (r.ok) throw new Error("expected a failure report");
+  return r;
+};
+
+afterEach(() => {
+  fc.resetConfigureGlobal();
+});
+
+describe("FSM-48 R1: generate and replay event histories", () => {
+  const base = { fc, start: empty, payloads, invariants, seed: 42, numRuns: 200 };
+
+  it("FSM-48 AC1.1: the stock passes 200 histories", async () => {
+    expect(await replayGenerated(stock, base)).toEqual({ ok: true, runs: 200, seed: 42 });
+  });
+
+  it("FSM-48 AC1.2: the leaky stock breaks the invariant", async () => {
+    const r = failed(await replayGenerated(leakyStock, base));
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.issue.kind === "INVARIANT" && r.issue.name).toBe(INVARIANT_NAME);
+    expect(Object.isFrozen(r)).toBe(true);
+  });
+
+  it("FSM-48 AC1.3: a RESERVE guard that throws is a GUARD_FAULT", async () => {
+    const m = stockWith({
+      reserveGuard: () => {
+        throw new Error("no stock service");
+      },
+    });
+    const r = failed(await replayGenerated(m, base));
+    expect(r.issue).toMatchObject({
+      kind: "FAULT",
+      reason: "GUARD_FAULT",
+      rule: "OPEN:RESERVE:reserve",
+    });
+  });
+
+  it("FSM-48 AC1.4: a CANCEL update that throws is an UPDATE_FAULT", async () => {
+    const m = stockWith({
+      cancelUpdate: () => {
+        throw new Error("no ledger");
+      },
+    });
+    const r = failed(await replayGenerated(m, base));
+    expect(r.issue).toMatchObject({
+      kind: "FAULT",
+      reason: "UPDATE_FAULT",
+      rule: "OPEN:CANCEL:cancel",
+    });
+  });
+
+  it('FSM-48 AC1.5: an invariant that returns "yes" fails at the start with a TypeError', async () => {
+    const r = failed(
+      await replayGenerated(stock, { ...base, invariants: { yes: () => "yes" as never } }),
+    );
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.issue.kind === "INVARIANT" && r.issue.cause).toBeInstanceOf(TypeError);
+    expect(r.issue.trace.entries).toEqual([]);
+  });
+
+  it("FSM-48 AC1.6: an entry arbitrary of CANCEL only replays CANCEL only", async () => {
+    const events: string[] = [];
+    const entry = fc.constant({ event: "CANCEL" as const }).map((e) => {
+      events.push(e.event);
+      return e;
+    });
+    const r = await replayGenerated(stock, {
+      fc,
+      start: empty,
+      entry,
+      invariants,
+      seed: 42,
+      numRuns: 200,
+    });
+    expect(r.ok).toBe(true);
+    expect(events.length).toBeGreaterThan(0);
+    expect(new Set(events)).toEqual(new Set(["CANCEL"]));
+  });
+
+  it("FSM-48 AC1.7: a machine with no events gives empty histories that still check the start", async () => {
+    const still = defineMachine({
+      name: "still",
+      context: context<{ n: number }>(),
+      events: {},
+      initial: "DONE",
+      terminal: ["DONE"],
+      transitions: { DONE: {} },
+    });
+    let checks = 0;
+    const r = await replayGenerated(still, {
+      fc,
+      start: { ctx: { n: 1 } },
+      maxEvents: 5,
+      invariants: { counted: () => ++checks > 0 },
+      seed: 42,
+      numRuns: 50,
+    });
+    expect(r).toEqual({ ok: true, runs: 50, seed: 42 });
+    expect(checks).toBe(50);
+  });
+
+  it("FSM-48 AC1.8: events [] and a start that breaks the invariant fail with 0 entries", async () => {
+    const r = failed(
+      await replayGenerated(stock, {
+        ...base,
+        events: [],
+        start: { state: "OPEN", ctx: { onHand: 0, reserved: 1 } },
+      }),
+    );
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.issue.trace.entries).toEqual([]);
+    expect(r.shortest).toBe(true);
+  });
+
+  it("FSM-48 AC1.9 to AC1.15: each malformed option rejects before a case runs, naming the option", async () => {
+    const rows: Array<[string, Record<string, unknown>, ErrorConstructor, RegExp]> = [
+      ["start state", { start: { state: "LOST", ctx: empty.ctx } }, TypeError, /start\.state/],
+      ["events twice", { events: ["RESERVE", "RESERVE"] }, TypeError, /events/],
+      [
+        "missing payloads",
+        { payloads: { RESERVE: payloads.RESERVE } },
+        TypeError,
+        /payloads\.RESTOCK/,
+      ],
+      ["maxEvents -1", { maxEvents: -1 }, RangeError, /maxEvents/],
+      ["maxEvents 101", { maxEvents: 101 }, RangeError, /maxEvents/],
+      ["numRuns 0", { numRuns: 0 }, RangeError, /numRuns/],
+      [
+        "a plain array",
+        { payloads: { ...payloads, RESTOCK: [{ qty: 1 }] } },
+        TypeError,
+        /payloads\.RESTOCK/,
+      ],
+      ["unknown key", { maxEvent: 3 }, TypeError, /maxEvent/],
+      ["seed 1.5", { seed: 1.5 }, RangeError, /seed/],
+      ["undeclared event", { events: ["SHIP"] }, TypeError, /events/],
+      [
+        "extra payloads key",
+        { payloads: { ...payloads, CANCEL: payloads.RESERVE } },
+        TypeError,
+        /payloads\.CANCEL/,
+      ],
+      [
+        "entry and events",
+        { entry: fc.constant({ event: "CANCEL" }), events: ["CANCEL"] },
+        TypeError,
+        /entry/,
+      ],
+    ];
+    for (const [label, change, kind, name] of rows) {
+      const { fc: counted, seen } = countingFc();
+      const call = replayGenerated(stock, { ...base, fc: counted, ...change } as never);
+      await expect(call, label).rejects.toThrow(kind);
+      await expect(call, label).rejects.toThrow(name);
+      expect(seen.cases, label).toBe(0);
+    }
+  });
+
+  it("FSM-48 AC1.16: a generated start with an undeclared state rejects naming start.state", async () => {
+    const start = fc.constant({ state: "LOST" as never, ctx: empty.ctx });
+    await expect(replayGenerated(stock, { ...base, start })).rejects.toThrow(
+      expect.objectContaining({
+        name: "TypeError",
+        message: expect.stringMatching(/start\.state/),
+      }),
+    );
+  });
+
+  it("FSM-48 AC1.17: a start of { ctx } only starts at OPEN", async () => {
+    const states: string[] = [];
+    const r = await replayGenerated(stock, {
+      ...base,
+      start: { ctx: empty.ctx },
+      maxEvents: 0,
+      invariants: { recorded: ({ state }) => states.push(state) > 0 },
+    });
+    expect(r.ok).toBe(true);
+    expect(new Set(states)).toEqual(new Set(["OPEN"]));
+  });
+
+  it("FSM-48 AC1.18: a global examples setting adds no history and no start", async () => {
+    fc.configureGlobal({
+      examples: [[[{ state: "CLOSED", ctx: { onHand: 9, reserved: 9 } }, [{ event: "CANCEL" }]]]],
+    } as never);
+    const points: string[] = [];
+    const fixed = { state: "OPEN" as const, ctx: { onHand: 3, reserved: 0 } };
+    const r = await replayGenerated(stock, {
+      ...base,
+      events: [],
+      start: fixed,
+      numRuns: 20,
+      invariants: { recorded: (p) => points.push(JSON.stringify(p)) > 0 },
+    });
+    expect(r).toEqual({ ok: true, runs: 20, seed: 42 });
+    expect(points).toEqual(Array(20).fill(JSON.stringify(fixed)));
+  });
+
+  it("FSM-48 AC1.19: a history refused part way ends at the refused entry and passes", async () => {
+    // RESERVE before any RESTOCK is refused, so the RESERVE after it never runs.
+    const entry = fc.constant({ event: "RESERVE" as const, payload: { qty: 1 } });
+    const r = await replayGenerated(leakyStock, {
+      fc,
+      start: empty,
+      entry,
+      invariants,
+      seed: 42,
+      numRuns: 50,
+    });
+    expect(r.ok).toBe(true);
+  });
+});
+
+/** Every sequence of 0 to `length` entries over `inputs`. */
+const allUpTo = <T>(inputs: readonly T[], length: number): T[][] => {
+  const out: T[][] = [[]];
+  let layer: T[][] = [[]];
+  for (let d = 1; d <= length; d++) {
+    layer = layer.flatMap((s) => inputs.map((i) => [...s, i]));
+    out.push(...layer);
+  }
+  return out;
+};
+
+describe("FSM-48 R2: report the shortest event sequence that replays", () => {
+  it("FSM-48 AC2: the leaky stock fails on the three events that break it", async () => {
+    const r = failed(
+      await replayGenerated(leakyStock, {
+        fc,
+        start: empty,
+        payloads,
+        invariants,
+        seed: 42,
+        numRuns: 200,
+      }),
+    );
+    expect(r.shortest).toBe(true);
+    const entries = r.issue.trace.entries as ReplayEntry<typeof leakyStock>[];
+    expect(entries.map((e) => e.event)).toEqual(["RESTOCK", "RESERVE", "RESERVE"]);
+    const end = replay(leakyStock, r.issue.trace.start, entries);
+    expect(end.ok).toBe(true);
+    expect(end.ctx.reserved).toBeGreaterThan(end.ctx.onHand);
+    // No sequence of 0 to 2 entries over the inputs breaks the invariant.
+    const inputs = r.inputs as ReplayEntry<typeof leakyStock>[];
+    for (const seq of allUpTo(inputs, 2)) {
+      const res = replay(leakyStock, empty, seq);
+      const points = [empty.ctx, ...pointsOf(leakyStock, empty, seq)];
+      expect(
+        points.every((c) => c.reserved <= c.onHand),
+        JSON.stringify(seq),
+      ).toBe(true);
+      expect(res.ok || res.ctx.reserved <= res.ctx.onHand).toBe(true);
+    }
+    expect(r.message).toContain(INVARIANT_NAME);
+    expect(r.message).toContain("seed 42");
+    expect(r.message).toContain("RESERVE");
+  });
+});
+
+/** The context after each applied entry of a sequence. */
+const pointsOf = (
+  m: typeof leakyStock,
+  start: { state: "OPEN" | "CLOSED"; ctx: Stock },
+  seq: readonly ReplayEntry<typeof leakyStock>[],
+): Stock[] => {
+  const out: Stock[] = [];
+  let point = start;
+  for (const e of seq) {
+    const r = replay(m, point, [e]);
+    if (!r.ok) break;
+    out.push(r.ctx);
+    point = { state: r.state, ctx: r.ctx };
+  }
+  return out;
+};
+
+type Loose = ReturnType<typeof build>;
+type Point = { state: string; ctx: { n: number } };
+type Entry = { event: string; payload?: { k: number } };
+
+/** The reference check of one history: the identity of its first failure, or null. */
+const firstFailure = (
+  m: Loose,
+  bad: string,
+  start: Point,
+  entries: readonly Entry[],
+): { id: string; at: number } | null => {
+  if (start.state === bad) return { id: "INVARIANT", at: 0 };
+  let point = start;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i] as Entry;
+    const res = m.transition(point.state, e.event, point.ctx, e.payload);
+    if (!res.ok) {
+      if (res.reason === "GUARD_FAULT" || res.reason === "UPDATE_FAULT") {
+        return { id: `FAULT ${res.reason} ${res.rule}`, at: i + 1 };
+      }
+      return null;
+    }
+    point = { state: res.to, ctx: res.nextCtx ?? point.ctx };
+    if (point.state === bad) return { id: "INVARIANT", at: i + 1 };
+  }
+  return null;
+};
+
+const identity = (issue: { kind: string; reason?: string; rule?: string }) =>
+  issue.kind === "FAULT" ? `FAULT ${issue.reason} ${issue.rule}` : issue.kind;
+
+/** The configurations each depth reaches with no failure, and whether `id` fails before `depth`. */
+const failsShorter = (
+  m: Loose,
+  bad: string,
+  start: Point,
+  inputs: readonly Entry[],
+  depth: number,
+  id: string,
+) => {
+  let layer = [start];
+  const seen = new Set([JSON.stringify(start)]);
+  for (let d = 1; d < depth; d++) {
+    const next: Point[] = [];
+    for (const p of layer) {
+      for (const e of inputs) {
+        const f = firstFailure(m, bad, p, [e]);
+        if (f !== null && f.at === 1) {
+          if (f.id === id) return true;
+          continue;
+        }
+        const res = m.transition(p.state, e.event, p.ctx, e.payload);
+        if (!res.ok) continue;
+        const q = { state: res.to, ctx: res.nextCtx ?? p.ctx };
+        const key = JSON.stringify(q);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        next.push(q);
+      }
+    }
+    layer = next;
+  }
+  return false;
+};
+
+const SAMPLES = [0, 1, 2, 3].map((k) => ({ k }));
+
+describe("FSM-48 R2: each failure gives the shortest trace that replays to it", () => {
+  let machines: MachineData[] = [];
+  beforeAll(async () => {
+    machines = await fc.sample(machineDataArb, { numRuns: 100, seed: 7 });
+  });
+
+  const setup = (data: MachineData) => {
+    const m = build(data);
+    const bad = `S${data.states - 1}`;
+    const payloadArbs: Record<string, fc.Arbitrary<{ k: number }>> = {};
+    data.payloadEvents.forEach((p, i) => {
+      if (p) payloadArbs[eventName(i)] = fc.constantFrom(...SAMPLES);
+    });
+    const inv = { [`never ${bad}`]: ({ state }: { state: string }) => state !== bad };
+    return { m, bad, payloadArbs, inv };
+  };
+
+  it("FSM-48 AC3.1 to AC3.4: 100 generated machines: each trace replays, is shortest, keeps the first identity and passes no other failure", async () => {
+    let failures = 0;
+    let shortestCount = 0;
+    let oks = 0;
+    for (const data of machines) {
+      const { m, bad, payloadArbs, inv } = setup(data);
+      const start = { state: "S0", ctx: { n: 0 } } as never as Point;
+      let first: unknown;
+      const spy: FastCheckLike = {
+        ...fc,
+        property: ((arb: fc.Arbitrary<unknown>, pred: (v: unknown) => boolean) =>
+          fc.property(arb, (v) => {
+            const out = pred(v);
+            if (!out && first === undefined) first = v;
+            return out;
+          })) as never,
+      };
+      const r = await replayGenerated(m as never, {
+        fc: spy,
+        start: start as never,
+        payloads: payloadArbs as never,
+        invariants: inv,
+        seed: 42,
+        numRuns: 40,
+      });
+      const explored = exploreMachine(m as never, {
+        start: [start] as never,
+        payloads: Object.fromEntries(Object.keys(payloadArbs).map((e) => [e, SAMPLES])) as never,
+        invariants: inv,
+      });
+      const defects = explored.issues.filter((i) => i.kind === "INVARIANT" || i.kind === "FAULT");
+      if (r.ok) {
+        oks++;
+        continue;
+      }
+      failures++;
+      // AC3.2: a failure means the explorer over the same samples has a defect of the same kind.
+      expect(defects.length, "explorer sees the defect").toBeGreaterThan(0);
+      const id = identity(r.issue as never);
+      // AC3.3: the first failing case fixes the identity.
+      const [firstStart, firstHistory] = first as [Point, Entry[]];
+      expect(firstFailure(m, bad, firstStart, firstHistory)?.id).toBe(id);
+      // AC3.1 and AC3.4: the trace fails with that identity at its last entry, and not before.
+      const entries = r.issue.trace.entries as unknown as Entry[];
+      const f = firstFailure(m, bad, r.issue.trace.start as Point, entries);
+      expect(f).toEqual({ id, at: entries.length });
+      const replayed = replay(m as never, r.issue.trace.start as never, entries as never);
+      if (r.issue.kind === "INVARIANT") expect(replayed.ok).toBe(true);
+      else expect(replayed).toMatchObject({ ok: false, at: entries.length - 1 });
+      if (r.shortest) {
+        shortestCount++;
+        const inputs = r.inputs as unknown as Entry[];
+        expect(failsShorter(m, bad, r.issue.trace.start as Point, inputs, entries.length, id)).toBe(
+          false,
+        );
+      }
+    }
+    // AC3.2, the other side: every machine with no defect in the explorer passes.
+    for (const data of machines) {
+      const { m, payloadArbs, inv } = setup(data);
+      const start = { state: "S0", ctx: { n: 0 } } as never as Point;
+      const explored = exploreMachine(m as never, {
+        start: [start] as never,
+        payloads: Object.fromEntries(Object.keys(payloadArbs).map((e) => [e, SAMPLES])) as never,
+        invariants: inv,
+      });
+      if (explored.issues.some((i) => i.kind === "INVARIANT" || i.kind === "FAULT")) continue;
+      const r = await replayGenerated(m as never, {
+        fc,
+        start: start as never,
+        payloads: payloadArbs as never,
+        invariants: inv,
+        seed: 42,
+        numRuns: 40,
+      });
+      expect(r.ok).toBe(true);
+    }
+    expect(failures).toBeGreaterThan(10);
+    expect(oks).toBeGreaterThan(10);
+    expect(shortestCount).toBe(failures);
+  }, 60_000);
+
+  it("FSM-48 AC3.5: a CANCEL-only history whose CANCEL update throws gives a 1-entry FAULT trace", async () => {
+    const m = stockWith({
+      cancelUpdate: () => {
+        throw new Error("no ledger");
+      },
+    });
+    let sampled = 0;
+    const never = fc.record({ qty: fc.constant(1) }).map((p) => {
+      sampled++;
+      return p;
+    });
+    const r = failed(
+      await replayGenerated(m, {
+        fc,
+        start: empty,
+        events: ["CANCEL"],
+        payloads: { RESTOCK: never, RESERVE: never },
+        seed: 42,
+        numRuns: 50,
+      }),
+    );
+    expect(r.issue).toMatchObject({ kind: "FAULT", reason: "UPDATE_FAULT" });
+    expect(r.issue.trace.entries).toEqual([{ event: "CANCEL" }]);
+    expect(r.shortest).toBe(true);
+    expect(sampled).toBe(0);
+  });
+
+  /** A context of `depth` levels where each level holds the next twice: 2^depth steps to walk. */
+  const shared = (depth: number): unknown => {
+    let node: unknown = { leaf: true };
+    for (let i = 0; i < depth; i++) node = { a: node, b: node };
+    return node;
+  };
+
+  const huge = defineMachine({
+    name: "huge",
+    context: context<{ big: unknown }>(),
+    events: { GROW: null, STOP: null, POKE: payload<{ ref: unknown }>() },
+    initial: "A",
+    terminal: ["C"],
+    transitions: {
+      A: {
+        GROW: [{ to: "B", update: () => ({ big: shared(26) }) }],
+        POKE: [{ to: "B" }],
+      },
+      B: { STOP: [{ to: "C" }] },
+      C: {},
+    },
+  });
+  const notC = { "never C": ({ state }: { state: string }) => state !== "C" };
+
+  it("FSM-48 AC3.6: a context too large for the canonical form gives shortest false and no RangeError", async () => {
+    const r = failed(
+      await replayGenerated(huge, {
+        fc,
+        start: { ctx: { big: null } },
+        events: ["GROW", "STOP"],
+        payloads: { POKE: fc.constant({ ref: 1 }) },
+        invariants: notC,
+        seed: 42,
+        numRuns: 100,
+      }),
+    );
+    expect(r.shortest).toBe(false);
+    expect(r.inputs).toBeUndefined();
+    expect(r.issue.trace.entries.map((e) => e.event)).toEqual(["GROW", "STOP"]);
+  }, 30_000);
+
+  it("FSM-48 AC3.6: a payload with a cycle gives shortest false and no RangeError", async () => {
+    const cyclic: { ref: unknown } = { ref: null };
+    cyclic.ref = cyclic;
+    const entry = fc.oneof(
+      fc.constant({ event: "POKE" as const, payload: cyclic }),
+      fc.constant({ event: "STOP" as const }),
+    );
+    const r = failed(
+      await replayGenerated(huge, {
+        fc,
+        start: { ctx: { big: null } },
+        entry,
+        invariants: notC,
+        seed: 42,
+        numRuns: 100,
+      }),
+    );
+    expect(r.shortest).toBe(false);
+    const end = replay(huge, r.issue.trace.start, r.issue.trace.entries);
+    expect(end).toMatchObject({ ok: true, state: "C" });
+  });
+
+  it("FSM-48 AC3.7: a search past 10,000 configurations gives shortest false and the cut shrunk trace", async () => {
+    // Each history is its own context, so the search meets 5 + 25 + ... configurations per depth.
+    const log = defineMachine({
+      name: "log",
+      context: context<{ log: readonly number[] }>(),
+      events: { ADD: payload<{ k: number }>() },
+      initial: "RUN",
+      transitions: {
+        RUN: {
+          ADD: [{ to: "RUN", update: ({ ctx, payload: p }) => ({ log: [...ctx.log, p.k] }) }],
+        },
+      },
+    });
+    const full = ({ ctx }: { ctx: { log: readonly number[] } }) =>
+      ctx.log.length >= 8 && new Set(ctx.log).size >= 5;
+    const r = failed(
+      await replayGenerated(log, {
+        fc,
+        start: { ctx: { log: [] } },
+        payloads: { ADD: fc.record({ k: fc.integer({ min: 1, max: 5 }) }) },
+        invariants: { "not a full log": (p) => !full(p) },
+        seed: 42,
+        numRuns: 500,
+      }),
+    );
+    expect(r.shortest).toBe(false);
+    expect(r.inputs).toBeUndefined();
+    const end = replay(log, r.issue.trace.start, r.issue.trace.entries);
+    expect(end.ok && full(end)).toBe(true);
+    // Cut after its failing entry: one entry less keeps the invariant.
+    const before = replay(log, r.issue.trace.start, r.issue.trace.entries.slice(0, -1));
+    expect(full(before)).toBe(false);
+  }, 30_000);
+});
+
+describe("FSM-48 R3: fast-check stays the developer's package", () => {
+  it("FSM-48 AC4.5: a call with no fc, or an fc with no record, rejects and says to pass fast-check as fc", async () => {
+    const { record: _record, ...noRecord } = fc;
+    for (const bad of [undefined, noRecord]) {
+      await expect(
+        replayGenerated(stock, { fc: bad, start: empty, payloads } as never),
+      ).rejects.toThrow(/pass fast-check as fc/);
+      await expect(
+        exploreGenerated(stock, { fc: bad, start: [empty], payloads } as never),
+      ).rejects.toThrow(/pass fast-check as fc/);
+      await expect(
+        replayGenerated(stock, { fc: bad, start: empty, payloads } as never),
+      ).rejects.toBeInstanceOf(TypeError);
+    }
+  });
+});
+
+describe("FSM-48 R4: generate and explore domains", () => {
+  const base = { fc, start: [empty], payloads, invariants, seed: 42, numRuns: 30, samples: 3 };
+
+  it("FSM-48 AC5.1: the stock passes 30 domains", async () => {
+    expect(await exploreGenerated(stock, base)).toEqual({ ok: true, runs: 30, seed: 42 });
+  });
+
+  it("FSM-48 AC5.2: the leaky stock breaks the invariant in a domain of one sample per event", async () => {
+    const r = failed(await exploreGenerated(leakyStock, base));
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.domain?.payloads.RESTOCK).toHaveLength(1);
+    expect(r.domain?.payloads.RESERVE).toHaveLength(1);
+    expect(r.shortest).toBeUndefined();
+  });
+
+  it("FSM-48 AC5.3: the stock with CANCEL removed deadlocks or cannot finish", async () => {
+    const r = failed(await exploreGenerated(stockWith({ noCancel: true }), base));
+    expect(["DEADLOCK", "CANNOT_FINISH"]).toContain(r.issue.kind);
+  });
+
+  it("FSM-48 AC5.4 to AC5.6: a malformed option rejects before a case runs", async () => {
+    const rows: Array<[string, Record<string, unknown>, ErrorConstructor, RegExp]> = [
+      ["maxDepht", { maxDepht: 3 }, TypeError, /maxDepht/],
+      ["samples 0", { samples: 0 }, RangeError, /samples/],
+      ["samples 1.5", { samples: 1.5 }, RangeError, /samples/],
+      ["numRuns 0", { numRuns: 0 }, RangeError, /numRuns/],
+      ["seed text", { seed: "42" }, RangeError, /seed/],
+      [
+        "start array",
+        { start: { ctx: empty.ctx } },
+        TypeError,
+        /exploreMachine: start must be an array/,
+      ],
+    ];
+    for (const [label, change, kind, name] of rows) {
+      const { fc: counted, seen } = countingFc();
+      const call = exploreGenerated(stock, { ...base, fc: counted, ...change } as never);
+      await expect(call, label).rejects.toThrow(kind);
+      await expect(call, label).rejects.toThrow(name);
+      if (label !== "start array") expect(seen.cases, label).toBe(0);
+    }
+    let explorerError: unknown;
+    try {
+      exploreMachine(stock, {
+        start: [empty],
+        payloads: { RESTOCK: [{ qty: 1 }], RESERVE: [{ qty: 1 }] },
+        maxConfigurations: 0,
+      });
+    } catch (err) {
+      explorerError = err;
+    }
+    const { fc: counted, seen } = countingFc();
+    const call = exploreGenerated(stock, { ...base, fc: counted, maxConfigurations: 0 });
+    await expect(call).rejects.toThrow(explorerError as Error);
+    await expect(call).rejects.toBeInstanceOf(RangeError);
+    expect(seen.cases).toBe(0);
+  });
+
+  it("FSM-48 AC5.7: a start arbitrary of [] rejects with the explorer's own TypeError object", async () => {
+    let explorerError: unknown;
+    try {
+      exploreMachine(stock, {
+        start: [],
+        payloads: { RESTOCK: [{ qty: 1 }], RESERVE: [{ qty: 1 }] },
+      });
+    } catch (err) {
+      explorerError = err;
+    }
+    let thrown: unknown;
+    try {
+      await exploreGenerated(stock, { ...base, start: fc.constant([]) });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect((thrown as Error).message).toBe((explorerError as Error).message);
+    // The same object: the helper rethrows what exploreMachine threw, with no wrapper.
+    expect((thrown as Error).cause).toBeUndefined();
+  });
+
+  it("FSM-48 AC5.8: an alternating RESERVE guard is UNSTABLE in rule RESERVE", async () => {
+    let flip = false;
+    const m = stockWith({
+      reserveGuard: (ctx, qty) => {
+        flip = !flip;
+        return flip && ctx.reserved + qty <= ctx.onHand;
+      },
+    });
+    const r = failed(await exploreGenerated(m, base));
+    expect(r.issue).toMatchObject({ kind: "UNSTABLE", rule: "OPEN:RESERVE:reserve" });
+  });
+});
+
+describe("FSM-48 R4: the trace of a generated domain replays to its issue", () => {
+  const base = { fc, start: [empty], payloads, invariants, seed: 42, numRuns: 30, samples: 3 };
+
+  it("FSM-48 AC6.1: the leaky stock trace replays to a point where reserved exceeds onHand", async () => {
+    const r = failed(await exploreGenerated(leakyStock, base));
+    const end = replay(leakyStock, r.issue.trace.start, r.issue.trace.entries);
+    expect(end.ok).toBe(true);
+    expect(end.ctx.reserved).toBeGreaterThan(end.ctx.onHand);
+  });
+
+  it("FSM-48 AC6.2: the stock with CANCEL removed replays to the state and ctx of its issue", async () => {
+    const m = stockWith({ noCancel: true });
+    const r = failed(await exploreGenerated(m, base));
+    const end = replay(m, r.issue.trace.start, r.issue.trace.entries);
+    expect(end.ok).toBe(true);
+    if (r.issue.kind !== "DEADLOCK" && r.issue.kind !== "CANNOT_FINISH")
+      throw new Error(r.issue.kind);
+    expect(end.state).toBe(r.issue.state);
+    expect(end.ctx).toEqual(r.issue.ctx);
+  });
+});

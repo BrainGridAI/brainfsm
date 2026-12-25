@@ -520,8 +520,14 @@ const entryOf = (event: string, withPayload: boolean, payload: unknown): Input =
   return freeze(entry);
 };
 
-/** The canonical form of a value, or null when it is not plain data. */
-const formOf = (v: unknown): string | null => {
+/**
+ * The canonical form of a value, or null when it is not plain data. Two values are one input, or
+ * one context, of a search when their forms are equal. Package-internal: `generated.ts` keys its
+ * shortest search with it.
+ *
+ * @throws RangeError when the form passes its size limit.
+ */
+export const formOf = (v: unknown): string | null => {
   const k = encode(v, "");
   return typeof k === "string" ? k : null;
 };

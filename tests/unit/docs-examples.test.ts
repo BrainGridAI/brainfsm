@@ -576,20 +576,24 @@ describe("FSM-39 R8: the fast-check recipe in the docs equals its source and giv
     expect(source).toContain("{ numRuns: 50, seed: 42 }");
   });
 
-  it("FSM-39 AC11.4: the recipe adds no API and no runtime dependency: only the example imports fast-check", () => {
+  it("FSM-39 AC11.4, as FSM-48 D1 changed it: no runtime dependency, fast-check an optional peer that no src file loads", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
       devDependencies?: Record<string, string>;
     };
     expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
-    expect(Object.keys(pkg.peerDependencies ?? {})).not.toContain("fast-check");
+    expect(pkg.peerDependencies?.["fast-check"]).toBe("^5.0.0");
+    expect(pkg.peerDependenciesMeta?.["fast-check"]?.optional).toBe(true);
     expect(pkg.devDependencies?.["fast-check"]).toBeDefined();
+    // The helper takes fast-check from the caller as fc: no src file names the module in quotes.
+    const quoted = /["'`]fast-check["'`]/;
     const inSrc = (dir: string): string[] =>
       readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((d) =>
         d.isDirectory()
           ? inSrc(join(dir, d.name))
-          : readFileSync(join(ROOT, dir, d.name), "utf8").includes("fast-check")
+          : quoted.test(readFileSync(join(ROOT, dir, d.name), "utf8"))
             ? [join(dir, d.name)]
             : [],
       );
