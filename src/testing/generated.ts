@@ -156,6 +156,19 @@ const FC_FUNCTIONS = ["assert", "property", "array", "oneof", "constant", "recor
 
 type Who = "replayGenerated" | "exploreGenerated";
 
+/**
+ * A value in its canonical form for a message, or a marker when it is too large for that form, so
+ * a report or an error that names a huge value still reaches the caller.
+ */
+const display = (v: unknown): string => {
+  try {
+    return formatPayload(v);
+  } catch (err) {
+    if (err instanceof RangeError) return "[too large to show]";
+    throw err;
+  }
+};
+
 const typeError = (who: Who, detail: string): never => {
   throw new TypeError(`${who}: ${detail}`);
 };
@@ -308,7 +321,7 @@ const startPointOf = (
   const given = field(who, o, "state", "start.");
   const state = given === undefined ? initial : given;
   if (typeof state !== "string" || !declared.has(state)) {
-    typeError(who, `start.state ${formatPayload(state)} is not a state of the machine`);
+    typeError(who, `start.state ${display(state)} is not a state of the machine`);
   }
   return freeze({ state: state as string, ctx: field(who, o, "ctx", "start.") });
 };
@@ -505,10 +518,10 @@ const entryText = (entry: unknown): string => {
     const p = Object.getOwnPropertyDescriptor(entry, "payload");
     if (e && hasOwn(e, "value") && typeof e.value === "string") {
       if (!p) return e.value;
-      if (hasOwn(p, "value")) return `${e.value} ${formatPayload(p.value)}`;
+      if (hasOwn(p, "value")) return `${e.value} ${display(p.value)}`;
     }
   }
-  return formatPayload(entry);
+  return display(entry);
 };
 
 const issueText = (issue: Record<string, unknown>): string => {
@@ -537,7 +550,7 @@ const messageOf = (
   const trace = issue.trace as ExploreTrace<AnyMachine>;
   const lines = [
     `${who}: ${issueText(issue)} after ${runs} ${runs === 1 ? "case" : "cases"} (seed ${seed})`,
-    `start: ${String(trace.start.state)} ${formatPayload(trace.start.ctx)}`,
+    `start: ${String(trace.start.state)} ${display(trace.start.ctx)}`,
     `${trace.entries.length} ${trace.entries.length === 1 ? "entry" : "entries"}${note}:`,
     ...trace.entries.map((entry, i) => `  ${i + 1}. ${entryText(entry)}`),
   ];
@@ -674,7 +687,7 @@ export async function replayGenerated<M extends AnyMachine>(
       const list: string[] = [];
       for (const v of itemsOf(who, rawEvents, "events")) {
         if (typeof v !== "string" || !machineEvents.includes(v)) {
-          typeError(who, `events names ${formatPayload(v)}, which the machine does not declare`);
+          typeError(who, `events names ${display(v)}, which the machine does not declare`);
         }
         if (list.includes(v as string)) typeError(who, `events names "${String(v)}" twice`);
         list.push(v as string);

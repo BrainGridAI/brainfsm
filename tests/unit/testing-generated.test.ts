@@ -1451,3 +1451,33 @@ describe("FSM-48 R1 and R4: the defaults", () => {
     expect((thrown as Error).cause).toBeUndefined();
   });
 });
+
+describe("FSM-48 R2: a value too large for the canonical form", () => {
+  /** One string past the 50,000,000-character limit of the canonical form. */
+  const huge = (): unknown => "x".repeat(50_000_001);
+
+  it("FSM-48 R2: a start context too large to show still gives a report, with a marker in its message", async () => {
+    const r = failed(
+      await replayGenerated(stock, {
+        fc,
+        start: { ctx: huge() as never },
+        events: [],
+        payloads,
+        invariants: { never: () => false },
+        seed: 1,
+        numRuns: 1,
+      }),
+    );
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.message).toContain("[too large to show]");
+  }, 30_000);
+
+  it("FSM-48 R1: a start state or an events item too large to show rejects with a TypeError that names it", async () => {
+    await expect(
+      replayGenerated(stock, { fc, start: { state: huge() as never, ctx: empty.ctx }, payloads }),
+    ).rejects.toThrow(/start\.state \[too large to show\]/);
+    await expect(
+      replayGenerated(stock, { fc, start: empty, payloads, events: [huge() as never] }),
+    ).rejects.toThrow(/events names \[too large to show\]/);
+  }, 30_000);
+});
