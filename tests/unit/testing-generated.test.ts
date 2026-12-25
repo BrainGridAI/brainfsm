@@ -707,7 +707,8 @@ describe("FSM-48 R4: generate and explore domains", () => {
 
   it("FSM-48 AC5.3: the stock with CANCEL removed deadlocks or cannot finish", async () => {
     const r = failed(await exploreGenerated(stockWith({ noCancel: true }), base));
-    expect(["DEADLOCK", "CANNOT_FINISH"]).toContain(r.issue.kind);
+    // A full stock with every item reserved can take no event: a DEADLOCK in OPEN.
+    expect(r.issue).toMatchObject({ kind: "DEADLOCK", state: "OPEN" });
   });
 
   /** A malformed option: the call rejects before a case runs, with an error that names it. */
@@ -811,5 +812,284 @@ describe("FSM-48 R4: the trace of a generated domain replays to its issue", () =
       throw new Error(r.issue.kind);
     expect(end.state).toBe(r.issue.state);
     expect(end.ctx).toEqual(r.issue.ctx);
+  });
+});
+
+/** A case the helper ran, with the answer of its property, recorded before any shrink. */
+const recordingFc = () => {
+  const cases: Array<{ value: unknown; passed: boolean }> = [];
+  let failed = false;
+  const wrapped: FastCheckLike = {
+    ...fc,
+    property: ((arb: fc.Arbitrary<unknown>, predicate: (v: unknown) => boolean) =>
+      fc.property(arb, (v) => {
+        const passed = predicate(v);
+        if (!failed) cases.push({ value: v, passed });
+        if (!passed) failed = true;
+        return passed;
+      })) as never,
+  };
+  return { fc: wrapped, cases };
+};
+
+describe("FSM-48 R1: a refused history ends at the refused entry and passes", () => {
+  /** A machine where BOOM always faults, so a BOOM that runs after a refusal fails the case. */
+  const door = defineMachine({
+    name: "door",
+    context: context<{ n: number }>(),
+    events: { PAY: payload<{ n: number }>(), PING: null, BLOCK: null, BOOM: null },
+    initial: "OPEN",
+    transitions: {
+      OPEN: {
+        PAY: [{ to: "OPEN" }],
+        BLOCK: [{ to: "OPEN", guard: () => false }],
+        BOOM: [
+          {
+            to: "OPEN",
+            update: () => {
+              throw new Error("boom");
+            },
+          },
+        ],
+      },
+    },
+  });
+  const start = { ctx: { n: 0 } };
+  const rows: Array<[string, unknown]> = [
+    ["NO_TRANSITION", { event: "PING" }],
+    ["GUARD_BLOCKED", { event: "BLOCK" }],
+    ["UNKNOWN_EVENT", { event: "NOPE" }],
+    ["MISSING_PAYLOAD", { event: "PAY" }],
+    ["INVALID_ENTRY", { event: 5 }],
+  ];
+  for (const [reason, refused] of rows) {
+    it(`FSM-48 R1: ${reason} ends the history, and the BOOM after it never runs`, async () => {
+      expect(replay(door, { state: "OPEN", ctx: start.ctx }, [refused as never])).toMatchObject({
+        ok: false,
+        at: 0,
+        failure: { reason },
+      });
+      const { fc: recorded, cases } = recordingFc();
+      const entry = fc.oneof(fc.constant(refused), fc.constant({ event: "BOOM" as const }));
+      const r = failed(
+        await replayGenerated(door, {
+          fc: recorded,
+          start,
+          entry: entry as never,
+          seed: 42,
+          numRuns: 100,
+        }),
+      );
+      // Each case that starts with the refused entry passed, BOOM after it or not.
+      const afterRefusal = cases.filter(
+        (c) => ((c.value as [unknown, unknown[]])[1][0] as unknown) === refused,
+      );
+      expect(afterRefusal.length).toBeGreaterThan(0);
+      expect(afterRefusal.every((c) => c.passed)).toBe(true);
+      expect(
+        afterRefusal.some((c) =>
+          (c.value as [unknown, Array<{ event?: unknown }>])[1].some((e) => e.event === "BOOM"),
+        ),
+      ).toBe(true);
+      // The failure is BOOM alone, as the first entry.
+      expect(r.issue).toMatchObject({ kind: "FAULT", reason: "UPDATE_FAULT" });
+      expect(r.issue.trace.entries).toEqual([{ event: "BOOM" }]);
+    });
+  }
+});
+
+describe("FSM-48 R1 and R4: more failures and more malformed options", () => {
+  it("FSM-48 R1: an invariant that throws fails with the thrown error as its cause", async () => {
+    const thrown = new Error("no stock count");
+    const throwing = {
+      counted: () => {
+        throw thrown;
+      },
+    };
+    const replayed = failed(
+      await replayGenerated(stock, {
+        fc,
+        start: empty,
+        payloads,
+        invariants: throwing,
+        seed: 42,
+        numRuns: 10,
+      }),
+    );
+    expect(replayed.issue).toMatchObject({ kind: "INVARIANT", name: "counted", cause: thrown });
+    expect(replayed.issue.trace.entries).toEqual([]);
+    const explored = failed(
+      await exploreGenerated(stock, {
+        fc,
+        start: [empty],
+        payloads,
+        invariants: throwing,
+        seed: 42,
+        numRuns: 5,
+      }),
+    );
+    expect(explored.issue).toMatchObject({ kind: "INVARIANT", name: "counted", cause: thrown });
+  });
+
+  it("FSM-48 R1: an entry, a start or an events list of the wrong shape rejects before a case runs", async () => {
+    const base = { start: empty, payloads, seed: 42, numRuns: 10 };
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [
+        { start: empty, entry: [{ event: "CANCEL" }], payloads: undefined },
+        /entry must be a fast-check arbitrary/,
+      ],
+      [{ start: [empty] }, /start must be a plain object/],
+      [{ [Symbol("x")]: 1 }, /symbol key/],
+      [
+        Object.defineProperty({}, "maxEvents", { get: () => 3, enumerable: true }),
+        /maxEvents must be a data property/,
+      ],
+    ];
+    for (const [change, name] of cases) {
+      const { fc: counted, seen } = countingFc();
+      const options: Record<string, unknown> = { ...base, fc: counted };
+      // Copy the descriptors, so a getter stays a getter and a symbol key stays a key.
+      Object.defineProperties(options, Object.getOwnPropertyDescriptors(change));
+      if ("entry" in change) delete options.payloads;
+      await expect(replayGenerated(stock, options as never)).rejects.toThrow(TypeError);
+      await expect(replayGenerated(stock, options as never)).rejects.toThrow(name);
+      expect(seen.cases).toBe(0);
+    }
+  });
+
+  it("FSM-48 R1: an events list with a getter item rejects naming events, and the getter never runs", async () => {
+    let ran = false;
+    const events: string[] = [];
+    Object.defineProperty(events, "0", {
+      get() {
+        ran = true;
+        throw new Error("events getter");
+      },
+      enumerable: true,
+    });
+    await expect(
+      replayGenerated(stock, { fc, start: empty, payloads, events: events as never }),
+    ).rejects.toThrow(/events\[0\] must be a data item/);
+    expect(ran).toBe(false);
+  });
+
+  it("FSM-48 R4: a missing or wrong payload arbitrary rejects before a case runs", async () => {
+    for (const [p, name] of [
+      [{ RESERVE: payloads.RESERVE }, /payloads\.RESTOCK is missing/],
+      [{ ...payloads, RESTOCK: [{ qty: 1 }] }, /payloads\.RESTOCK must be a fast-check arbitrary/],
+    ] as const) {
+      const { fc: counted, seen } = countingFc();
+      await expect(
+        exploreGenerated(stock, { fc: counted, start: [empty], payloads: p as never }),
+      ).rejects.toThrow(name);
+      expect(seen.cases).toBe(0);
+    }
+  });
+
+  it("FSM-48 R4: a global examples setting adds no domain", async () => {
+    fc.configureGlobal({ examples: [[{ start: [], payloads: {} }]] } as never);
+    const { fc: recorded, cases } = recordingFc();
+    const r = await exploreGenerated(stock, {
+      fc: recorded,
+      start: [empty],
+      payloads,
+      seed: 42,
+      numRuns: 5,
+    });
+    expect(r).toEqual({ ok: true, runs: 5, seed: 42 });
+    expect(cases).toHaveLength(5);
+  });
+
+  it("FSM-48 R4: samples 1 gives one payload per event in each domain", async () => {
+    const { fc: recorded, cases } = recordingFc();
+    const r = await exploreGenerated(stock, {
+      fc: recorded,
+      start: [empty],
+      payloads,
+      samples: 1,
+      seed: 42,
+      numRuns: 20,
+    });
+    expect(r.ok).toBe(true);
+    expect(cases).toHaveLength(20);
+    for (const c of cases) {
+      const { payloads: lists } = c.value as { payloads: Record<string, unknown[]> };
+      expect(lists.RESTOCK).toHaveLength(1);
+      expect(lists.RESERVE).toHaveLength(1);
+    }
+  });
+
+  it("FSM-48 R4: a guard that throws in a generated domain is a FAULT with its rule", async () => {
+    const m = stockWith({
+      reserveGuard: () => {
+        throw new Error("no stock service");
+      },
+    });
+    const r = failed(
+      await exploreGenerated(m, { fc, start: [empty], payloads, seed: 42, numRuns: 10 }),
+    );
+    expect(r.issue).toMatchObject({
+      kind: "FAULT",
+      reason: "GUARD_FAULT",
+      rule: "OPEN:RESERVE:reserve",
+    });
+    const end = replay(m, r.issue.trace.start, r.issue.trace.entries);
+    expect(end).toMatchObject({ ok: false, failure: { reason: "GUARD_FAULT" } });
+  });
+
+  it("FSM-48 R4: a context that is not plain data in a generated domain is CONTEXT_NOT_PLAIN", async () => {
+    const dated = defineMachine({
+      name: "dated",
+      context: context<{ at: unknown }>(),
+      events: { STAMP: payload<{ n: number }>() },
+      initial: "OPEN",
+      terminal: ["DONE"],
+      transitions: {
+        OPEN: { STAMP: [{ to: "DONE", update: () => ({ at: new Date(0) }) }] },
+        DONE: {},
+      },
+    });
+    const r = failed(
+      await exploreGenerated(dated, {
+        fc,
+        start: [{ ctx: { at: null } }],
+        payloads: { STAMP: fc.record({ n: fc.integer({ min: 0, max: 3 }) }) },
+        seed: 42,
+        numRuns: 5,
+      }),
+    );
+    expect(r.issue.kind).toBe("CONTEXT_NOT_PLAIN");
+  });
+
+  it("FSM-48 R4: a payload event named __proto__ gets its own sample list", async () => {
+    const odd = defineMachine({
+      name: "odd",
+      context: context<{ n: number }>(),
+      events: Object.defineProperty({}, "__proto__", {
+        value: payload<{ k: number }>(),
+        enumerable: true,
+      }),
+      initial: "OPEN",
+      terminal: ["DONE"],
+      transitions: {
+        OPEN: Object.defineProperty({}, "__proto__", { value: [{ to: "DONE" }], enumerable: true }),
+        DONE: {},
+      },
+    } as never);
+    const p: Record<string, unknown> = {};
+    Object.defineProperty(p, "__proto__", {
+      value: fc.record({ k: fc.integer({ min: 0, max: 3 }) }),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const r = await exploreGenerated(odd as never, {
+      fc,
+      start: [{ ctx: { n: 0 } }] as never,
+      payloads: p as never,
+      seed: 42,
+      numRuns: 3,
+    });
+    expect(r).toEqual({ ok: true, runs: 3, seed: 42 });
   });
 });

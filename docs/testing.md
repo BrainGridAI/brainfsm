@@ -198,6 +198,9 @@ export const payloads = {
   RESTOCK: fc.record({ qty: fc.integer({ min: 1, max: 5 }) }),
   RESERVE: fc.record({ qty: fc.integer({ min: 1, max: 5 }) }),
 };
+
+/** The start of each history: an open stock with nothing on hand. */
+const empty = { state: "OPEN" as const, ctx: { onHand: 0, reserved: 0 } };
 ```
 
 ### Replay generated histories
@@ -227,7 +230,8 @@ On a failure, fast-check shrinks the case. The helper keeps the kind of the firs
 <!-- example: the shortest failing history -->
 
 ```ts
-// The leaky stock lets a second RESERVE take an item that is already reserved.
+// leakyStock is the same stock with the RESERVE guard `p.qty <= ctx.onHand`: it forgets what is
+// already reserved, so a second RESERVE can take an item that a first one holds.
 export const leaked = await replayGenerated(leakyStock, {
   fc,
   start: empty,
@@ -245,7 +249,7 @@ export const leaked = await replayGenerated(leakyStock, {
 - **Shortest in the shrunk case.** The search tries the start and the distinct entries of the shrunk case, not every possible payload. Two entries, or two contexts, with equal plain data are one, as in the visit key of `exploreMachine` ([What a result means](#what-a-result-means)). So `shortest: true` holds under equal plain data: a guard that reads key order or object identity can make the search miss a shorter trace.
 - **`shortest: false`** means the search stopped: at 10,000 configurations, at a context or an entry that is not plain data, at a value too large for the canonical form, or with no failure of the same kind. The trace is then the shrunk history, cut after its failing entry, and it still replays to the issue.
 - **`entry`.** Pass an arbitrary of whole entries in place of `events` and `payloads` to choose the mix of events yourself.
-- **`start`.** Pass one start point, or an arbitrary of start points to generate stored rows. A start with no `state` starts at `machine.initial`.
+- **`start`.** Pass one start point, or an arbitrary of start points, for example to generate the rows that your app stores. A start with no `state` starts at `machine.initial`.
 - **Invariants and faults only.** A deadlock belongs to a configuration, not to a history: `exploreGenerated` reports it, or you write it as an invariant with `machine.validEvents`.
 
 ### Explore generated domains
@@ -255,7 +259,7 @@ export const leaked = await replayGenerated(leakyStock, {
 <!-- example: explore generated domains -->
 
 ```ts
-// 30 domains: each holds 1 to 3 quantities per event and the empty stock as its start row.
+// 30 domains: each holds 1 to 3 quantities per event and the empty stock as its start point.
 export const explored = await exploreGenerated(stock, {
   fc,
   start: [empty],
@@ -289,7 +293,7 @@ export const leakyDomain = await exploreGenerated(leakyStock, {
 
 ## Generate the inputs with fast-check
 
-`exploreMachine` checks the samples you list, and no others. `replayGenerated` and `exploreGenerated` ([above](#battle-test-with-generated-inputs-replaygenerated-exploregenerated)) generate the events, the payloads and the start rows for you and give the shortest failing trace. For a property of your own, generate the cases in your own tests with [fast-check](https://fast-check.dev), and run each case through `replay` or `exploreMachine`, as below. brainfsm calls fast-check only through the `fc` you pass to the helpers: add it to the development dependencies of your app (`pnpm add -D fast-check`). The blocks below come from the worked example [docs/examples/payment-generated.ts](./examples/payment-generated.ts), which runs in the test suite.
+`exploreMachine` checks the samples you list, and no others. `replayGenerated` and `exploreGenerated` ([above](#battle-test-with-generated-inputs-replaygenerated-exploregenerated)) generate the events, the payloads and the start points for you and give the shortest failing trace. For a property of your own, generate the cases in your own tests with [fast-check](https://fast-check.dev), and run each case through `replay` or `exploreMachine`, as below. brainfsm calls fast-check only through the `fc` you pass to the helpers: add it to the development dependencies of your app (`pnpm add -D fast-check`). The blocks below come from the worked example [docs/examples/payment-generated.ts](./examples/payment-generated.ts), which runs in the test suite.
 
 Generate histories of stored events, in any order, and replay each one. `replay` stops at the first event the machine refuses, so a history that is not valid still tests the state it reaches:
 

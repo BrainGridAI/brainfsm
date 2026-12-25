@@ -561,6 +561,24 @@ export function exploreMachine<M extends AnyMachine>(
   return explore(machine, options).exploration;
 }
 
+/**
+ * The range checks of `maxConfigurations` and `maxDepth`, with the errors of `exploreMachine`.
+ * Package-internal: `exploreGenerated` runs them before its first case.
+ *
+ * @throws RangeError when a limit is out of range.
+ */
+export const checkBounds = (maxConfigurations: unknown, maxDepth: unknown): void => {
+  if (
+    maxConfigurations !== undefined &&
+    (!isSafeInteger(maxConfigurations) || (maxConfigurations as number) < 1)
+  ) {
+    throw new RangeError("exploreMachine: maxConfigurations must be a safe integer of 1 or more");
+  }
+  if (maxDepth !== undefined && (!isSafeInteger(maxDepth) || (maxDepth as number) < 0)) {
+    throw new RangeError("exploreMachine: maxDepth must be a safe integer of 0 or more");
+  }
+};
+
 /** What left a configuration out of a search, for the message of `verifyMachine`. */
 export interface ExploreBounds {
   /** The configuration limit left one out, and the developer did not set it. */
@@ -651,13 +669,8 @@ export function explore<M extends AnyMachine>(
 
   const rawMax = field(opts, "maxConfigurations", "");
   const maxConfigurations = rawMax === undefined ? DEFAULT_MAX_CONFIGURATIONS : rawMax;
-  if (!isSafeInteger(maxConfigurations) || (maxConfigurations as number) < 1) {
-    throw new RangeError("exploreMachine: maxConfigurations must be a safe integer of 1 or more");
-  }
   const maxDepth = field(opts, "maxDepth", "");
-  if (maxDepth !== undefined && (!isSafeInteger(maxDepth) || (maxDepth as number) < 0)) {
-    throw new RangeError("exploreMachine: maxDepth must be a safe integer of 0 or more");
-  }
+  checkBounds(maxConfigurations, maxDepth);
   const abstract = field(opts, "abstract", "");
   if (abstract !== undefined && typeof abstract !== "function") fail("abstract must be a function");
 

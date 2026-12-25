@@ -7,6 +7,7 @@ import type { AnyMachine, MachineCtx, MachineEvent, MachineState } from "../core
 import { unwrapDefinedMachine } from "../core/verify-internal.js";
 import { type ReplayEntry, replay } from "../flow/replay.js";
 import {
+  checkBounds,
   type ExploreIssue,
   type ExploreOptions,
   type ExplorePoint,
@@ -183,6 +184,20 @@ const objectOf = (who: Who, v: unknown, allowed: readonly string[] | null, label
     }
   }
   return v;
+};
+
+/** The items of an array, each read as an own data property, so no getter runs. */
+const itemsOf = (who: Who, v: unknown, where: string): unknown[] => {
+  if (!isArray(v) || getProto(v) !== Array.prototype) typeError(who, `${where} must be an array`);
+  const n: unknown = Object.getOwnPropertyDescriptor(v, "length")?.value;
+  if (!isSafeInteger(n) || (n as number) < 0) typeError(who, `${where} must be an array`);
+  const out: unknown[] = [];
+  for (let i = 0; i < (n as number); i++) {
+    const d = Object.getOwnPropertyDescriptor(v, i);
+    if (!d || !hasOwn(d, "value")) typeError(who, `${where}[${i}] must be a data item`);
+    out.push((d as PropertyDescriptor).value);
+  }
+  return out;
 };
 
 const isArbitrary = (v: unknown): boolean => {
@@ -656,11 +671,8 @@ export async function replayGenerated<M extends AnyMachine>(
     const rawEvents = field(who, opts, "events", "");
     let events = machineEvents;
     if (rawEvents !== undefined) {
-      if (!isArray(rawEvents) || getProto(rawEvents) !== Array.prototype) {
-        typeError(who, "events must be an array");
-      }
       const list: string[] = [];
-      for (const v of rawEvents as unknown[]) {
+      for (const v of itemsOf(who, rawEvents, "events")) {
         if (typeof v !== "string" || !machineEvents.includes(v)) {
           typeError(who, `events names ${formatPayload(v)}, which the machine does not declare`);
         }
@@ -782,17 +794,7 @@ export async function exploreGenerated<M extends AnyMachine>(
   const payloads = payloadArbitraries(who, opts, payloadEvents, machineEvents);
 
   // The explorer's own range checks, with its own errors, before any case runs.
-  const maxConfigurations = field(who, opts, "maxConfigurations", "");
-  if (
-    maxConfigurations !== undefined &&
-    (!isSafeInteger(maxConfigurations) || (maxConfigurations as number) < 1)
-  ) {
-    throw new RangeError("exploreMachine: maxConfigurations must be a safe integer of 1 or more");
-  }
-  const maxDepth = field(who, opts, "maxDepth", "");
-  if (maxDepth !== undefined && (!isSafeInteger(maxDepth) || (maxDepth as number) < 0)) {
-    throw new RangeError("exploreMachine: maxDepth must be a safe integer of 0 or more");
-  }
+  checkBounds(field(who, opts, "maxConfigurations", ""), field(who, opts, "maxDepth", ""));
   const passOn: Record<string, unknown> = {};
   for (const key of ["invariants", "allow", "settled", "maxConfigurations", "maxDepth"]) {
     const v = field(who, opts, key, "");
@@ -802,11 +804,26 @@ export async function exploreGenerated<M extends AnyMachine>(
   const rawStart = field(who, opts, "start", "");
   if (rawStart === undefined) typeError(who, "start is missing");
   const startArb: Arb = isArbitrary(rawStart) ? (rawStart as Arb) : fc.constant(rawStart);
+  // The record keys are positions, so an event name such as __proto__ is never a key of a
+  // plain object here; each list is then defined as an own key of the domain's payloads.
+  const events = [...payloads.keys()];
   const model: Record<string, unknown> = {};
-  for (const [event, arb] of payloads) {
-    model[event] = fc.array(arb, { minLength: 1, maxLength: samples });
-  }
-  const domainArb = fc.record({ start: startArb, payloads: fc.record(model) });
+  events.forEach((event, i) => {
+    model[`p${i}`] = fc.array(payloads.get(event), { minLength: 1, maxLength: samples });
+  });
+  const domainArb = fc.record({ start: startArb, lists: fc.record(model) }).map((value: never) => {
+    const { start, lists } = value as { start: unknown; lists: Record<string, unknown> };
+    const byEvent: Record<string, unknown> = {};
+    events.forEach((event, i) => {
+      Object.defineProperty(byEvent, event, {
+        value: lists[`p${i}`],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    });
+    return { start, payloads: byEvent };
+  });
 
   type Domain = { readonly start: readonly StartPoint<M>[]; readonly payloads: PayloadDomain<M> };
   type Failure = { readonly domain: Domain; readonly issue: GeneratedIssue<M> };

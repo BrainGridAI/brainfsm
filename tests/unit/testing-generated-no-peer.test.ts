@@ -28,6 +28,9 @@ const NAME = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { 
 const ENTRIES = ["", "/runner", "/testing", "/mermaid", "/flow"];
 const TSC = join(ROOT, "node_modules", "typescript", "bin", "tsc");
 
+/** The gzipped core closure at the baseline of FSM-48: the helper adds no byte to it (K1). */
+const CORE_BASELINE_GZIP_BYTES = 4341;
+
 let project = "";
 
 beforeAll(() => {
@@ -120,7 +123,7 @@ describe("FSM-48 R3: brainfsm loads and type-checks with and without fast-check"
       measureTransitiveMjsClosureGzip: (entry: string) => { bytes: number; files: string[] };
     };
     const { bytes, files } = build.measureTransitiveMjsClosureGzip(join(ROOT, "dist", "index.mjs"));
-    expect(bytes).toBe(4341);
+    expect(bytes).toBe(CORE_BASELINE_GZIP_BYTES);
     expect(files.filter((f) => f.includes("testing"))).toEqual([]);
   });
 });

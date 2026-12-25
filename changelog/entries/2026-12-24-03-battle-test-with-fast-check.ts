@@ -17,8 +17,8 @@ export default {
       body: "The report holds the seed, the number of cases that ran and a message that lists each entry of the trace. A global fast-check setting adds no case.",
     },
     {
-      title: "Bundle",
-      body: "No byte added to the core closure.",
+      title: "The core stays the same size",
+      body: "The core bundle (`dist/index.mjs`) does not grow: it stays at 4,341 B gzipped.",
     },
   ],
 } satisfies ChangelogEntry;

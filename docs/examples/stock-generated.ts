@@ -70,6 +70,9 @@ export const payloads = {
   RESTOCK: fc.record({ qty: fc.integer({ min: 1, max: 5 }) }),
   RESERVE: fc.record({ qty: fc.integer({ min: 1, max: 5 }) }),
 };
+
+/** The start of each history: an open stock with nothing on hand. */
+const empty = { state: "OPEN" as const, ctx: { onHand: 0, reserved: 0 } };
 // #endregion
 
 /** The same stock with a RESERVE guard that forgets what is already reserved. */
@@ -109,8 +112,6 @@ export const leakyStock = defineMachine({
   },
 });
 
-const empty = { state: "OPEN" as const, ctx: { onHand: 0, reserved: 0 } };
-
 // #region replay generated histories
 // 200 histories of up to 10 events each, from an empty stock. Each one stops at its first
 // refused event, and the invariant holds at every point.
@@ -126,7 +127,8 @@ export const passed = await replayGenerated(stock, {
 // #endregion
 
 // #region the shortest failing history
-// The leaky stock lets a second RESERVE take an item that is already reserved.
+// leakyStock is the same stock with the RESERVE guard `p.qty <= ctx.onHand`: it forgets what is
+// already reserved, so a second RESERVE can take an item that a first one holds.
 export const leaked = await replayGenerated(leakyStock, {
   fc,
   start: empty,
@@ -142,7 +144,7 @@ export const leaked = await replayGenerated(leakyStock, {
 // #endregion
 
 // #region explore generated domains
-// 30 domains: each holds 1 to 3 quantities per event and the empty stock as its start row.
+// 30 domains: each holds 1 to 3 quantities per event and the empty stock as its start point.
 export const explored = await exploreGenerated(stock, {
   fc,
   start: [empty],

@@ -7,8 +7,8 @@
  * shortest failing trace; this file shows the manual form, for a property of your own. fast-check is
  * a development dependency of the app (`pnpm add -D fast-check`), and brainfsm calls it only through
  * the `fc` you pass to the helpers. Each `// #region <name>` block is copied word for word into
- * docs/testing.md under `<!-- example: <name> -->`, and tests/unit/docs-examples.test.ts runs this file and checks each
- * result against the value the docs print. Apps import from "@braingrid/brainfsm/flow" and
+ * docs/testing.md under `<!-- example: <name> -->`, and tests/unit/docs-examples.test.ts runs this
+ * file and checks each result against the value the docs print. Apps import from "@braingrid/brainfsm/flow" and
  * "@braingrid/brainfsm/testing"; this file imports the sources so the tests run this tree.
  */
 
