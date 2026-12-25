@@ -31,4 +31,16 @@ export {
   exploreMachine,
   type PayloadDomain,
 } from "./explore.js";
+export {
+  type ArbitraryLike,
+  type ExploreGeneratedOptions,
+  exploreGenerated,
+  type FastCheckLike,
+  type GeneratedIssue,
+  type GeneratedReport,
+  type PayloadArbitraries,
+  type ReplayGeneratedOptions,
+  replayGenerated,
+  type StartPoint,
+} from "./generated.js";
 export { type LexedSpan, type LexResult, lexTypeScriptNonCode } from "./lex.js";
