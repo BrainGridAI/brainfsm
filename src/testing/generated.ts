@@ -157,15 +157,24 @@ const FC_FUNCTIONS = ["assert", "property", "array", "oneof", "constant", "recor
 type Who = "replayGenerated" | "exploreGenerated";
 
 /**
- * A value in its canonical form for a message, or a marker when it is too large for that form, so
- * a report or an error that names a huge value still reaches the caller.
+ * A value in its canonical form for a message, or a marker when that form fails: a value too large
+ * for it, or one whose reads throw (a revoked Proxy). A report or an error that names such a value
+ * still reaches the caller.
  */
 const display = (v: unknown): string => {
   try {
     return formatPayload(v);
   } catch (err) {
-    if (err instanceof RangeError) return "[too large to show]";
-    throw err;
+    return err instanceof RangeError ? "[too large to show]" : "[cannot show]";
+  }
+};
+
+/** The canonical form of a value, or null when it has none or the form throws. */
+const formOrNull = (v: unknown): string | null => {
+  try {
+    return formOf(v);
+  } catch {
+    return null;
   }
 };
 
@@ -441,7 +450,7 @@ const runHistory = (
  * The shortest trace from `start` over the distinct entries of `history` that fails with
  * `identity` and passes no other failure, by a breadth-first search. Null when the search did not
  * finish: its limit, a context or an entry that is not plain data, a value too large for the
- * canonical form, or no failure of that identity.
+ * canonical form or whose reads throw, or no failure of that identity.
  */
 const shortestTrace = (
   machine: AnyMachine,
@@ -454,7 +463,7 @@ const shortestTrace = (
     const inputs: unknown[] = [];
     const seenInputs = new Set<string>();
     for (const entry of history) {
-      const form = formOf(entry);
+      const form = formOrNull(entry);
       if (form === null) return null;
       if (seenInputs.has(form)) continue;
       seenInputs.add(form);
@@ -463,7 +472,7 @@ const shortestTrace = (
     const found = (issue: Record<string, unknown> | null) =>
       issue !== null && identityOf(issue as never) === identity;
     const keyOf = (p: Point): string | null => {
-      const form = formOf(p.ctx);
+      const form = formOrNull(p.ctx);
       return form === null ? null : `${JSON.stringify(p.state)}${form}`;
     };
     const rootIssue = brokenAt(invariants, start.state, start.ctx, () => traceOf(start, []));
@@ -513,6 +522,15 @@ const shortestTrace = (
 
 /** One entry as text: its event, and its payload in canonical form. */
 const entryText = (entry: unknown): string => {
+  try {
+    return entryParts(entry);
+  } catch {
+    // An entry whose reads throw (a revoked Proxy) still gets a line.
+    return "[cannot show]";
+  }
+};
+
+const entryParts = (entry: unknown): string => {
   if (isPlainObject(entry)) {
     const e = Object.getOwnPropertyDescriptor(entry, "event");
     const p = Object.getOwnPropertyDescriptor(entry, "payload");

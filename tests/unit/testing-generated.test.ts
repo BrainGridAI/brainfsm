@@ -1,5 +1,5 @@
 import * as fc from "fast-check";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   invariants,
   leakyStock,
@@ -17,6 +17,13 @@ import {
   replayGenerated,
 } from "../../src/testing/index.js";
 import { build, eventName, type MachineData, machineDataArb } from "./generated-machines.js";
+
+// The explorer's exploreMachine behind a spy that calls through, so a test can compare an error
+// that exploreGenerated rethrows with the object the explorer threw.
+vi.mock("../../src/testing/explore.js", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../../src/testing/explore.js")>();
+  return { ...mod, exploreMachine: vi.fn(mod.exploreMachine) };
+});
 
 const INVARIANT_NAME = "reserved never exceeds onHand";
 const empty = { state: "OPEN" as const, ctx: { onHand: 0, reserved: 0 } };
@@ -768,6 +775,8 @@ describe("FSM-48 R4: generate and explore domains", () => {
     } catch (err) {
       explorerError = err;
     }
+    const spy = vi.mocked(exploreMachine);
+    spy.mockClear();
     let thrown: unknown;
     try {
       await exploreGenerated(stock, { ...base, start: fc.constant([]) });
@@ -777,7 +786,9 @@ describe("FSM-48 R4: generate and explore domains", () => {
     expect(thrown).toBeInstanceOf(TypeError);
     expect((thrown as Error).message).toBe((explorerError as Error).message);
     // The same object: the helper rethrows what exploreMachine threw, with no wrapper.
-    expect((thrown as Error).cause).toBeUndefined();
+    const throws = spy.mock.results.filter((r) => r.type === "throw");
+    expect(throws).toHaveLength(1);
+    expect(thrown).toBe(throws[0]?.value);
   });
 
   it("FSM-48 AC5.8: an alternating RESERVE guard is UNSTABLE in rule RESERVE", async () => {
@@ -1480,4 +1491,64 @@ describe("FSM-48 R2: a value too large for the canonical form", () => {
       replayGenerated(stock, { fc, start: empty, payloads, events: [huge() as never] }),
     ).rejects.toThrow(/events names \[too large to show\]/);
   }, 30_000);
+});
+
+describe("FSM-48 R5: a value whose reads throw", () => {
+  /** A revoked Proxy: every read of its prototype, keys or descriptors throws a TypeError. */
+  const revoked = (): object => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+
+  const poke = defineMachine({
+    name: "poke",
+    context: context<{ n: number }>(),
+    events: { POKE: payload<{ ref: unknown }>(), STOP: null },
+    initial: "A",
+    terminal: ["C"],
+    transitions: {
+      A: { POKE: [{ to: "B" }] },
+      B: { STOP: [{ to: "C" }] },
+      C: {},
+    },
+  });
+
+  it("FSM-48 R5: a start context that is a revoked Proxy still gives a report, with a marker", async () => {
+    const r = failed(
+      await replayGenerated(stock, {
+        fc,
+        start: { ctx: revoked() as never },
+        events: [],
+        payloads,
+        invariants: { never: () => false },
+        seed: 1,
+        numRuns: 1,
+      }),
+    );
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.message).toContain("start: OPEN [cannot show]");
+  });
+
+  it("FSM-48 R5: an entry payload that is a revoked Proxy gives shortest false and a marker line", async () => {
+    const ref = revoked();
+    const entry = fc.oneof(
+      fc.constant({ event: "POKE" as const, payload: { ref } }),
+      fc.constant({ event: "STOP" as const }),
+    );
+    const r = failed(
+      await replayGenerated(poke, {
+        fc,
+        start: { ctx: { n: 0 } },
+        entry,
+        invariants: { "never C": ({ state }) => state !== "C" },
+        seed: 42,
+        numRuns: 100,
+      }),
+    );
+    expect(r.issue.kind).toBe("INVARIANT");
+    expect(r.shortest).toBe(false);
+    expect(r.message).toContain("POKE [cannot show]");
+    expect(r.issue.trace.entries.map((e) => e.event)).toEqual(["POKE", "STOP"]);
+  });
 });
