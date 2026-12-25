@@ -566,7 +566,7 @@ const runCases = async <Case, Failure>(
   arb: Arb,
   seed: number,
   numRuns: number,
-  check: (value: Case, identity: string | undefined) => Failure | null,
+  check: (value: Case) => Failure | null,
   identityOfFailure: (f: Failure) => string,
 ): Promise<
   | { readonly ok: true; readonly runs: number }
@@ -581,7 +581,7 @@ const runCases = async <Case, Failure>(
     if (identity === undefined) runs++;
     let failure: Failure | null;
     try {
-      failure = check(value as Case, identity);
+      failure = check(value as Case);
     } catch (error) {
       thrown = { error };
       return true;
@@ -832,19 +832,16 @@ export async function exploreGenerated<M extends AnyMachine>(
     domainArb,
     seed,
     numRuns,
-    (domain, identity) => {
+    (domain) => {
       const exploration = exploreMachine(machine, {
         ...passOn,
         start: domain.start,
         payloads: domain.payloads,
       } as never);
-      for (const issue of exploration.issues) {
-        if (!DEFECTS.has(issue.kind)) continue;
-        if (identity === undefined || identityOf(issue as never) === identity) {
-          return { domain, issue: issue as GeneratedIssue<M> };
-        }
-      }
-      return null;
+      // The first defect of the domain decides: runCases counts a later domain whose first
+      // defect has another identity as a pass, so the shrink keeps the first identity.
+      const first = exploration.issues.find((issue) => DEFECTS.has(issue.kind));
+      return first === undefined ? null : { domain, issue: first as GeneratedIssue<M> };
     },
     (f) => identityOf(f.issue as never),
   );

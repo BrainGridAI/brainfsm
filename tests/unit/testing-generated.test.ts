@@ -1093,3 +1093,310 @@ describe("FSM-48 R1 and R4: more failures and more malformed options", () => {
     expect(r).toEqual({ ok: true, runs: 3, seed: 42 });
   });
 });
+
+describe("FSM-48 R1 to R4: the scope lines of each rule", () => {
+  it("FSM-48 R1: maxEvents 0 gives empty histories, and maxEvents 1 at most one entry", async () => {
+    const zero = recordingFc();
+    expect(
+      await replayGenerated(stock, {
+        fc: zero.fc,
+        start: empty,
+        payloads,
+        maxEvents: 0,
+        seed: 42,
+        numRuns: 30,
+      }),
+    ).toEqual({ ok: true, runs: 30, seed: 42 });
+    expect(zero.cases.every((c) => (c.value as [unknown, unknown[]])[1].length === 0)).toBe(true);
+    const one = recordingFc();
+    await replayGenerated(stock, {
+      fc: one.fc,
+      start: empty,
+      payloads,
+      maxEvents: 1,
+      seed: 42,
+      numRuns: 30,
+    });
+    const lengths = one.cases.map((c) => (c.value as [unknown, unknown[]])[1].length);
+    expect(Math.max(...lengths)).toBe(1);
+    expect(lengths).toContain(0);
+  });
+
+  it("FSM-48 R1: a generated start with no state starts at OPEN, and one with a state starts there", async () => {
+    const seen: string[] = [];
+    const record = {
+      recorded: (p: { state: string; ctx: Stock }) => seen.push(JSON.stringify(p)) > 0,
+    };
+    const noState = fc.record({
+      ctx: fc.record({ onHand: fc.integer({ min: 0, max: 4 }), reserved: fc.constant(0) }),
+    });
+    const r = await replayGenerated(stock, {
+      fc,
+      start: noState,
+      payloads,
+      maxEvents: 0,
+      invariants: record,
+      seed: 42,
+      numRuns: 30,
+    });
+    expect(r.ok).toBe(true);
+    const points = seen.map((s) => JSON.parse(s) as { state: string; ctx: Stock });
+    expect(new Set(points.map((p) => p.state))).toEqual(new Set(["OPEN"]));
+    expect(new Set(points.map((p) => p.ctx.onHand)).size).toBeGreaterThan(1);
+    seen.length = 0;
+    const closed = fc.constant({ state: "CLOSED" as const, ctx: { onHand: 2, reserved: 0 } });
+    await replayGenerated(stock, {
+      fc,
+      start: closed,
+      payloads,
+      maxEvents: 0,
+      invariants: record,
+      seed: 42,
+      numRuns: 5,
+    });
+    expect(new Set(seen)).toEqual(
+      new Set([JSON.stringify({ state: "CLOSED", ctx: { onHand: 2, reserved: 0 } })]),
+    );
+  });
+
+  it("FSM-48 R1: entry given with payloads rejects naming entry", async () => {
+    const { fc: counted, seen } = countingFc();
+    await expect(
+      replayGenerated(stock, {
+        fc: counted,
+        start: empty,
+        entry: fc.constant({ event: "CANCEL" }),
+        payloads,
+      } as never),
+    ).rejects.toThrow(/entry replaces events and payloads/);
+    expect(seen.cases).toBe(0);
+  });
+
+  it("FSM-48 R2: an invariant broken by the first entry gives a 1-entry shortest trace", async () => {
+    const r = failed(
+      await replayGenerated(stock, {
+        fc,
+        start: empty,
+        payloads: { ...payloads, RESTOCK: fc.record({ qty: fc.integer({ min: 3, max: 5 }) }) },
+        invariants: { "under 3 on hand": ({ ctx }) => ctx.onHand < 3 },
+        seed: 42,
+        numRuns: 100,
+      }),
+    );
+    expect(r.shortest).toBe(true);
+    expect(r.issue.trace.entries).toEqual([{ event: "RESTOCK", payload: { qty: 3 } }]);
+  });
+
+  it("FSM-48 R2: a context that is not plain data on the way gives shortest false and no error", async () => {
+    const dated = defineMachine({
+      name: "dated",
+      context: context<{ at: unknown }>(),
+      events: { STAMP: null, GO: null },
+      initial: "A",
+      terminal: ["C"],
+      transitions: {
+        A: { STAMP: [{ to: "B", update: () => ({ at: new Date(0) }) }] },
+        B: { GO: [{ to: "C" }] },
+        C: {},
+      },
+    });
+    const r = failed(
+      await replayGenerated(dated, {
+        fc,
+        start: { ctx: { at: null } },
+        invariants: { "never C": ({ state }) => state !== "C" },
+        seed: 42,
+        numRuns: 100,
+      }),
+    );
+    expect(r.shortest).toBe(false);
+    expect(r.issue.trace.entries).toEqual([{ event: "STAMP" }, { event: "GO" }]);
+  });
+
+  it("FSM-48 R3: an fc that lacks any one of the six functions rejects", async () => {
+    for (const name of ["assert", "property", "array", "oneof", "constant", "record"] as const) {
+      const partial: Record<string, unknown> = { ...fc };
+      delete partial[name];
+      await expect(
+        replayGenerated(stock, { fc: partial as never, start: empty, payloads }),
+        name,
+      ).rejects.toThrow(/pass fast-check as fc/);
+      await expect(
+        exploreGenerated(stock, { fc: partial as never, start: [empty], payloads }),
+        name,
+      ).rejects.toThrow(/pass fast-check as fc/);
+    }
+  });
+
+  it("FSM-48 R4: a domain that cannot finish fails as CANNOT_FINISH with its state", async () => {
+    const loop = defineMachine({
+      name: "loop",
+      context: context<{ n: number }>(),
+      events: { FINISH: null, TRAP: null, SPIN: null },
+      initial: "OPEN",
+      terminal: ["DONE"],
+      transitions: {
+        OPEN: { FINISH: [{ to: "DONE" }], TRAP: [{ to: "LOOP" }] },
+        LOOP: { SPIN: [{ to: "LOOP" }] },
+        DONE: {},
+      },
+    });
+    const r = failed(
+      await exploreGenerated(loop, { fc, start: [{ ctx: { n: 0 } }], seed: 42, numRuns: 3 }),
+    );
+    expect(r.issue).toMatchObject({ kind: "CANNOT_FINISH", state: "LOOP" });
+  });
+
+  it("FSM-48 R4: samples 3 draws 1 to 3 payloads per event", async () => {
+    const { fc: recorded, cases } = recordingFc();
+    await exploreGenerated(stock, {
+      fc: recorded,
+      start: [empty],
+      payloads,
+      samples: 3,
+      seed: 42,
+      numRuns: 30,
+    });
+    const lengths = cases.flatMap((c) =>
+      Object.values((c.value as { payloads: Record<string, unknown[]> }).payloads).map(
+        (l) => l.length,
+      ),
+    );
+    expect(Math.min(...lengths)).toBe(1);
+    expect(Math.max(...lengths)).toBe(3);
+  });
+
+  it("FSM-48 R4: an arbitrary of start lists runs each generated list", async () => {
+    const { fc: recorded, cases } = recordingFc();
+    const starts = fc.array(
+      fc.record({
+        ctx: fc.record({ onHand: fc.integer({ min: 0, max: 3 }), reserved: fc.constant(0) }),
+      }),
+      { minLength: 1, maxLength: 2 },
+    );
+    const r = await exploreGenerated(stock, {
+      fc: recorded,
+      start: starts,
+      payloads,
+      invariants,
+      seed: 42,
+      numRuns: 20,
+    });
+    expect(r).toEqual({ ok: true, runs: 20, seed: 42 });
+    const lengths = new Set(cases.map((c) => (c.value as { start: unknown[] }).start.length));
+    expect(lengths).toEqual(new Set([1, 2]));
+  });
+
+  it("FSM-48 R4: maxDepth -1 and samples 101 reject before a case runs", async () => {
+    let explorerError: unknown;
+    try {
+      exploreMachine(stock, {
+        start: [empty],
+        payloads: { RESTOCK: [{ qty: 1 }], RESERVE: [{ qty: 1 }] },
+        maxDepth: -1,
+      });
+    } catch (err) {
+      explorerError = err;
+    }
+    for (const [change, kind, message] of [
+      [{ maxDepth: -1 }, RangeError, (explorerError as Error).message],
+      [
+        { samples: 101 },
+        RangeError,
+        "exploreGenerated: samples must be a safe integer from 1 to 100",
+      ],
+    ] as const) {
+      const { fc: counted, seen } = countingFc();
+      const call = exploreGenerated(stock, {
+        fc: counted,
+        start: [empty],
+        payloads,
+        ...change,
+      } as never);
+      await expect(call).rejects.toThrow(kind);
+      await expect(call).rejects.toThrow(message);
+      expect(seen.cases).toBe(0);
+    }
+  });
+
+  it("FSM-48 R4: an error that exploreMachine throws in a case rejects as the same object", async () => {
+    const sentinel = new Error("a start that cannot be read");
+    const unreadable = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw sentinel;
+        },
+      },
+    );
+    let thrown: unknown;
+    try {
+      await exploreGenerated(stock, { fc, start: fc.constant([unreadable as never]), payloads });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBe(sentinel);
+    // A malformed allow list rejects with the explorer's own TypeError.
+    let explorerError: unknown;
+    try {
+      exploreMachine(stock, {
+        start: [empty],
+        payloads: { RESTOCK: [{ qty: 1 }], RESERVE: [{ qty: 1 }] },
+        allow: { deadlocks: ["LOST" as never] },
+      });
+    } catch (err) {
+      explorerError = err;
+    }
+    await expect(
+      exploreGenerated(stock, {
+        fc,
+        start: [empty],
+        payloads,
+        allow: { deadlocks: ["LOST" as never] },
+      }),
+    ).rejects.toThrow((explorerError as Error).message);
+  });
+
+  it("FSM-48 R4: a shrunk domain keeps the first defect: its own first defect has the reported identity", async () => {
+    // A domain with ESCAPE {k: 5} reaches V first (INVARIANT); one without it deadlocks in E first.
+    const fork = defineMachine({
+      name: "fork",
+      context: context<Record<string, never>>(),
+      events: { GO_E: null, GO_U: null, FINISH: null, ESCAPE: payload<{ k: number }>() },
+      initial: "S",
+      terminal: ["T", "V"],
+      transitions: {
+        S: { GO_E: [{ to: "E" }], GO_U: [{ to: "U" }] },
+        E: { ESCAPE: [{ to: "T", guard: ({ payload: p }) => p.k === 5 }] },
+        U: { FINISH: [{ to: "V" }] },
+        T: {},
+        V: {},
+      },
+    });
+    const notV = { "not V": ({ state }: { state: string }) => state !== "V" };
+    const kinds = new Set<string>();
+    for (const seed of [4, 6, 10, 1, 2]) {
+      const r = failed(
+        await exploreGenerated(fork, {
+          fc,
+          start: [{ ctx: {} }],
+          payloads: { ESCAPE: fc.record({ k: fc.integer({ min: 1, max: 5 }) }) },
+          invariants: notV,
+          seed,
+          numRuns: 20,
+        }),
+      );
+      kinds.add(r.issue.kind);
+      const again = exploreMachine(fork, {
+        start: r.domain?.start as never,
+        payloads: r.domain?.payloads as never,
+        invariants: notV,
+      });
+      const first = again.issues.find(
+        (i) => i.kind !== "RULE_NEVER_FIRED" && i.kind !== "STATE_NEVER_REACHED",
+      );
+      expect(first?.kind, `seed ${seed}`).toBe(r.issue.kind);
+    }
+    expect(kinds).toEqual(new Set(["INVARIANT", "DEADLOCK"]));
+  });
+});
