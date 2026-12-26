@@ -993,8 +993,7 @@ describe("FSM-6 AC8: the docs name the entry format and the links resolve", () =
     expect(guide).toContain("pnpm changelog release <version>");
     expect(guide).toMatch(/internal-only change gets no entry/i);
 
-    // CLAUDE.md only imports AGENTS.md; the rules are in AGENTS.md.
-    expect(readFileSync(join(ROOT, "CLAUDE.md"), "utf8").trim()).toBe("@AGENTS.md");
+    // The rules are in AGENTS.md; CLAUDE.md only imports it (tests/unit/instruction-files.test.ts).
     const agents = readFileSync(join(ROOT, "AGENTS.md"), "utf8");
     expect(agents).toContain("[changelog/README.md](changelog/README.md)");
     expect(agents).toMatch(/^\| changelog-index \|/m);
