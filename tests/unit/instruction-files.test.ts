@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -13,6 +13,14 @@ describe("the instruction files", () => {
     const agents = readFileSync(join(ROOT, "AGENTS.md"), "utf8");
     expect(agents.match(/^# /gm)).toHaveLength(1);
     expect(agents).not.toContain("Read `CLAUDE.md` first");
+  });
+
+  it("no other test reads the rules from CLAUDE.md, which holds only the import", () => {
+    const dir = join(ROOT, "tests", "unit");
+    const readers = readdirSync(dir)
+      .filter((name) => name.endsWith(".test.ts") && name !== "instruction-files.test.ts")
+      .filter((name) => readFileSync(join(dir, name), "utf8").includes('"CLAUDE.md"'));
+    expect(readers).toEqual([]);
   });
 
   it("AGENTS.md stays below the 32 KiB that Codex reads", () => {
