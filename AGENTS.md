@@ -114,8 +114,3 @@ Conventional commits under 100 chars · `pnpm` only · kebab-case filenames · `
 ## Issue tracking: radial, team FSM
 
 `https://app.radial.build/braingrid/issue/FSM-<n>`. Always `--team FSM`.
-
-# AGENTS.md: BrainFSM
-
-Read `CLAUDE.md` first for project coordinates, architecture boundaries, non-negotiables, and
-review bar rules.
