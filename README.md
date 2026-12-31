@@ -7,7 +7,7 @@
 **State machines for TypeScript that keep your database rows correct when many workers change them at once.**
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![npm: @braingrid/brainfsm v0.4.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.4.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
+[![npm: @braingrid/brainfsm v0.5.0](https://img.shields.io/badge/npm-%40braingrid%2Fbrainfsm%20v0.5.0-cb3837)](https://www.npmjs.com/package/@braingrid/brainfsm)
 
 <sub>Built and maintained by [BrainGrid](https://www.braingrid.ai/?utm_source=github&utm_medium=readme&utm_campaign=brainfsm)</sub>
 
@@ -211,7 +211,7 @@ const diagram = toMermaid(researchRunMachine);
 
 | Contender | Version | Latency (`ns/op`) | Throughput (`ops/sec`) | `brainfsm` Is Faster By | Tree-Shaken Gzip (`B`) | Entry Closure Gzip (`B`) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`brainfsm` (`transition`, unguarded)** | `0.4.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,552`** | **`4,300`** |
+| **`brainfsm` (`transition`, unguarded)** | `0.5.0` (speed: `0.1.1` run) | **`13.84`** | **`72,260,862`** | **`1.0x` (baseline)** | **`3,552`** | **`4,300`** |
 | `typescript-fsm` (`SyncStateMachine`) | `1.6.0` | `28.74` | `34,794,575` | `2.1x` | `1,232` | `1,207` |
 | `@zag-js/core` (`findTransition`) | `1.49.0` | `116.59` | `8,577,325` | `8.4x` | `747` | `16,456` |
 | `ts-pattern` (`match([state, event])`) | `5.9.2` | `251.86` | `3,970,462` | `18.2x` | `1,816` | `2,680` |
@@ -449,6 +449,7 @@ The functions most apps call:
 | `createRunner` | `@braingrid/brainfsm/runner` | Saves transitions through your adapter with CAS retries (`maxAttempts` up to `MAX_RUNNER_ATTEMPTS`, which is `16`). |
 | `verifyMachine` | `@braingrid/brainfsm/testing` | Fails CI on unreachable states, trap states, shadowed branches, and unused events. With `explore`, also on each defect `exploreMachine` finds. |
 | `exploreMachine` | `@braingrid/brainfsm/testing` | Runs the real guards and updates over sample inputs and names each deadlock, fault, broken invariant, rule never fired and state never reached. Each deadlock, fault and broken invariant comes with a trace that `replay` reproduces. |
+| `replayGenerated`, `exploreGenerated` | `@braingrid/brainfsm/testing` | Generate event histories or explorer domains from your fast-check arbitraries, run `replay` or `exploreMachine` on each case, and give the shortest event sequence that leads to a failure. Pass fast-check as `fc`: it is an optional peer dependency. |
 | `assertCorrelatedMachines` | `@braingrid/brainfsm/testing` | Fails CI when a machine's log projection is missing or collides with a protected field. |
 | `toMermaid` | `@braingrid/brainfsm/mermaid` | Renders a machine as a Mermaid `stateDiagram-v2` chart. |
 | `replay` | `@braingrid/brainfsm/flow` | Folds stored events through a machine with no effect, and names the first refusal. |

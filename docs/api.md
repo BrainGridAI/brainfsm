@@ -8,7 +8,7 @@ The [README](../README.md#api-summary) lists the functions most apps call. This 
 | --- | --- |
 | `@braingrid/brainfsm` | `defineMachine`, `context`, `payload`, `PROTECTED_KEYS`, `MAX_CORRELATION_KEYS`, `safeCorrelate`, `BrainFsmError`, `InvalidMachineDefinitionError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `MachineVerificationError`, `MachineCorrelationError`; types `Machine`, `MachineBase`, `AnyMachine`, `MachineConfig`, `CorrelationObject`, `SharedTransitionBlock`, `TransitionBranch`, `EffectEntry`, `EffectIntent`, `PlainData`, `GuardInput`, `ContextMarker`, `PayloadMarker`, `EventsRecord`, `EventPayload`, `EventPayloadTag`, `IntersectEventPayloads`, `PayloadArgs`, `MachineState`, `MachineEvent`, `MachineCtx`, `MachineEffect`, `MachineTerminal`, `MachineEventsMap`, `TransitionResult`, `TransitionSuccess`, `TransitionFailure`, `TransitionFailureReason`, `CorrelationPrimitive`, `ProtectedCorrelationKey`, `BrainFsmErrorCode`, `EffectFailure`, `GraphViolation`, `CorrelationOffenceRecord` |
 | `@braingrid/brainfsm/runner` | `createRunner`, `MAX_RUNNER_ATTEMPTS`, `BrainFsmError`, `RunnerAttemptError`, `EntityNotFoundError`, `TransitionConflictError`, `OwnershipLostError`, `EffectsFailedError`, `InvalidRunnerConfigError`, `NoTransitionError`, `GuardBlockedError`, `GuardFaultError`, `UpdateFaultError`, `MissingPayloadError`, `UnknownStateError`, `UnknownEventError`; types `AdapterFor`, `EffectsFor`, `BrainFsmAdapter`, `LoadedSnapshot`, `CasWriteResult`, `Runner`, `RunnerConfig`, `DispatchOptions`, `DispatchOptionArgs`, `NonPromiseDeferReturn`, `DispatchResult`, `DispatchSuccess`, `DispatchFailure`, `DispatchFailureReason`, `EffectHandler`, `EffectFailure`, `FsmLogger`, `BrainFsmErrorCode` |
-| `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `exploreMachine`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `VerifyAndExploreOptions`, `ExploreOptions`, `ExplorePoint`, `PayloadDomain`, `ExploreAllow`, `ExploreTrace`, `ExploreIssue`, `Exploration`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
+| `@braingrid/brainfsm/testing` | `analyzeMachine`, `verifyMachine`, `exploreMachine`, `replayGenerated`, `exploreGenerated`, `lexTypeScriptNonCode`, `scanCorrelatedMachines`, `scanCorrelatedMachinesInSource`, `assertCorrelatedMachines`, `BrainFsmError`, `MachineVerificationError`, `MachineCorrelationError`; types `MachineAnalysis`, `VerifyMachineOptions`, `VerifyAndExploreOptions`, `ExploreOptions`, `ExplorePoint`, `PayloadDomain`, `ExploreAllow`, `ExploreTrace`, `ExploreIssue`, `Exploration`, `ReplayGeneratedOptions`, `ExploreGeneratedOptions`, `GeneratedReport`, `GeneratedIssue`, `StartPoint`, `PayloadArbitraries`, `ArbitraryLike`, `FastCheckLike`, `GraphViolation`, `CorrelatedMachinesOptions`, `CorrelatedMachinesSummary`, `CorrelatedMachinesScanReport`, `CorrelationOffenceRecord`, `LexResult`, `LexedSpan`, `BrainFsmErrorCode` |
 | `@braingrid/brainfsm/mermaid` | `inspectGraph`, `toMermaid`; types `GraphSnapshot`, `GraphEdge`, `MermaidOptions`, `MermaidDirection` |
 | `@braingrid/brainfsm/flow` | `replay`, `subject`, `transitionAll`, `deadlines`; types `ReplayEntry`, `ReplayFailure`, `ReplayResult`, `ReplayStep`, `Subject`, `TransitionAllResult`, `Deadline`, `DeadlineRecord`, `DeadlineTable` |
 
@@ -475,6 +475,66 @@ export const stopped = replay(paymentMachine, { state: "PENDING", ctx: fresh }, 
 // stopped: { ok: false, at: 1, failure: { reason: "NO_TRANSITION", ... }, state: "PENDING", ctx: { attempts: 1, amount: 0 } }
 // No effect ran: replay calls no handler, no correlate and no logger.
 ```
+
+## Generated inputs (`replayGenerated`, `exploreGenerated`)
+
+`replayGenerated` and `exploreGenerated` from `@braingrid/brainfsm/testing` take your fast-check
+arbitraries, generate event histories or explorer domains, and run `replay` or `exploreMachine` on
+each case. Pass the fast-check namespace as `fc`: fast-check is an optional peer dependency
+(`^5.0.0`), and brainfsm never loads it. Each call returns a promise of a frozen report, and rejects
+with a `TypeError` or a `RangeError` that names a malformed option before a case runs. The guide,
+with a worked example, is [Battle-test with generated inputs](./testing.md#battle-test-with-generated-inputs-replaygenerated-exploregenerated).
+
+```ts
+function replayGenerated<M extends AnyMachine>(
+  machine: M,
+  options: ReplayGeneratedOptions<M>,
+): Promise<GeneratedReport<M>>;
+
+function exploreGenerated<M extends AnyMachine>(
+  machine: M,
+  options: ExploreGeneratedOptions<M>,
+): Promise<GeneratedReport<M>>;
+
+type ReplayGeneratedOptions<M> = {
+  fc: FastCheckLike; // the fast-check namespace
+  start: StartPoint<M> | ArbitraryLike<StartPoint<M>>; // state defaults to machine.initial
+  maxEvents?: number; // 0 to 100, default 10
+  invariants?: Record<string, (point: ExplorePoint<M>) => boolean>;
+  numRuns?: number; // 1 or more, default 100
+  seed?: number; // default: a random seed, given back in the report
+} & (
+  | { events?: MachineEvent<M>[]; payloads: PayloadArbitraries<M> } // payloads when the machine has a payload event
+  | { entry: ArbitraryLike<ReplayEntry<M>> } // whole entries, in place of events and payloads
+);
+
+type ExploreGeneratedOptions<M> = {
+  fc: FastCheckLike;
+  start: StartPoint<M>[] | ArbitraryLike<StartPoint<M>[]>;
+  payloads: PayloadArbitraries<M>; // when the machine has a payload event
+  samples?: number; // payloads per event in one domain, 1 to 100, default 3
+  numRuns?: number; // 1 or more, default 20
+  seed?: number;
+} & Pick<ExploreOptions<M>, "invariants" | "allow" | "settled" | "maxConfigurations" | "maxDepth">;
+
+type GeneratedReport<M> =
+  | { ok: true; runs: number; seed: number }
+  | {
+      ok: false;
+      runs: number; // the cases that ran through the first failure
+      seed: number;
+      issue: GeneratedIssue<M>; // an ExploreIssue with a trace
+      shortest?: boolean; // replayGenerated: the search for the shortest trace finished
+      inputs?: ReplayEntry<M>[]; // replayGenerated, when shortest is true
+      domain?: { start: StartPoint<M>[]; payloads: PayloadDomain<M> }; // exploreGenerated
+      message: string; // the issue, the seed and each entry of the trace
+    };
+```
+
+`ArbitraryLike<T>` and `FastCheckLike` read fast-check by shape, so a project with no fast-check
+still type-checks: a `fc.Arbitrary<T>` is an `ArbitraryLike<T>`, and an arbitrary of the wrong
+payload type does not compile. `PayloadArbitraries<M>` has one arbitrary for each event declared
+with `payload()`, keyed like `PayloadDomain<M>`.
 
 ## One event, several records (`subject`, `transitionAll`)
 
