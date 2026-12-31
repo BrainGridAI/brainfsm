@@ -689,12 +689,12 @@ describe("FSM-48 R5: the docs show what the example does", async () => {
       releases.flatMap((r) => r.entries.map((e) => join("changelog", "entries", `${e}.ts`))),
     );
     const generated = new Set([join("docs", "changelog.md")]);
+    // The entry of this feature stays in scope once it shipped: it never held a stale phrase.
+    const own = join("changelog", "entries", "2026-12-24-03-battle-test-with-fast-check.ts");
     const scope = [...files("docs"), ...files("changelog/entries")].filter(
-      (file) => !released.has(file) && !generated.has(file),
+      (file) => file === own || (!released.has(file) && !generated.has(file)),
     );
-    expect(scope).toContain(
-      join("changelog", "entries", "2026-12-24-03-battle-test-with-fast-check.ts"),
-    );
+    expect(scope).toContain(own);
     const hits = scope.flatMap((file) => {
       const text = readFileSync(join(ROOT, file), "utf8");
       return STALE_PHRASES.filter((p) => text.includes(p)).map((p) => `${file}: ${p}`);
